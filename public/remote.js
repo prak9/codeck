@@ -1415,8 +1415,11 @@ function threadRow(thread, index) {
     element('b', '', title),
     element('small', '', meta),
   );
-  if (checkpointLabel(tmux.checkpoint)) {
-    const note = element('small', '', checkpointLabel(tmux.checkpoint));
+  const decision = !tmux.checkpoint?.stale && tmux.checkpoint?.progress?.needsUser;
+  const summary = decision ? `等你回答 · ${decision}` : checkpointLabel(tmux.checkpoint);
+  if (summary) {
+    const note = element('small', '', summary);
+    note.title = summary;
     note.dataset.progressSummary = 'true';
     copy.append(note);
   }
@@ -1434,19 +1437,20 @@ function threadRow(thread, index) {
     if (tmux.checkpoint?.attention?.id) fetch(`/api/sessions/${encodeURIComponent(tmux.name)}/attention/read`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}` }, body: JSON.stringify({ id: tmux.checkpoint.attention.id }) }).catch(() => {});
     openListedThread(thread).catch((error) => setLiveMessage(error.message));
   });
-  if (!checkpointLabel(tmux.checkpoint)) return button;
+  if (!summary) return button;
   const entry = element('div', 'thread-entry has-progress');
-  const progress = element('button', 'thread-progress-button', '便签');
+  const progress = element('button', 'thread-progress-button', decision ? '待回答' : '便签');
   progress.type = 'button';
   progress.disabled = state.sessionClosePending;
   progress.dataset.threadId = thread.id;
   progress.dataset.tmuxSession = tmux.name || '';
-  progress.title = `查看 ${title} 的进度便签`;
+  progress.title = decision ? `查看 ${title} 的待回答问题：${decision}` : `查看 ${title} 的进度便签`;
   progress.setAttribute('aria-label', progress.title);
   progress.addEventListener('click', async () => {
     if (workstation?.visible()) await workstation.close();
     openListedThread(thread).then(() => {
-      if (state.provider === thread.provider && state.thread?.tmux?.name === tmux.name) {
+      if (state.provider === thread.provider && state.thread?.id === thread.id
+        && state.thread.tmux?.name === tmux.name && state.thread.tmux?.createdAt === tmux.createdAt) {
         const details = $('#sessionProgress details'); if (details) details.open = true;
         if (!$('#progressDialog').open) $('#progressDialog').showModal();
       }
@@ -1493,7 +1497,17 @@ function renderThreadList() {
   workfilesPanel?.sync();
   alwaysOnPanel?.sync();
   workstation?.sync();
-  renderSessionProgress($('#sessionProgress'), state.thread?.tmux?.checkpoint, { key: `${state.thread?.tmux?.name}:${state.thread?.tmux?.checkpoint?.taskId || ''}`, onRespond: () => { if ($('#progressDialog').open) $('#progressDialog').close(); closeDrawer(); $('#composerInput').focus(); } });
+  const checkpoint = state.thread?.tmux?.checkpoint;
+  const target = workstationTarget(currentWorkfilesTarget());
+  renderSessionProgress($('#sessionProgress'), checkpoint, {
+    key: JSON.stringify([state.provider, state.thread?.id, state.thread?.tmux?.name, state.thread?.tmux?.createdAt, checkpoint?.taskId]),
+    onRespond: async () => {
+      if ($('#progressDialog').open) $('#progressDialog').close();
+      closeDrawer();
+      $('#composerInput').focus({ preventScroll: true });
+      if (target && checkpoint?.progress?.sourceTurnId) await revealSourceTurn(target, checkpoint.progress.sourceTurnId);
+    },
+  });
   const list = $('#threadList');
   const scrollTop = list.scrollTop;
   const focusedThread = document.activeElement?.closest?.('[data-thread-id]');
@@ -3697,6 +3711,22 @@ function currentWorkfilesTarget() {
   return thread?.tmux?.name ? { name: thread.tmux.name, createdAt: thread.tmux.createdAt, agent: { kind: state.provider === 'shell' ? '' : state.provider, id: thread.id.startsWith('tmux:') ? '' : thread.id } } : null;
 }
 
+async function revealSourceTurn(target, turnId) {
+  const same = () => sameWorkstationTarget(workstationTarget(currentWorkfilesTarget()), target);
+  let previous;
+  while (same() && !state.thread.turns?.some(turn => turn.id === turnId) && state.thread.truncated) {
+    const cursor = state.thread.historyCursor || state.thread.oldestTurnId;
+    if (previous === cursor) break;
+    previous = cursor; await loadEarlierTurns();
+  }
+  if (!same()) return;
+  await new Promise(resolve => requestAnimationFrame(resolve));
+  if (!same()) return;
+  const row = [...$('#turns').children].find(node => node.dataset.turnId === turnId);
+  if (row) row.scrollIntoView({ block: 'start' });
+  else setLiveMessage('已打开来源会话，原消息暂不可定位。');
+}
+
 workfilesPanel = bindWorkfiles({ button: document.getElementById('workfilesButton'), token: () => state.token, getTarget: currentWorkfilesTarget });
 workfilesPanel.sync();
 alwaysOnPanel = bindAlwaysOnPanel({
@@ -3718,21 +3748,9 @@ workstation = bindWorkstation({
       threadId: thread.id.startsWith('tmux:') ? '' : thread.id,
     }, target));
     if (!match) throw new Error('来源会话已变化，请刷新会话列表。');
-    const same = () => sameWorkstationTarget(workstationTarget(currentWorkfilesTarget()), target);
-    if (!same()) await openListedThread(match);
-    if (!same() || !anchor?.startsWith('turn:')) return;
-    const turnId = anchor.slice(5);
-    let previous;
-    while (same() && !state.thread.turns?.some(turn => turn.id === turnId) && state.thread.truncated) {
-      const cursor = state.thread.historyCursor || state.thread.oldestTurnId;
-      if (previous === cursor) break;
-      previous = cursor; await loadEarlierTurns();
-    }
-    if (!same()) return;
-    await new Promise(resolve => requestAnimationFrame(resolve));
-    const row = [...$('#turns').children].find(node => node.dataset.turnId === turnId);
-    if (row) row.scrollIntoView({ block: 'start' });
-    else setLiveMessage('已打开来源会话，原消息暂不可定位。');
+    if (!sameWorkstationTarget(workstationTarget(currentWorkfilesTarget()), target)) await openListedThread(match);
+    if (!anchor?.startsWith('turn:')) return;
+    await revealSourceTurn(target, anchor.slice(5));
   },
   openDrawer, closeDrawer, newSession: openNewSession, openLegacy: (tab, opener) => alwaysOnPanel.open(tab, opener),
 });

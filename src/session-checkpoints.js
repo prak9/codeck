@@ -16,6 +16,12 @@ function progressRecord(value) {
     if (typeof value[key] !== 'string' || value[key].length > 4000) throw new TypeError('进度字段需为不超过4000字的文本');
     result[key] = value[key].trim();
   }
+  if (result.needsUser && value.sourceTurnId != null) {
+    if (typeof value.sourceTurnId !== 'string' || !value.sourceTurnId.trim() || value.sourceTurnId.length > 256) {
+      throw new TypeError('来源轮次需要不超过256字的有效ID');
+    }
+    result.sourceTurnId = value.sourceTurnId.trim();
+  }
   if (value.evidence != null) {
     if (!Array.isArray(value.evidence) || value.evidence.length > 30) throw new TypeError('成果链接格式无效');
     result.evidence = value.evidence.map(item => {

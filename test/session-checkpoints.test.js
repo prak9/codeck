@@ -69,6 +69,10 @@ test('progress links reject unsafe schemes and needs-user survives ordinary runn
  const dir=await fs.mkdtemp(path.join(os.tmpdir(),'progress-links-'));t.after(()=>fs.rm(dir,{recursive:true,force:true}));
  const store=await createCheckpoints(path.join(dir,'state.json'));const s={name:'work',createdAt:1,agent:{kind:'codex',id:'t'},status:'working'};
  assert.throws(()=>store.set(s,{text:'x',progress:{evidence:[{label:'bad',url:'javascript:alert(1)'}]}}));
- await store.set(s,{text:'需要判断',progress:{needsUser:'选择验收口径'}});await store.observe([s]);assert.equal(store.get(s).attention.kind,'review');
+ assert.throws(()=>store.set(s,{text:'x',progress:{needsUser:'确认口径',sourceTurnId:{id:'421'}}}), /来源轮次/);
+ await store.set(s,{text:'需要判断',progress:{needsUser:'选择验收口径',sourceTurnId:'421'}});await store.observe([s]);assert.equal(store.get(s).attention.kind,'review');
  await store.ack(s,store.get(s).attention.id);assert.equal(store.get(s).progress.needsUser,'选择验收口径');
+ assert.equal((await createCheckpoints(path.join(dir,'state.json'))).get(s).progress.sourceTurnId, '421');
+ await store.set(s,{text:'已选口径',progress:{verified:'验收口径已确认'}});
+ assert.equal(store.get(s).progress.sourceTurnId, undefined);
 });

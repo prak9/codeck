@@ -29,8 +29,8 @@ test('documented CLI journey uses authenticated HTTPS/AgentHub and publishes a s
   const sessions = [{ name: 'fixture', createdAt: 101, status: 'done', agent: { id: 'thread', kind: 'qodercli' } }];
   const sends = [], creates = [];
   const backend = new EventEmitter();
-  backend.openThread = async () => ({ thread: { id: 'thread', turns: [{ id: 't1', status: 'completed', items: [{ type: 'agentMessage', text: '已验证结果' }] }] } });
-  const hub = new AgentHub(new AgentRegistry({ qodercli: backend }, {
+  backend.openThread = async id => ({ thread: { id, turns: [{ id: 't1', status: 'completed', items: [{ type: 'agentMessage', text: '已验证结果' }] }] } });
+  const hub = new AgentHub(new AgentRegistry({ qodercli: backend, agy: backend }, {
     sendTmuxMessage: async payload => { sends.push(payload); return { submissionStatus: 'submitted' }; },
   }));
   const app = express(); app.use(express.json({ limit: '20mb' }));
@@ -42,7 +42,11 @@ test('documented CLI journey uses authenticated HTTPS/AgentHub and publishes a s
     telegramChannels: () => [{ id: '17', username: 'fixture_bot', status: 'connected' }] });
   app.post('/api/sessions', auth, (req, res) => { creates.push(req.body); res.status(201).json({ ok: true }); });
   const checkpoints = await createCheckpoints(path.join(directory, 'checkpoints.json'));
-  app.put('/api/sessions/:name/checkpoint', auth, async (req, res) => { await checkpoints.set(sessions[0], req.body); res.json(checkpoints.get(sessions[0])); });
+  app.put('/api/sessions/:name/checkpoint', auth, async (req, res) => {
+    const session = sessions.find(s => s.name === req.params.name);
+    if (!session || session.agent.id !== req.body.threadId) return res.sendStatus(409);
+    await checkpoints.set(session, req.body); res.json(checkpoints.get(session));
+  });
   const tasks = await createConditionalTasks({ directory: path.join(directory, 'tasks'), idle: async () => true, send: async () => {} });
   app.put('/api/tasks/:id', auth, async (req, res) => res.json(await tasks.put(req.params.id, { ...req.body, provider: 'qodercli', threadId: 'thread' })));
   app.get('/api/tasks', auth, async (_req, res) => res.json({ tasks: await tasks.list() }));
@@ -98,6 +102,13 @@ test('documented CLI journey uses authenticated HTTPS/AgentHub and publishes a s
   assert.equal((await cli('session', 'checkpoint', 'fixture', '--file', note)).text, '验证进行中');
   const record = path.join(directory, 'progress.json'); await fs.writeFile(record, JSON.stringify({ text: '回归中', progress: { goal: '修复', next: '部署' } }));
   assert.equal((await cli('session', 'checkpoint', 'fixture', '--record', record)).progress.next, '部署');
+  sessions.push({ name: 'research', createdAt: 202, agent: { kind: 'agy', id: 'agy-thread' } });
+  const agyThread = (await cli('session', 'read', 'research')).thread;
+  assert.equal(agyThread.id, 'agy-thread');
+  await fs.writeFile(record, JSON.stringify({ text: '需要选择', progress: { needsUser: '保留改动吗？', sourceTurnId: agyThread.turns[0].id } }));
+  assert.equal((await cli('session', 'checkpoint', 'research', '--record', record)).progress.sourceTurnId, 't1');
+  await assert.rejects(cli('session', 'send', 'research', '--file', prompt));
+  assert.equal(sends.length, 1);
   const taskFile = path.join(directory, 'task.json');
   await fs.writeFile(taskFile, JSON.stringify({ session: 'fixture', everyMinutes: 30, cwd: directory, check: ['/bin/true'], prompt: 'analyze' }));
   await cli('task', 'put', 'watch', '--file', taskFile);
