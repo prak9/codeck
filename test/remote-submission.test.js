@@ -184,16 +184,16 @@ for (const message of [
   });
 }
 
-for (const result of [{ submissionStatus: 'submitted' }, {}]) {
+for (const result of [{ submissionStatus: 'submitted' }, {}, { inputReceived: true }]) {
   test(`confirmed and legacy responses clear only the submitted draft: ${JSON.stringify(result)}`, async () => {
     const f = fixture(result);
     await f.context.submitComposer();
     assert.equal(f.input.value, '');
     assert.equal(f.state.pendingDeliveries.size, 0);
     const item = f.state.thread.turns.at(-1).items[0];
-    assert.equal(item.delivery.status, 'accepted');
+    assert.equal(item.delivery.status, result.inputReceived ? 'received' : 'accepted');
     const node = f.context.itemNode(item, f.state.thread.turns.at(-1));
-    assert.equal(node.children.at(-1)?.textContent, '等待 Agent 确认');
+    assert.equal(node.children.at(-1)?.textContent, result.inputReceived ? 'Agent 已接收' : '等待 Agent 确认');
   });
 }
 

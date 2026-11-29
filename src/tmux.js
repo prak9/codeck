@@ -7,6 +7,7 @@ import { detectPaneAgents } from './agents.js';
 import { clampTerminalGrid } from '../public/terminal-utils.js';
 import { parseQoderQuestion, QoderQuestionTracker } from './qoder-question.js';
 import { agyCommandMenu } from './agy-command-menu.js';
+import { agyInputCursor, observedAgyInput } from './agy-input-history.js';
 import { parseCodexQuestion } from './codex-question.js';
 import { qoderTaskPanel, stopQoderTasks } from './qoder-stop.js';
 import { redrawTerminalPane } from './terminal-redraw.js';
@@ -301,7 +302,8 @@ export function resolveScreenSignals(output, markers) {
 
 function elapsedActivityText(lines, markers) {
   const activeLine = lines[markerRow(lines, markers.busy)];
-  const match = activeLine?.match(/\((?:esc to cancel,\s*)?(?:(\d+)m\s*)?(\d+)s\b/i);
+  const match = activeLine?.match(/\((?:esc to cancel,\s*)?(?:(\d+)m\s*)?(\d+)s\b/i)
+    || (markers === AGENT_SCREEN_MARKERS.agy && activeLine?.match(/(?:\.\.\.|…)\s*(?:(\d+)m\s*)?(\d+)s\s*$/iu));
   if (!match) return '';
   if (!match[1]) return `${Number(match[2])}秒`;
   return `${Number(match[1])}分${String(Number(match[2])).padStart(2, '0')}秒`;
@@ -309,6 +311,11 @@ function elapsedActivityText(lines, markers) {
 
 function activityLabel(kind, lines) {
   if (kind === 'qodercli') return '正在生成';
+  if (kind === 'agy') {
+    const spinner = lines[markerRow(lines, AGENT_SCREEN_MARKERS.agy.busy)]?.trim() || '';
+    if (/Running command(?:\.\.\.|…)/iu.test(spinner)) return '正在运行命令';
+    if (/Thinking(?:\.\.\.|…)/iu.test(spinner)) return '正在思考';
+  }
   if (kind === 'codex' && CODEX_BACKGROUND_WAIT.test(
     lines[markerRow(lines, AGENT_SCREEN_MARKERS.codex.busy)]?.trim() || '',
   )) return '等待后台进程';
@@ -367,8 +374,13 @@ function agyMarkerRow(rows, marker) {
   if (composer < 0) return -1;
   const matches = line => marker.patterns.some(pattern => pattern.test(line.trim()));
   if (marker === AGENT_SCREEN_MARKERS.agy.busy) {
-    const row = rows.slice(0, composer - 1).findLastIndex(line => line.trim());
-    return row >= 0 && matches(rows[row]) ? row : -1;
+    const above = rows.slice(0, composer - 1);
+    const last = above.findLastIndex(line => line.trim());
+    if (last < 0 || matches(above[last])) return last;
+    const footer = rows.findLast(line => line.trim())?.trim();
+    if (!/^esc to cancel(?:\s|$)/iu.test(footer) || !rows.slice(composer + 1).some(line => SCREEN_SEPARATOR.test(line.trim()))) return -1;
+    const spinner = /^└\s*Tip:/iu.test(above[last].trim()) ? last - 1 : last;
+    return /^[\u2801-\u28FF]\s+\S/u.test(above[spinner]?.trim() || '') ? spinner : -1;
   }
   // AGY lists tasks between separators below the input. The /tasks count alone
   // doesn't identify which tasks are running, and the transcript can quote either.
@@ -1455,7 +1467,9 @@ export async function sendSessionMessage({ provider, sessionName, threadId, text
         await execTmux(exitPaneModeThen(paneId, ['paste-buffer', '-p', '-r', '-d', '-b', buffer, '-t', paneId]));
         await waitForPaste(PASTE_SUBMIT_DELAY_MS);
         if (!await verifyPane()) return { submissionStatus: 'unconfirmed' };
+        const cursor = !command && await agyInputCursor(overrides.agyHistoryFile ?? `${homedir()}/.gemini/antigravity-cli/history.jsonl`);
         await execTmux(exitPaneModeThen(paneId, ['send-keys', '-t', paneId, 'Enter']));
+        if (cursor && await observedAgyInput(cursor, threadId, text)) return { inputReceived: true };
         if (command) {
           const wait = overrides.waitForSlashOutput || (() => waitForPaste(SLASH_OUTPUT_DELAY_MS));
           for (let attempt = 0; attempt < MODEL_PICKER_CAPTURE_ATTEMPTS; attempt++) {

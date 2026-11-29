@@ -558,7 +558,7 @@ export function applyAgentEvent(currentThread, method, params = {}) {
 
 export function applyAcceptedUserMessage(currentThread, {
   turnId, text, commandId, baselineVersion, baselineUserMessageId, baselineTurnId,
-  baselineMatchingTextCount, baselineLastItemId, inputWasQueued = false, submissionStatus,
+  baselineMatchingTextCount, baselineLastItemId, inputWasQueued = false, inputReceived = false, submissionStatus,
 } = {}) {
   if (!currentThread || !commandId || currentThread.dismissedDeliveryIds?.includes(commandId) || typeof text !== 'string' || !text.trim()) {
     return currentThread;
@@ -577,6 +577,7 @@ export function applyAcceptedUserMessage(currentThread, {
     ...(inputWasQueued ? { inputWasQueued: true } : {}),
     ...(baselineLastItemId ? { baselineLastItemId } : {}),
   } : { status: 'accepted', ...fallback };
+  if (inputReceived) delivery.status = 'received';
   if (submissionStatus === 'submitted' || submissionStatus === 'unconfirmed') {
     delivery.submissionStatus = submissionStatus;
   }

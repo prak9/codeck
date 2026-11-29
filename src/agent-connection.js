@@ -742,6 +742,7 @@ export class AgentHub {
           && this.#recordSessionMessageReceipt(provider, {
             threadId, text, commandId, tmuxSession: sessionName,
             ...submission,
+            inputReceived: result?.inputReceived === true,
             inputWasQueued: result?.inputWasQueued === true,
             ...baseline,
           });
@@ -950,7 +951,7 @@ export class AgentHub {
     }
     const stored = { provider, ...receipt, expiresAt: Date.now() + SESSION_MESSAGE_RECEIPT_TTL_MS };
     this.sessionMessageReceipts.set(receipt.commandId, stored);
-    if (provider === 'agy' && !stored.confirmationTimedOut) {
+    if (provider === 'agy' && !stored.inputReceived && !stored.confirmationTimedOut) {
       setTimeout(() => {
         if (this.sessionMessageReceipts.get(stored.commandId) !== stored) return;
         stored.confirmationTimedOut = true;

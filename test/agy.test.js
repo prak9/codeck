@@ -108,6 +108,29 @@ test('Remote sends AGY multiline input to its bound conversation and checks iden
   }
 });
 
+test('AGY acknowledges a queued submission from its new conversation-specific input record before a reply exists', async t => {
+  const { sendSessionMessage } = await import('../src/tmux.js');
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'agy-input-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'history.jsonl');
+  const threadId = 'research-thread', text = '同一条消息';
+  const row = (id, display = text) => JSON.stringify({ conversationId: id, display, timestamp: Date.now() }) + '\n';
+  await fs.writeFile(file, row(threadId));
+  let enter = 0;
+  const send = () => sendSessionMessage({ provider: 'agy', sessionName: 'research', threadId, text }, {
+    agyHistoryFile: file, listTmuxSessions: async () => [{ name: 'research', agent: { id: threadId, kind: 'agy', paneId: '%7' } }],
+    loadBuffer: async () => {}, waitForPaste: async () => {},
+    execTmux: async args => {
+      if (!args.includes('Enter')) return;
+      await fs.appendFile(file, row('other') + row(threadId, '另一条消息'));
+      if (++enter === 1) await fs.appendFile(file, row(threadId));
+    },
+  });
+  assert.equal((await send()).inputReceived, true);
+  assert.ok(!(await send()).inputReceived, 'a second identical send needs its own AGY record');
+  assert.equal(enter, 2);
+});
+
 const agyMenu = (focus = 0, effort = 0) => [
   'Switch Model', '', '  Search:', '          ────────────────────', '',
   ...['Gemini 4 Argon', 'GPT-OSS 120B (Medium)'].map((label, i) =>

@@ -2055,6 +2055,11 @@ test('AGY keeps a live task in background after the foreground reply ends', () =
   assert.equal(status(panel), 'background');
   assert.equal(status(panel, true), 'background', 'a repaint alone is not a foreground turn');
   assert.equal(status(['⠋ Thinking… (2s · esc to cancel)', ...panel]), 'working');
+  const command = ['⢿ Running command... 6s', '└ Tip: Press ctrl+b to send a long task to the background.'];
+  const foreground = [...command, ...composer, task, rule, 'esc to cancel    Gemini 4 Neon · medium · 1 task(s) · /tasks'];
+  assert.equal(status(foreground), 'working');
+  assert.equal(resolveAgentActivityText('agy', foreground.join('\n')), '正在运行命令 · 6秒');
+  assert.equal(status([...command, ...panel]), 'background', 'old spinner text above an idle composer');
   assert.equal(status([...composer, task.replace(/running$/, 'completed'), rule, taskFooter]), 'done');
   assert.equal(status([...panel, ...composer, footer]), 'done', 'a stale task panel in history');
   assert.equal(status([rule, '> draft', task, rule, footer]), 'done', 'a task line pasted into the composer');

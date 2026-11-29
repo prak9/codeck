@@ -975,7 +975,10 @@ test('AGY retires only a duplicate answered progress check after the conversatio
   for (const text of [AUTONOMY_PROGRESS_PROMPT, '执行下一步']) {
     const agy = new FakeBackend('agy');
     const sent = [];
-    const hub = new AgentHub(new AgentRegistry({ agy }, { sendTmuxMessage: async input => { sent.push(input.text); return {}; } }));
+    const hub = new AgentHub(new AgentRegistry({ agy }, { sendTmuxMessage: async input => {
+      sent.push(input.text);
+      return text === AUTONOMY_PROGRESS_PROMPT ? {} : { inputReceived: true };
+    } }));
     const socket = new FakeSocket();
     hub.handleConnection(socket);
     const target = { provider: 'agy', threadId: 'conversation', tmuxSession: 'label' };
@@ -995,7 +998,10 @@ test('AGY retires only a duplicate answered progress check after the conversatio
     }
     agy.turns.push(user('800', text));
     agy.turns.push(user('858', '新的事情'));
-    assert.deepEqual(pending(await request(3, 'openThread')), ['command-1'], 'a later user alone is insufficient');
+    const queued = await request(3, 'openThread');
+    assert.deepEqual(pending(queued), ['command-1'], 'a later user alone is insufficient');
+    assert.equal(queued.turns.flatMap(turn => turn.items).find(i => i.delivery).delivery.status,
+      text === AUTONOMY_PROGRESS_PROMPT ? 'accepted' : 'received');
     agy.turns.pop();
     agy.turns[1].items.push({ id: 'answer', type: 'agentMessage', text: '已核验进展' });
     assert.deepEqual(pending(await request(4, 'openThread')), ['command-1'], 'the second check may still receive a reply');
