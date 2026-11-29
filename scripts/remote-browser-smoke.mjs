@@ -12,6 +12,7 @@ import { WebSocketServer } from 'ws';
 import { clearSessionCommandConfirmation, normalizeSessionCommandOutput, sessionCommandCapabilities } from '../public/remote-command-output.js';
 import { encodeHistoryCursor, decodeHistoryCursor } from '../src/thread-history-cursor.js';
 import { CodexDeliveryRecovery } from '../src/codex-delivery-recovery.js';
+import { AgyAgentBackend } from '../src/agy-agent-backend.js';
 import { QoderQuestionTracker } from '../src/qoder-question.js';
 import { AUTONOMY_PROGRESS_PROMPT as progressPrompt, AUTONOMY_PLANNING_PROMPT, AUTONOMY_CONFIRM_PROMPT } from '../public/remote-autonomy.js';
 import { AutonomyController } from '../src/autonomy.js';
@@ -27,6 +28,7 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 const artifacts = await fs.mkdtemp(path.join(os.tmpdir(), 'codeck-remote-smoke-'));
 console.log(`Browser artifacts: ${artifacts}`);
 const providers = ['codex', 'claude', 'qodercli'];
+const agyCapabilities = new AgyAgentBackend().capabilities;
 let fixture;
 const turn = n => ({ id: `turn-${n}`, status: 'completed', items: [
   { id: `user-${n}`, type: 'userMessage', content: [{ type: 'text', text: `问题 ${n}` }] },
@@ -160,7 +162,7 @@ const server = http.createServer(async (req, res) => {
   if (url.pathname === '/api/uploads/files') {
     for await (const chunk of req) { /* consume synthetic attachment */ }
     res.setHeader('Content-Type', 'application/json');
-    res.end(JSON.stringify({ path: '/fixture/report.txt' }));
+    res.end(JSON.stringify({ path: '/fixture/' + url.searchParams.get('workTitle') }));
     return;
   }
   const relative = url.pathname === '/remote' ? 'remote.html' : url.pathname.slice(1);
@@ -196,7 +198,10 @@ sockets.on('connection', socket => {
     scopedSessionStop: true,
     autonomy: fixture.autonomy.snapshots(),
     protocol: { version: 1, epoch: fixture.epoch, commandReceiptTtlMs: 600_000 },
-    providers: [...providers, 'agy'].map(id => ({ id, capabilities: { attachments: true, slashCommands: true, turnImages: id === 'codex', ...sessionCommandCapabilities(id) } })) });
+    providers: [...providers, 'agy'].map(id => ({ id, capabilities: {
+      ...(id === 'agy' ? agyCapabilities : { attachments: true, slashCommands: true, turnImages: id === 'codex' }),
+      ...sessionCommandCapabilities(id),
+    } })) });
   socket.on('message', async raw => {
     const request = JSON.parse(raw);
     const reply = result => send(socket, { id: request.id, ok: true, result });
@@ -459,6 +464,24 @@ try {
         assert.equal(await transcript.getByText('问题 900', { exact: true }).count(), 0);
         assert.equal(fixture.sent.length, 1);
         assert.equal(fixture.sent[0].text, marker);
+        if (provider === 'agy') {
+          assert.equal(await page.locator('#composerPlus').isEnabled(), true, 'AGY must allow picking an image');
+          await page.locator('#composerPlus').click();
+          const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.locator('#chooseImagesButton').click()]);
+          const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGNUnZ3BwMDAxMDAwMDAAAANxwEskwIsZgAAAABJRU5ErkJggg==', 'base64');
+          await chooser.setFiles({ name: 'chart.png', mimeType: 'image/png', buffer: png });
+          await page.locator('.attachment-item img').waitFor();
+          assert.equal(await page.locator('#composerInput').inputValue(), '');
+          const [upload] = await Promise.all([
+            page.waitForRequest(req => new URL(req.url()).pathname === '/api/uploads/files'),
+            page.locator('#sendButton').click(),
+          ]);
+          assert.deepEqual(upload.postDataBuffer(), png);
+          const params = new URL(upload.url()).searchParams;
+          assert.deepEqual([params.get('workSession'), params.get('workThread'), params.get('workProvider')], ['fixture', 'fixture-thread', 'agy']);
+          await page.locator('.attachment-item').waitFor({ state: 'detached' });
+          assert.deepEqual(fixture.sent.slice(1).map(req => req.text), ['请查看并处理以下附件。\n\n附件（已上传到服务器，请读取以下路径）：\n- /fixture/chart.png']);
+        }
         assert.deepEqual(errors, []);
         await page.screenshot({ path: path.join(artifacts, provider + '-' + viewport.width + '-switch.png') });
         results.push({ provider, viewport: viewport.width, journeys: 'send/switch/late-snapshot/return-once', errors: 0 });
