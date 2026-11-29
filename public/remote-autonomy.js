@@ -1,4 +1,5 @@
-export const AUTONOMY_PROGRESS_PROMPT = '请用自己的话说清楚：我真正想解决什么问题？我看到什么变化，才算解决了？再用几句话说说现在做到哪一步了，哪些结果已经验证，哪些还只是推测，还差什么。遇到阻塞时，说清卡在哪里、是否需要我决定。';
+export const AUTONOMY_PROGRESS_PROMPT = '用自己的话简短说说，我想解决什么问题，怎样算解决了。现在做到哪了，有什么结果已经验证，还差什么？如果卡住了，说清原因，以及是否需要我决定。只根据已有信息汇报，保持当前执行状态。';
+const PREVIOUS_PROGRESS_PROMPT = '请用自己的话说清楚：我真正想解决什么问题？我看到什么变化，才算解决了？再用几句话说说现在做到哪一步了，哪些结果已经验证，哪些还只是推测，还差什么。遇到阻塞时，说清卡在哪里、是否需要我决定。';
 
 export const AUTONOMY_CONFIRM_PROMPT = `确认当前对话中最新的自主任务计划，请开始执行。
 先检查原生 goal：若支持 get_goal / create_goal，复用与本计划一致的已有目标，或用已确认的目标、验收和边界创建目标。预算未指定就不设默认值，也不重置已有预算。若已有不同的未完成目标，先说明冲突，不覆盖它。
@@ -18,7 +19,7 @@ export const AUTONOMY_PLANNING_PROMPT = `请基于最近的讨论，使用 itera
 现在只给出简短计划，并等待我确认。`;
 
 export function isProgressPrompt(text) {
-  return text === AUTONOMY_PROGRESS_PROMPT;
+  return text === AUTONOMY_PROGRESS_PROMPT || text === PREVIOUS_PROGRESS_PROMPT;
 }
 export function isAutonomyObservation(text) {
   return isProgressPrompt(text) || /^\/(?:status|usage)$/u.test(text.trim());
