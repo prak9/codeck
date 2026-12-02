@@ -485,17 +485,21 @@ app.get('/api/download', ownerOnly, (req, res, next) => {
 
 app.get('/api/agent-images/:token', ownerOnly, agentImages.serve);
 app.get('/api/agent-turn-images', ownerOnly, async (req, res) => {
-  const { provider, threadId, turnId } = req.query;
-  if (provider !== 'codex' || ![threadId, turnId].every(value => typeof value === 'string' && /^[\w.:-]{1,200}$/u.test(value))) {
+  const { provider, threadId, turnId, knownTurnId } = req.query;
+  const latest = req.query.latest === '1' && turnId === undefined;
+  const ids = latest ? [threadId, ...(knownTurnId === undefined ? [] : [knownTurnId])] : [threadId, turnId];
+  if (provider !== 'codex' || !ids.every(value => typeof value === 'string' && /^[\w.:-]{1,200}$/u.test(value))) {
     return res.status(400).json({ error: '图片会话信息无效' });
   }
   const controller = new AbortController();
   res.on('close', () => { if (!res.writableEnded) controller.abort(); });
   try {
-    const refs = await agentRegistry.backend(provider).readTurnImages(threadId, turnId, {
-      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]),
-    });
-    res.set('Cache-Control', 'private, no-store').json({ images: agentImages.describe(refs) });
+    const backend = agentRegistry.backend(provider);
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]);
+    const result = latest ? await backend.readLatestTurnImages(threadId, { signal, knownTurnId })
+      : { images: await backend.readTurnImages(threadId, turnId, { signal }) };
+    if (result.images) result.images = agentImages.describe(result.images);
+    res.set('Cache-Control', 'private, no-store').json(result);
   } catch {
     if (!res.destroyed) res.status(503).json({ error: '图片信息暂时无法读取，可稍后重试' });
   }

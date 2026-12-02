@@ -60,6 +60,33 @@ test('browser only authenticates signed local image routes', () => {
   }
 });
 
+test('terminal previews use the latest turn even with an empty reply and never reuse images from a prior turn', async () => {
+  const server = new EventEmitter();
+  let turn = { id: 'qr', status: 'completed', items: [] };
+  const calls = [];
+  server.request = async (method, params) => {
+    calls.push(method);
+    if (method === 'thread/turns/list') {
+      assert.deepEqual(params, { threadId: 'thread', limit: 1, sortDirection: 'desc', itemsView: 'summary' });
+      return { data: [turn] };
+    }
+    assert.equal(method, 'thread/items/list');
+    return { data: params.turnId === 'qr' ? [
+      { turnId: 'qr', item: { type: 'userMessage', content: [{ type: 'localImage', path: '/tmp/input.png' }] } },
+      { turnId: 'qr', item: { type: 'imageView', path: '/tmp/qr.png' } },
+    ] : [] };
+  };
+  const backend = new CodexAgentBackend(server);
+  assert.deepEqual(await backend.readLatestTurnImages('thread', {}), {
+    turnId: 'qr', settled: true, images: [{ path: '/tmp/qr.png', alt: 'qr.png' }],
+  });
+  calls.length = 0;
+  assert.equal((await backend.readLatestTurnImages('thread', { knownTurnId: 'qr' })).unchanged, true);
+  assert.deepEqual(calls, ['thread/turns/list']);
+  turn = { id: 'next', status: 'inProgress' };
+  assert.deepEqual(await backend.readLatestTurnImages('thread', { knownTurnId: 'qr' }), { turnId: 'next', settled: false, images: [] });
+});
+
 test('Codex image-only history reads a single turn, follows item pages and does not open or resume a thread', async () => {
   const server = new EventEmitter();
   const requests = [];

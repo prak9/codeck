@@ -201,7 +201,7 @@ export class CodexAgentBackend extends EventEmitter {
 
   // Summary turns omit imageView. Read only the requested visible turn on a
   // separate, cancellable path; do not hydrate tool logs in the snapshot feed.
-  async readTurnImages(threadId, turnId, { signal } = {}) {
+  async readTurnImages(threadId, turnId, { signal, outputOnly = false } = {}) {
     const images = new Map();
     const visited = new Set();
     let cursor;
@@ -212,7 +212,7 @@ export class CodexAgentBackend extends EventEmitter {
         threadId, turnId, limit: 100, sortDirection: 'asc', ...(cursor ? { cursor } : {}),
       }, { signal });
       for (const entry of page.data || []) {
-        if (entry.turnId !== turnId) continue;
+        if (entry.turnId !== turnId || (outputOnly && entry.item?.type === 'userMessage')) continue;
         for (const ref of imageReferences(entry.item)) {
           if (!images.has(ref.path)) images.set(ref.path, { path: ref.path, alt: ref.alt });
         }
@@ -220,6 +220,18 @@ export class CodexAgentBackend extends EventEmitter {
       cursor = page.nextCursor;
     } while (cursor && images.size < 32);
     return [...images.values()].slice(0, 32);
+  }
+
+  async readLatestTurnImages(threadId, { signal, knownTurnId }) {
+    const page = await this.appServer.request('thread/turns/list', {
+      threadId, limit: 1, sortDirection: 'desc', itemsView: 'summary',
+    }, { signal });
+    const turn = page.data?.[0];
+    if (!turn) return { turnId: null, settled: false, images: [] };
+    const settled = ['completed', 'interrupted', 'failed'].includes(turn.status);
+    if (settled && knownTurnId === turn.id) return { turnId: turn.id, unchanged: true };
+    const images = await this.readTurnImages(threadId, turn.id, { signal, outputOnly: true });
+    return { turnId: turn.id, settled, images };
   }
 
   async readLatestAgentOutput(threadId) {

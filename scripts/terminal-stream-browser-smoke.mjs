@@ -11,6 +11,7 @@ const { chromium } = await import(process.env.CODECK_PLAYWRIGHT_MODULE || 'playw
 const root = fileURLToPath(new URL('../', import.meta.url));
 const artifacts = await fs.mkdtemp(path.join(os.tmpdir(), 'codeck-terminal-stream-'));
 let enabled = true;
+let emitViewedImage;
 const readNotices = [];
 const vendors = { '/vendor/xterm/xterm.js': '@xterm/xterm/lib/xterm.js', '/vendor/xterm.css': '@xterm/xterm/css/xterm.css',
   '/vendor/fit/addon-fit.js': '@xterm/addon-fit/lib/addon-fit.js', '/vendor/webgl/addon-webgl.js': '@xterm/addon-webgl/lib/addon-webgl.js',
@@ -47,7 +48,13 @@ wss.on('connection', (ws, req) => {
     createTerminal: name => {
       const frame = 'SCREEN:' + name + '/' + terminalSockets.length;
       let timer;
-      return { onData(callback) { timer = setTimeout(() => callback(frame + '\r\n$ '), 20); },
+      return { onData(callback) {
+        if (name === 'first') emitViewedImage = () => {
+          callback('\r\nViewed ');
+          timer = setTimeout(() => callback('image fixture.png\r\n'), 75);
+        };
+        timer = setTimeout(() => callback(frame + '\r\n$ '), 20);
+      },
         onExit() {}, write() {}, resize() {}, kill() { clearTimeout(timer); } };
     },
   });
@@ -73,12 +80,85 @@ try {
     page.setDefaultTimeout(15000);
     await page.route('**/api/sessions/*/workfiles?*', route => route.fulfill({ json: { identity: 'fixture', items: [], pages: [], archives: [] } }));
     page.on('pageerror', e => errors.push(e.message));
+    const checkImages = process.argv.includes('--turn-images');
+    let hasImage = false;
+    if (checkImages) {
+      await page.addInitScript(() => localStorage.setItem('codeck-local-input', '1'));
+      await page.route('**/api/sessions', async route => {
+        const response = await route.fetch();
+        const snapshot = await response.json();
+        snapshot.sessions[0].agent = { kind: 'codex', id: 'fixture-first' };
+        if (route.request().headers().authorization === 'Bearer shared-fixture') {
+          snapshot.sessions = snapshot.sessions.slice(0, 1);
+          snapshot.capabilities = { canManage: false, canWrite: false };
+        }
+        await route.fulfill({ json: snapshot });
+      });
+      await page.route('**/api/agent-turn-images?*', async route => {
+        const query = new URL(route.request().url()).searchParams;
+        assert.equal(query.get('threadId'), 'fixture-first');
+        assert.equal(query.get('latest'), '1');
+        assert.equal(route.request().headers().authorization, 'Bearer fixture');
+        await route.fulfill({ json: { turnId: 'current', settled: hasImage, images: hasImage
+          ? [{ alt: 'fixture.png', url: '/api/agent-images/fixture.signature' }] : [] } });
+      });
+      await page.route('**/api/agent-images/fixture.signature', route => {
+        assert.equal(route.request().headers().authorization, 'Bearer fixture');
+        // 87×87 QR containing only "codeck fixture".
+        return route.fulfill({ contentType: 'image/png', body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAFcAAABXAQAAAABZs+TBAAAA20lEQVR4nM2TMW7CUAyGP0Ok14WXHgApGXqBbkRCypUYEUtKp26cpxudwsYVIuAAeWFppQR3qkBCcbq1njz8+v3bnyzKT+mIa/1Vj9awyFtILv160TZ+Sws1PT/SsCQ8DMz1u19kex7S5FWzr+JPS6MSyTZdS79GFODLYbBAQ9n6PNmU/fdBwza5uHHtrBviuscZYmSO8IwD0SQz98q6Qni997/xEaVZPdVuiLubYmYWbeP38mU2wJ187qlsppp1ByPzCOC8Ock6tbl7jnFhzVKJGubQ7yP/7Ae/AaVjSPD6wAg+AAAAAElFTkSuQmCC', 'base64') });
+      });
+    }
     await page.goto(`http://127.0.0.1:${server.address().port}/`);
     const screen = async name => page.waitForFunction(name => {
       const terminal = window.fixtureTerminal;
       if (!terminal) return false;
       return Array.from({ length: terminal.buffer.active.length }, (_, i) => terminal.buffer.active.getLine(i)?.translateToString(true)).join('\n').includes('SCREEN:' + name);
     }, name, { timeout: 20_000 });
+    if (checkImages) {
+      const firstRead = page.waitForResponse(r => r.url().includes('/api/agent-turn-images?'));
+      await page.locator('[data-session="first"]').evaluate(el => el.click());
+      await screen('first');
+      await firstRead;
+      const preview = page.locator('#terminalTurnImages');
+      assert.equal(await preview.isHidden(), true);
+      const draft = page.locator('#terminalVoiceDraft');
+      await draft.fill('图片出现时保留草稿');
+      // Codex can flush the image reference after the TUI has already printed the marker.
+      const earlyRead = page.waitForResponse(r => r.url().includes('/api/agent-turn-images?'));
+      emitViewedImage();
+      await earlyRead;
+      hasImage = true;
+      await preview.locator('img:visible').waitFor();
+      assert.equal(await preview.locator('img').evaluate(img => img.naturalWidth), 87);
+      assert.equal(await draft.evaluate(el => document.activeElement === el), true);
+      assert.equal(await draft.inputValue(), '图片出现时保留草稿');
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+      await preview.locator('summary').click();
+      assert.equal(await preview.locator('figure').isVisible(), false);
+      await preview.locator('summary').click();
+      await preview.locator('img:visible').waitFor();
+      await preview.getByRole('button', { name: '放大图片：fixture.png' }).click();
+      await page.locator('dialog.remote-image-dialog[open] img').waitFor();
+      await page.getByRole('button', { name: '关闭图片预览' }).click();
+      await page.screenshot({ path: path.join(artifacts, width + '-turn-image.png') });
+      await page.locator('[data-session="second"]').evaluate(el => el.click());
+      await screen('second');
+      assert.equal(await preview.isVisible(), false);
+      assert.equal(await preview.locator('img').count(), 0);
+      await page.locator('[data-session="first"]').evaluate(el => el.click());
+      await screen('first');
+      await preview.locator('img:visible').waitFor();
+      await page.goto(`http://127.0.0.1:${server.address().port}/?view=readable&session=first#share=shared-fixture`);
+      await screen('first');
+      emitViewedImage();
+      await page.waitForTimeout(600);
+      assert.equal(await preview.isHidden(), true, 'shared terminal never loads owner images');
+      assert.equal(input.length, inputStart, 'preview never sends terminal input');
+      assert.deepEqual(errors, []);
+      await context.close();
+      console.log('PASS', width, 'tool-only terminal image, enlarge, collapse, switch');
+      continue;
+    }
     if (process.argv.includes('--idle-input')) {
       await page.locator('[data-session="second"]').evaluate(el => el.click());
       await screen('second');

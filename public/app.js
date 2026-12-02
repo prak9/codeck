@@ -15,6 +15,7 @@ import { clipboardFiles, readClipboardPayload } from './clipboard-files.js?v=1';
 import { bindTerminalPalette } from './terminal-palette.js?v=1';
 import { enableTerminalLinks } from './terminal-links.js?v=3';
 import { createTerminalImagePreview } from './terminal-image-preview.js?v=1';
+import { bindTerminalTurnImages } from './terminal-turn-images.js?v=1';
 import { filterSessionNames } from './session-search.js?v=1';
 import { bindTerminalTextSelection } from './terminal-text-selection.js?v=1';
 import {
@@ -157,6 +158,10 @@ function localInputEnabled() {
 
 const TERMINAL_KEY_HINT = '回车发送 · \u2303J 换行 · @ Tab Esc 直达 CLI';
 const PROGRESS_PROMPT = AUTONOMY_PROGRESS_PROMPT;
+const terminalTurnImages = bindTerminalTurnImages({
+  host: $('#terminalTurnImages'), getToken: () => state.token, api,
+  getSession: () => state.canManage && !state.openedShareLink && state.sessions.find(s => s.name === state.active),
+});
 
 function setTerminalVoiceState(active, message = '') {
   const capture = $('#terminalVoiceCaptureButton');
@@ -1000,6 +1005,7 @@ function applySessionSnapshot(data, previousActiveSession = state.sessions.find(
   state.canWrite = data.capabilities?.canWrite ?? state.canManage;
   state.canSwitchSession = data.capabilities?.canSwitchSession === true;
   state.terminalSubmitSupported = data.capabilities?.terminalSubmit === true;
+  terminalTurnImages.sync();
   syncTerminalAccess();
   // A sole tmux 2.7 client can still resize through the pty. The missing window-size
   // option only affects arbitration between clients, so it must not disable readable mode.
@@ -1499,6 +1505,7 @@ async function connect(session, { recovery = false } = {}) {
   if (!reuseSocket) state.socket = null;
   state.active = session;
   syncTerminalSessionLocation(session);
+  terminalTurnImages.sync();
   markActiveSession(session);
   syncAgentOutputCopyButtons();
   $('#emptyState').hidden = true;
@@ -1629,6 +1636,7 @@ async function connect(session, { recovery = false } = {}) {
         return;
       }
       if (output === '\x1bc') return;
+      terminalTurnImages.observeOutput(output);
       revealGate.parsed();
     });
   };
@@ -2012,6 +2020,7 @@ $('#killButton').addEventListener('click', async () => {
   state.socket?.close();
   state.active = null;
   syncTerminalSessionLocation(null);
+  terminalTurnImages.sync();
   $('#terminalView').hidden = true;
   $('#emptyState').hidden = false;
   await refreshSessions();

@@ -61,6 +61,7 @@ function fixture() {
     ensureTerminal: () => state.terminal,
     resetTerminalInput: async () => {},
     closeTerminalVoiceComposer() {}, markActiveSession() {}, syncAgentOutputCopyButtons() {},
+    terminalTurnImages: { sync() {}, observeOutput() {} },
     stopKeyRepeat() {}, fitTerminalView() {}, focusTerminalInput() {}, syncTerminalAccess() {}, syncTerminalVoiceControls() {},
     connectedStateLabel: () => '已连接', terminalOutputForSession: (output) => output,
     setConnectionMessage: (message) => messages.push(message),

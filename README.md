@@ -43,7 +43,9 @@ CODECK_TOKEN='replace-with-a-long-secret' PORT=4310 HOST=0.0.0.0 npm start
 
 终端模式下，`codex`、`claude` 或 `qodercli` 必须已安装在服务器的 `PATH` 中。缺少某个 CLI 不影响 tmux 和普通 shell 功能。
 
-## 普通终端链接
+## 普通终端链接与图片
+
+在自己的 Codex 会话里，本轮回复引用的本地图片会显示在终端下方的「本轮图片」中。即使终端只写了 `Viewed image` 也可以看图。点缩略图放大，点「本轮图片」折叠。图片预览仅对会话所有者开放。
 
 普通终端中的 HTTP/HTTPS 地址可直接单击，在新标签页打开，无需 Ctrl；Markdown 中显示出来的 URL 也可点击，拖选仍用于复制。使用 xterm 官方 web-links 插件，不将 Markdown 标签转换成 OSC 8 超链接。
 

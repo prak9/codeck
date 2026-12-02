@@ -7,3 +7,18 @@
 .terminal-image-stage img[hidden] { display: none; }
 .terminal-image-preview a { display: inline-flex; align-items: center; min-height: 44px; color: var(--ink); text-underline-offset: 3px; }
 .terminal-image-preview a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+#terminalTurnImages { flex: none; padding: 4px 10px; background: var(--terminal); color: var(--ink); }
+#terminalTurnImages summary { width: fit-content; cursor: pointer; font-size: 13px; }
+.terminal-turn-image-strip { display: flex; gap: 8px; overflow-x: auto; }
+.terminal-turn-image-strip figure { margin: 4px 0; }
+.terminal-turn-image-strip figcaption { max-width: 160px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+.terminal-turn-image-strip .remote-image-stage { display: grid; place-items: center; height: min(22dvh, 160px); width: min(45vw, 180px); padding: 0; overflow: hidden; background: var(--base); cursor: zoom-in; }
+.terminal-turn-image-strip img { height: 100%; min-height: 0; width: 100%; object-fit: contain; }
+.terminal-turn-image-strip .remote-image-status { color: var(--muted); padding: 6px; }
+.remote-image-dialog { width: min(960px, calc(100vw - 30px)); max-height: calc(100dvh - 30px); padding: 16px; overflow: auto; }
+.remote-image-dialog .sheet-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.remote-image-dialog h2 { overflow-wrap: anywhere; }
+.remote-image-dialog .close-button { min-width: 44px; min-height: 44px; }
+.remote-image-full { display: block; width: 100%; max-height: 72dvh; object-fit: contain; }
+.remote-image-download { display: inline-flex; align-items: center; min-height: 44px; color: var(--ink); }

@@ -20,7 +20,7 @@
   <link rel="stylesheet" href="/vendor/xterm.css">
     <link rel="stylesheet" href="/styles.css?v=76">
   <link rel="stylesheet" href="/terminal-theme.css?v=4">
-  <link rel="stylesheet" href="/terminal-image-preview.css?v=1">
+  <link rel="stylesheet" href="/terminal-image-preview.css?v=2">
   <link rel="stylesheet" href="/history-search.css?v=1">
   <link rel="stylesheet" href="/session-progress.css?v=1">
   <link rel="stylesheet" href="/workfiles.css?v=2">
@@ -97,6 +97,11 @@
         </header>
         <div id="sessionProgress" class="session-progress-host" hidden></div>
         <div class="terminal-frame"><div id="terminal" aria-label="远程终端"></div></div>
+        <details id="terminalTurnImages" hidden open>
+          <summary>本轮图片</summary>
+          <div class="terminal-turn-image-strip"></div>
+          <button type="button" class="secondary-button" hidden>重试读取图片</button>
+        </details>
         <form class="terminal-voice-composer" id="terminalVoiceComposer" hidden>
           <span class="terminal-voice-prompt" aria-hidden="true">›</span><textarea id="terminalVoiceDraft" rows="1" aria-label="终端输入" maxlength="100000" enterkeyhint="send" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="输入指令，回车发送"></textarea>
           <button class="terminal-voice-capture" id="terminalVoiceCaptureButton" type="button" aria-label="开始语音输入" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M8.5 21h7"/></svg></button>
@@ -206,6 +211,6 @@
   <script src="/vendor/fit/addon-fit.js"></script>
   <script src="/vendor/webgl/addon-webgl.js"></script>
   <script src="/vendor/web-links/addon-web-links.js"></script>
-    <script type="module" src="/app.js?v=191"></script>
+    <script type="module" src="/app.js?v=192"></script>
 </body>
 </html>
