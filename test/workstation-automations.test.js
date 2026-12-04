@@ -149,6 +149,11 @@ test('one-time follow-up retains source identity, waits for idle, and never retr
   assert.equal(f.sent.length, 0);
   assert.equal(f.service.runs(rule.id)[0].dispatchStatus, 'pending');
   f.main.hasRunningProcess = false;
+  f.main.agent.hasBackgroundProcess = true;
+  await f.runtime.drainScope(rule.scopeKey);
+  assert.equal(f.sent.length, 0);
+  assert.equal(f.service.runs(rule.id)[0].dispatchStatus, 'pending');
+  f.main.agent.hasBackgroundProcess = false;
   await f.runtime.drainScope(rule.scopeKey);
   assert.equal(f.sent.length, 1);
   assert.equal(f.service.runs(rule.id)[0].dispatchStatus, 'unknown');

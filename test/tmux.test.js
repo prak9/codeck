@@ -2038,7 +2038,7 @@ const CODEX_BACKGROUND = `
 
 const signals = (output, kind) => resolveScreenSignals(output, AGENT_SCREEN_MARKERS[kind]);
 
-test('AGY keeps a live task in background after the foreground reply ends', () => {
+test('AGY keeps live commands and subagents in background after the foreground reply ends', () => {
   const rule = '────────────────────────────';
   const composer = [rule, '>', rule];
   const footer = '? for shortcuts    Gemini 4 Neon · medium';
@@ -2063,6 +2063,26 @@ test('AGY keeps a live task in background after the foreground reply ends', () =
   assert.equal(status([...composer, task.replace(/running$/, 'completed'), rule, taskFooter]), 'done');
   assert.equal(status([...panel, ...composer, footer]), 'done', 'a stale task panel in history');
   assert.equal(status([rule, '> draft', task, rule, footer]), 'done', 'a task line pasted into the composer');
+
+  const reader = '  ● Agent(explore)  Reading file · 4 steps · 12s';
+  const editor = '  ● Agent(build)  Editing files · 8 steps · 21s';
+  const subagentFooter = 'Gemini 4 Neon · medium · 2 subagent(s)';
+  const children = [...composer, reader, editor, rule, subagentFooter];
+  assert.equal(status(children), 'background');
+  assert.equal(status(children, true), 'background', 'repainting subagents are background work');
+  assert.equal(status(['⠋ Thinking… (2s · esc to cancel)', ...children]), 'working');
+  assert.equal(status([...composer, editor, rule, footer]), 'background', 'compact footer without counts');
+  assert.equal(status([...composer, '● Agent(test) Custom tool · 3 steps · 1m 5s', rule, footer]), 'background');
+  assert.equal(status([...composer, subagentFooter]), 'done', 'a footer count alone is not activity');
+  assert.equal(status([...children, ...composer, footer]), 'done', 'subagents quoted in history');
+  assert.equal(status([rule, '> draft', reader, editor, rule, subagentFooter]), 'done', 'subagents quoted in a draft');
+  assert.equal(status([...children, 'user@host:~$']), 'done', 'retired TUI above a shell prompt');
+  const done = '  ● Agent(Reading file)  Done · 4 steps · worked 12s';
+  const failed = '  ● Agent(build)  Error: Editing files failed';
+  assert.equal(status([...composer, done, failed, rule, subagentFooter]), 'done');
+  assert.equal(status([...composer, '● Agent(test) Inspect running processes', rule, subagentFooter]), 'done');
+  assert.equal(status([...composer, '● Agent(test)  Reading file · 4 steps · worked 12s', rule, subagentFooter]), 'done');
+  assert.equal(status([...composer, done, editor, rule, subagentFooter]), 'background');
 });
 
 test('reads the claude turn-in-flight marker from the footer', () => {

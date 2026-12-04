@@ -47,6 +47,18 @@ const CODEX_BACKGROUND_WAIT = {
       || (label.endsWith('…') && full.startsWith(label.slice(0, -1).trimEnd()));
   },
 };
+
+const AGY_RUNNING_SUBAGENT = {
+  test(line) {
+    const detail = /^●\s+Agent\([^)]+\)\s+(.+)$/u.exec(line)?.[1];
+    if (!detail) return false;
+    const fields = detail.split(/\s*[·›]\s*|\s{2,}/u);
+    // Completed rows can retain the last tool action alongside “worked 12s”.
+    if (fields.some(field => /^(?:done|completed|failed|killed|cancelled|blocked|error)\b|^worked\s+\d/iu.test(field))) return false;
+    return fields.some(field => /^(?:reading files?|editing files?|finding files|reading page|sending input|searching web|using browser|running command)\b|^(?:thinking|processing|running)(?:…|\.\.\.)?$/iu.test(field)
+      || /^\d+(?:\.\d+)?(?:ms|[hms])(?:\s*\d+(?:\.\d+)?[hms])*$/u.test(field));
+  },
+};
 // An agent waiting on the model sleeps on a socket at 0% CPU, so the process tree cannot
 // tell working from idle. Each agent does render its own busy affordance, so read that
 // instead. `lines` is how many trailing non-empty lines of the visible pane a marker may
@@ -70,7 +82,7 @@ const CODEX_BACKGROUND_WAIT = {
 export const AGENT_SCREEN_MARKERS = {
   agy: {
     busy: { patterns: [/…\s*\((?:[^()]+ · )?esc to cancel\)$/iu] },
-    background: { patterns: [/^●\s+\[\d{2}:\d{2}:\d{2}\]\s+.+\s+running$/u] },
+    background: { patterns: [/^●\s+\[\d{2}:\d{2}:\d{2}\]\s+.+\s+running$/u, AGY_RUNNING_SUBAGENT] },
   },
   claude: {
     busy: { lines: 12, patterns: [/^[^\p{L}\n]{0,4}\p{L}+…\s*\(\d/u] },
@@ -388,7 +400,7 @@ function agyMarkerRow(rows, marker) {
   const end = rows.findLastIndex(line => SCREEN_SEPARATOR.test(line.trim()));
   if (start < 0 || end <= start) return -1;
   const footer = rows.slice(end + 1).map(line => line.trim()).filter(Boolean);
-  if (footer.length > 1 || (footer.length && !/^(?:\? for shortcuts|esc to cancel)\b|(?:^|·\s*)\d+ task\(s\) · \/tasks$/iu.test(footer[0]))) return -1;
+  if (footer.length > 1 || (footer.length && !/^(?:\? for shortcuts|esc to cancel)\b|(?:^|·\s*)\d+ (?:task\(s\) · \/tasks|subagent\(s\)(?: · \/(?:tasks|agents))?)$/iu.test(footer[0]))) return -1;
   return rows.findIndex((line, i) => i > start && i < end && matches(line));
 }
 
