@@ -2066,7 +2066,12 @@ test('AGY resolves queued user messages coalesced into a single newline-joined s
     deliveryReceipts: [0, 1].map(n => ({ commandId: 'command-clean-' + n, text: '本机空间集中清理下', ...base, baselineMatchingTextCount: n })),
   });
   await waitFor(() => coldSocket.sent.some(message => message.id === 1));
-  assert.deepEqual(pending(coldSocket.sent.find(message => message.id === 1).result.thread), []);
+  const coldThread = coldSocket.sent.find(message => message.id === 1).result.thread;
+  assert.deepEqual(pending(coldThread), []);
+  assert.deepEqual(coldThread.deliveryConfirmations, [
+    { commandId: 'command-clean-0', itemId: 'agy-step-1746' },
+    { commandId: 'command-clean-1', itemId: 'agy-step-1746' },
+  ]);
   coldSocket.close();
   socket.close();
 });

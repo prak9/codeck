@@ -84,7 +84,7 @@ export function userMessageMatchCount(provider, actualText, wantedText) {
   return count;
 }
 
-function matchingUserAfterDeliveryBaseline(thread, deliveryItem) {
+export function matchingUserAfterDeliveryBaseline(thread, deliveryItem) {
   const commandId = deliveryItem.delivery?.commandId
     || (deliveryItem.id?.startsWith('delivery:') ? deliveryItem.id.slice(9) : null);
   const confirmation = commandId && asArray(thread?.deliveryConfirmations)

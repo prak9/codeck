@@ -5,7 +5,7 @@ import { COMMAND_RECEIPT_TTL_MS, cleanCommandId, createCommandReceiptCache } fro
 import { resolveSessionStatus } from './session-status.js';
 import { latestAgentOutputText } from '../public/remote-copy.js';
 import { encodeHistoryCursor, decodeHistoryCursor } from './thread-history-cursor.js';
-import { deliveryInsertionIndex, isUserMessageDeliveryConfirmed, userMessageMatchCount, userMessageText, usersAfterDeliveryBaseline } from '../public/agent-model.js';
+import { deliveryInsertionIndex, isUserMessageDeliveryConfirmed, matchingUserAfterDeliveryBaseline, userMessageMatchCount, userMessageText, usersAfterDeliveryBaseline } from '../public/agent-model.js';
 import { clearSessionCommandConfirmation, normalizeSessionCommandOutput, sessionCommandCapabilities } from '../public/remote-command-output.js';
 import { isAutonomyObservation, isProgressPrompt, AUTONOMY_PLANNING_PROMPT } from '../public/remote-autonomy.js';
 import { withoutDismissedDeliveries } from '../public/remote-delivery.js';
@@ -414,6 +414,7 @@ export class AgentHub {
     this.commandReceipts = createCommandReceiptCache();
     this.sessionStops = new Set();
     this.sessionMessageReceipts = new Map();
+    this.confirmedDeliveries = new Map();
     this.dismissedDeliveries = new Map();
     this.pendingRequests = new Map();
     this.resolvedRequests = new Set();
@@ -915,6 +916,7 @@ export class AgentHub {
     for (const [commandId, receipt] of this.sessionMessageReceipts) {
       if (receipt.expiresAt <= now) this.sessionMessageReceipts.delete(commandId);
     }
+    for (const [key, entry] of this.confirmedDeliveries) if (entry.expiresAt <= now) this.confirmedDeliveries.delete(key);
     for (const [key, entry] of this.dismissedDeliveries) if (entry.expiresAt <= now) this.dismissedDeliveries.delete(key);
   }
 
@@ -969,6 +971,20 @@ export class AgentHub {
     for (const [commandId, receipt] of this.sessionMessageReceipts) {
       if (receipt.provider !== provider || receipt.threadId !== threadId) continue;
       if (sessionMessageReceiptResolved(thread, receipt)) {
+        if (provider === 'agy') {
+          const matched = matchingUserAfterDeliveryBaseline(thread, {
+            content: [{ type: 'text', text: receipt.text }], delivery: receipt,
+          });
+          if (matched?.id) {
+            const key = JSON.stringify([provider, threadId, commandId]);
+            this.confirmedDeliveries.set(key, {
+              provider, threadId, commandId, itemId: matched.id, expiresAt: Date.now() + SESSION_MESSAGE_RECEIPT_TTL_MS,
+            });
+            while (this.confirmedDeliveries.size > SESSION_MESSAGE_RECEIPT_LIMIT) {
+              this.confirmedDeliveries.delete(this.confirmedDeliveries.keys().next().value);
+            }
+          }
+        }
         this.sessionMessageReceipts.delete(commandId);
       } else if (supersededAgyProgressCheck(thread, receipt)) {
         this.#dismissDelivery(provider, threadId, commandId);
@@ -976,6 +992,20 @@ export class AgentHub {
         if (provider === 'qodercli' && thread.receivedDeliveryIds?.includes(commandId)) receipt.inputReceived = true;
         pending.push(thread.unconfirmedDeliveryIds?.includes(receipt.commandId)
           ? { ...receipt, confirmationTimedOut: true } : receipt);
+      }
+    }
+    const agyConfirmations = provider === 'agy'
+      ? [...this.confirmedDeliveries.values()]
+        .filter(entry => entry.provider === provider && entry.threadId === threadId)
+        .map(({ commandId, itemId }) => ({ commandId, itemId }))
+      : [];
+    if (agyConfirmations.length) {
+      const existing = Array.isArray(thread.deliveryConfirmations) ? thread.deliveryConfirmations : [];
+      const seen = new Set(existing.map(entry => entry.commandId));
+      const merged = [...existing, ...agyConfirmations.filter(entry => !seen.has(entry.commandId))];
+      if (merged.length !== existing.length) {
+        thread = { ...thread, deliveryConfirmations: merged };
+        result = { ...result, thread };
       }
     }
     const dismissedIds = [...this.dismissedDeliveries.values()]
