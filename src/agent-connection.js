@@ -5,7 +5,7 @@ import { COMMAND_RECEIPT_TTL_MS, cleanCommandId, createCommandReceiptCache } fro
 import { resolveSessionStatus } from './session-status.js';
 import { latestAgentOutputText } from '../public/remote-copy.js';
 import { encodeHistoryCursor, decodeHistoryCursor } from './thread-history-cursor.js';
-import { deliveryInsertionIndex, isUserMessageDeliveryConfirmed, userMessageText, usersAfterDeliveryBaseline } from '../public/agent-model.js';
+import { deliveryInsertionIndex, isUserMessageDeliveryConfirmed, userMessageMatchCount, userMessageText, usersAfterDeliveryBaseline } from '../public/agent-model.js';
 import { clearSessionCommandConfirmation, normalizeSessionCommandOutput, sessionCommandCapabilities } from '../public/remote-command-output.js';
 import { isAutonomyObservation, isProgressPrompt, AUTONOMY_PLANNING_PROMPT } from '../public/remote-autonomy.js';
 import { withoutDismissedDeliveries } from '../public/remote-delivery.js';
@@ -127,7 +127,7 @@ function supersededAgyProgressCheck(thread, receipt) {
     || thread.historyLoading || thread.historyError || thread.historyStale) return false;
   let answered = false;
   for (const { item, turn } of usersAfterDeliveryBaseline(thread, receipt) || []) {
-    if (userMessageText(item) === receipt.text) {
+    if (userMessageMatchCount('agy', userMessageText(item), receipt.text) > 0) {
       answered ||= turn.items.some(reply => reply.type === 'agentMessage' && reply.text?.trim());
     } else if (answered) {
       return true;

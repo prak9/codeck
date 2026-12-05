@@ -265,3 +265,26 @@ test(`${provider} reopening after a restart preserves unknown input until it is 
   assert.equal(state.thread.turns.length, 0, 'do not carry pending input into a different session');
 });
 }
+
+test('AGY client refresh settles coalesced newline-joined user messages without leaving residual delivery turns', () => {
+  const anchor = { id: '1738', items: [{ id: 'agy-step-1738', type: 'userMessage', content: [{ type: 'text', text: '进度' }] }] };
+  let thread = normalizeAgentThread('agy', { id: 'research-id', turns: [anchor] });
+  for (const n of [0, 1, 2]) {
+    thread = applyAcceptedUserMessage(thread, {
+      commandId: 'cmd-' + n, text: '本机空间集中清理下', baselineVersion: 2,
+      baselineUserMessageId: 'agy-step-1738', baselineTurnId: '1738', baselineMatchingTextCount: n, inputReceived: true,
+    });
+  }
+  const refreshed = {
+    id: 'research-id',
+    turns: [
+      anchor,
+      { id: '1746', items: [{ id: 'agy-step-1746', type: 'userMessage', content: [{ type: 'text', text: '本机空间集中清理下\n本机空间集中清理下' }] }] },
+    ],
+  };
+  const reconciled = reconcileAgentThreadRefresh(thread, normalizeAgentThread('agy', refreshed));
+  assert.deepEqual(
+    reconciled.turns.flatMap(t => t.items).filter(i => i.delivery).map(i => i.id),
+    ['delivery:cmd-2'],
+  );
+});

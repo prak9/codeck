@@ -2002,3 +2002,71 @@ test('AGY menu actions invalidate both pane and thread snapshots before replying
   }
   socket.close();
 });
+
+test('AGY resolves queued user messages coalesced into a single newline-joined step with exact multiplicity', async () => {
+  const agy = new FakeBackend('agy');
+  const hub = new AgentHub(new AgentRegistry({ agy }, { sendTmuxMessage: async () => ({ inputReceived: true }) }));
+  const socket = new FakeSocket();
+  hub.handleConnection(socket);
+  const target = { provider: 'agy', threadId: '084e21f1-a4a6-4308-8fd7-4f5f89253b09', tmuxSession: 'research' };
+  const request = async (id, type, payload = {}) => {
+    send(socket, { id, type, ...target, ...payload });
+    await waitFor(() => socket.sent.some(message => message.id === id));
+    const reply = socket.sent.find(message => message.id === id);
+    assert.equal(reply.ok, true, reply.error);
+    return reply.result.thread;
+  };
+  const pending = thread => thread.turns.flatMap(turn => turn.items).filter(item => item.delivery).map(item => item.delivery.commandId);
+  agy.turns = [{
+    id: '1738',
+    items: [
+      { id: 'agy-step-1738', type: 'userMessage', content: [{ type: 'text', text: '进度如何' }] },
+      { id: 'agy-step-1745', type: 'agentMessage', text: '正在构建特征库' },
+    ],
+  }];
+  const base = { baselineVersion: 2, baselineTurnId: '1738', baselineUserMessageId: 'agy-step-1738' };
+  for (const n of [0, 1, 2]) {
+    await request(n + 1, 'sendSessionMessage', {
+      commandId: 'command-clean-' + n, text: '本机空间集中清理下', ...base, baselineMatchingTextCount: n,
+    });
+  }
+  await request(4, 'sendSessionMessage', { commandId: 'distinct-a', text: '第一行\n第二行', ...base, baselineMatchingTextCount: 0 });
+  await request(5, 'sendSessionMessage', { commandId: 'distinct-b', text: '补充清理7天前数据', ...base, baselineMatchingTextCount: 0 });
+
+  // Partial-line substring must never resolve a queued message.
+  agy.turns.push({
+    id: '1740',
+    items: [{ id: 'agy-step-1740', type: 'userMessage', content: [{ type: 'text', text: '不要本机空间集中清理下\n本机空间集中清理下吗' }] }],
+  });
+  assert.deepEqual(pending(await request(6, 'openThread')), ['command-clean-0', 'command-clean-1', 'command-clean-2', 'distinct-a', 'distinct-b']);
+
+  // AGY coalesces two queued identical sends into one step_type=14 joined by '\n'; command-clean-2 (ordinal 2) must stay pending.
+  agy.turns.push({
+    id: '1746',
+    items: [
+      { id: 'agy-step-1746', type: 'userMessage', content: [{ type: 'text', text: '本机空间集中清理下\n本机空间集中清理下' }] },
+      { id: 'agy-step-1783', type: 'agentMessage', text: '已释放 1.3 TB' },
+    ],
+  });
+  agy.turns.push({
+    id: '1786',
+    items: [
+      { id: 'agy-step-1786', type: 'userMessage', content: [{ type: 'text', text: '第一行\n第二行\n补充清理7天前数据' }] },
+      { id: 'agy-step-1796', type: 'agentMessage', text: '已接入定时清理' },
+    ],
+  });
+  assert.deepEqual(pending(await request(7, 'openThread')), ['command-clean-2']);
+
+  // Cold reconnect with client-held hints must also settle coalesced AGY receipts without re-appending residual turns.
+  const coldHub = new AgentHub(new AgentRegistry({ agy }, { sendTmuxMessage: () => assert.fail('must not inject') }));
+  const coldSocket = new FakeSocket();
+  coldHub.handleConnection(coldSocket);
+  send(coldSocket, {
+    id: 1, type: 'openThread', ...target, readOnly: true,
+    deliveryReceipts: [0, 1].map(n => ({ commandId: 'command-clean-' + n, text: '本机空间集中清理下', ...base, baselineMatchingTextCount: n })),
+  });
+  await waitFor(() => coldSocket.sent.some(message => message.id === 1));
+  assert.deepEqual(pending(coldSocket.sent.find(message => message.id === 1).result.thread), []);
+  coldSocket.close();
+  socket.close();
+});

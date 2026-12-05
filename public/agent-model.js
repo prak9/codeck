@@ -60,6 +60,30 @@ export function usersAfterDeliveryBaseline(thread, delivery) {
   return incoming;
 }
 
+export function userMessageMatchCount(provider, actualText, wantedText) {
+  if (!wantedText) return 0;
+  if (actualText === wantedText) return 1;
+  // AGY dequeues multiple user messages submitted during a running turn into one
+  // newline-joined step_type=14 record, while each submission keeps its own receipt.
+  if (provider !== 'agy') return 0;
+  let count = 0;
+  for (let offset = 0; offset <= actualText.length - wantedText.length;) {
+    const index = actualText.indexOf(wantedText, offset);
+    if (index < 0) break;
+    const end = index + wantedText.length;
+    if ((index === 0 || actualText[index - 1] === '\n')
+      && (end === actualText.length || actualText[end] === '\n')) {
+      count += 1;
+      offset = end + 1;
+    } else {
+      const nextLine = actualText.indexOf('\n', index);
+      if (nextLine < 0) break;
+      offset = nextLine + 1;
+    }
+  }
+  return count;
+}
+
 function matchingUserAfterDeliveryBaseline(thread, deliveryItem) {
   const commandId = deliveryItem.delivery?.commandId
     || (deliveryItem.id?.startsWith('delivery:') ? deliveryItem.id.slice(9) : null);
@@ -74,7 +98,15 @@ function matchingUserAfterDeliveryBaseline(thread, deliveryItem) {
     && deliveryItem.delivery.baselineMatchingTextCount >= 0
     ? deliveryItem.delivery.baselineMatchingTextCount
     : 0;
-  return candidates.filter((entry) => userMessageText(entry.item) === userMessageText(deliveryItem))[ordinal]?.item || null;
+  const provider = deliveryItem.delivery?.provider || thread?.provider;
+  const wanted = userMessageText(deliveryItem);
+  let seen = 0;
+  for (const entry of candidates) {
+    const matches = userMessageMatchCount(provider, userMessageText(entry.item), wanted);
+    if (seen + matches > ordinal) return entry.item;
+    seen += matches;
+  }
+  return null;
 }
 
 export function isUserMessageDeliveryConfirmed(thread, { text, ...delivery }) {
@@ -107,8 +139,11 @@ export function threadExecutionState(thread, { waitingForInput = false } = {}) {
 
 function resolvedDeliveryItems(current, refreshed) {
   const resolved = new Map();
+  const target = refreshed?.provider || !current?.provider
+    ? refreshed
+    : { ...refreshed, provider: current.provider };
   for (const delivery of threadUserMessages(current).filter((item) => item.delivery)) {
-    const actual = matchingUserAfterDeliveryBaseline(refreshed, delivery);
+    const actual = matchingUserAfterDeliveryBaseline(target, delivery);
     if (actual) resolved.set(delivery.id, actual);
   }
   return resolved;
