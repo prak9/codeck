@@ -18,6 +18,7 @@ codeck workfiles add research --record /absolute/path/source.json
 codeck session send research --file /tmp/task.txt
 codeck session create new-task --provider codex --cwd /data/code/project
 codeck page publish report.html --title '研究报告' --source-key '/project:reports/report.html' --session research --revision abc123
+codeck page publish brief.html --layout report --title '研究简报' --id research-brief
 codeck page share source-ID
 codeck page revoke source-ID
 ```

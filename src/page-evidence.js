@@ -18,5 +18,5 @@ export function evidencePanel(page) {
   const evidence = page.evidence;
   const body = evidence ? `<p>${escape(evidence.summary)}</p><p>版本：<code>${escape(evidence.version)}</code> · ${escape(evidence.recordedAt)}</p><ul>${evidence.checks.map(check => `<li><b>${{ passed: '通过', failed: '失败', 'not-run': '未执行' }[check.result]}</b> · ${escape(check.method)}${check.reference ? `<small>${escape(check.reference)}</small>` : ''}</li>`).join('')}</ul><h3>未验证事项与限制</h3>${evidence.limitations.length ? `<ul>${evidence.limitations.map(v => `<li>${escape(v)}</li>`).join('')}</ul>` : '<p>提交者未列出限制；不代表已覆盖全部场景。</p>'}<small>验证记录由提交者提供，页面服务不代替实际验收。内容标识：${escape(evidence.contentHash)}</small>`
     : '<p>此版本尚未附验证记录。</p>';
-  return `<details class="page-evidence"><summary>版本与验证${evidence ? '' : ' · 未附记录'}</summary><section>${body}</section></details><style>.page-evidence{padding:10px 20px;border-bottom:1px solid #38383c;font-size:13px;flex-shrink:0}.page-evidence summary{cursor:pointer}.page-evidence section{max-height:40vh;overflow:auto;line-height:1.6;overflow-wrap:anywhere}.page-evidence li{padding:8px 0}.page-evidence h3{font-size:14px}.page-evidence code{white-space:pre-wrap}</style>`;
+  return `<details class="page-evidence"><summary>版本与验证</summary><section>${body}</section></details>`;
 }

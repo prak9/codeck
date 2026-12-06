@@ -46,7 +46,7 @@ export const CLI_HELP = `Codeck：复用现有服务、授权和会话
   codeck proposal accept ID
   codeck proposal reject ID
   codeck page list [--folder NAME|/]
-  codeck page publish FILE.html --title TITLE [--folder NAME|/] [--id ID | --source-key KEY] [--session NAME] [--revision VERSION] [--evidence RECORD.json]
+  codeck page publish FILE.html --title TITLE [--layout report] [--folder NAME|/] [--id ID | --source-key KEY] [--session NAME] [--revision VERSION] [--evidence RECORD.json]
   codeck page share ID
   codeck page revoke ID
 配置：~/.config/codeck/client.json（url、tokenFile、caFile），或 CODECK_URL / CODECK_TOKEN / CODECK_CA_FILE。
@@ -90,7 +90,7 @@ export function clientRequest(connection, endpoint, method = 'GET', body) {
 export async function runCodeck(argv, connection, { request = clientRequest, rpc = sessionRpc } = {}) {
   const [area, action, ...args] = argv.filter(a => a !== '--json');
   const positional = [], options = {};
-  const allowed = new Set(['folder', 'file', 'record', 'repo', 'commit', 'evidence', 'provider', 'worktree', 'cwd', 'title', 'id', 'source-key', 'session', 'purpose', 'telegram', 'revision', 'in', 'at', 'reason']);
+  const allowed = new Set(['layout', 'folder', 'file', 'record', 'repo', 'commit', 'evidence', 'provider', 'worktree', 'cwd', 'title', 'id', 'source-key', 'session', 'purpose', 'telegram', 'revision', 'in', 'at', 'reason']);
   for (let i = 0; i < args.length; i++) {
     if (!args[i].startsWith('--')) { positional.push(args[i]); continue; }
     const key = args[i].slice(2), value = args[++i];
@@ -109,7 +109,7 @@ export async function runCodeck(argv, connection, { request = clientRequest, rpc
     'blueprint:list': [], 'blueprint:get': [], 'blueprint:put': ['file'], 'blueprint:dry-run': [],
     'entity:timeline': [],
     'proposal:list': [], 'proposal:accept': [], 'proposal:reject': [],
-    'page:list': ['folder'], 'page:publish': ['folder', 'title', 'id', 'source-key', 'session', 'revision', 'evidence'], 'page:share': [], 'page:revoke': [],
+    'page:list': ['folder'], 'page:publish': ['layout', 'folder', 'title', 'id', 'source-key', 'session', 'revision', 'evidence'], 'page:share': [], 'page:revoke': [],
   }[area + ':' + action];
   if (!commandOptions || Object.keys(options).some(key => !commandOptions.includes(key))) throw new Error('未知命令或该命令不支持此参数');
   const name = positional[0];
@@ -223,7 +223,7 @@ export async function runCodeck(argv, connection, { request = clientRequest, rpc
       if (!name || !options.title || (!options.id && !options['source-key'])) throw new Error('发布需文件、--title，以及 --id 或 --source-key');
       if (options.id && options['source-key']) throw new Error('--id 与 --source-key 请选择一个');
       if (!options['source-key'] && (options.session || options.revision)) throw new Error('来源信息需要 --source-key');
-      const body = { title: options.title, ...(options.folder ? { folder: options.folder === '/' ? null : options.folder } : {}), html: await fs.readFile(name, 'utf8'),
+      const body = { title: options.title, ...(options.layout ? { layout: options.layout } : {}), ...(options.folder ? { folder: options.folder === '/' ? null : options.folder } : {}), html: await fs.readFile(name, 'utf8'),
         ...(options.evidence ? { evidence: JSON.parse(await fs.readFile(options.evidence, 'utf8')) } : {}),
         ...(options['source-key'] ? { source: { key: options['source-key'], session: options.session, revision: options.revision } } : {}) };
       const result = options.id ? await call(`/api/pages/${encodeURIComponent(options.id)}`, 'PUT', body)

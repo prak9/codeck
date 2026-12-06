@@ -11,6 +11,7 @@ let probes = 0;
 app.get('/api/probe', (_req, res) => { probes++; res.json({ secret: true }); });
 app.get('/login.html', (_req, res) => res.send('Login required'));
 const store = createPageStore(path.join(directory, 'data'));
+const reportBody = await fs.readFile(new URL('../skills/codeck/references/report-body.html', import.meta.url), 'utf8');
 const feedbackSends = [];
 mountPublishedPages(app, { store,
   resolveTarget: async () => ({ provider: 'codex', threadId: 'fixture', tmuxSession: 'research' }),
@@ -52,16 +53,23 @@ try {
     await page.getByRole('button', { name: '取消分享', exact: true }).click();
     await page.getByText('已取消分享', { exact: true }).waitFor();
     assert.equal((await fetch(uiLink)).status, 404);
-    const report = await store.publish({ title: '研究结论', html: '<style>body{font:16px system-ui;padding:20px;line-height:1.6}</style><h1>研究结论</h1><p>增长来自新增客户，需要核对留存率。</p><p>估值判断需要分情景验证。</p>', source: { key: 'feedback', session: 'research', revision: 'v1' }, evidence: { version: 'v1', summary: '核心流程已验证', checks: [{ method: '隔离浏览器旅程', result: 'passed', reference: 'fixture/log' }], limitations: ['尚未做真实设备验证'] } });
+    const report = await store.publish({ title: '周报发布与版本追踪', layout: 'report', html: reportBody, folder: 'weekly_report', source: { key: 'feedback', session: 'research', revision: 'v1' }, evidence: { version: 'v1', summary: '核心流程已验证', checks: [{ method: '隔离浏览器旅程', result: 'passed', reference: 'fixture/log' }], limitations: ['尚未做真实设备验证'] } });
     await page.goto(`${base}/pages/${report.id}`);
+    const reportFrame = page.frameLocator('iframe');
+    const headline = await reportFrame.getByRole('heading', { level: 1 }).boundingBox();
+    const metric = await reportFrame.locator('header aside').boundingBox();
+    assert.ok(width > 700 ? metric.x >= headline.x + headline.width : metric.y >= headline.y + headline.height);
+    assert.equal(await reportFrame.locator('main').evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    assert.equal(await page.locator('#share-page').count(), 0);
+    await page.screenshot({ path: path.join(directory, `report-${width}.png`) });
     await page.locator('.page-evidence summary').click();
     await page.getByText('尚未做真实设备验证', { exact: true }).waitFor();
     await page.screenshot({ path: path.join(directory, `evidence-${width}.png`) });
     await page.locator('.page-evidence summary').click();
     await page.getByRole('button', { name: '批注', exact: true }).click();
-    await page.frameLocator('iframe').getByText('增长来自新增客户，需要核对留存率。').click();
-    await page.waitForFunction(() => document.querySelector('#feedback-quote').value.includes('增长'));
-    await page.locator('#feedback-note').fill('请补充留存率证据');
+    await reportFrame.getByRole('heading', { level: 1 }).click();
+    await page.waitForFunction(() => document.querySelector('#feedback-quote').value.includes('每周'));
+    await page.locator('#feedback-note').fill('请补充版本更新证据');
     await page.getByRole('button', { name: '保存批注', exact: true }).click();
     await page.getByText('批注已保存', { exact: true }).waitFor();
     await page.screenshot({ path: path.join(directory, `feedback-${width}.png`) });
@@ -70,7 +78,7 @@ try {
     await page.getByRole('button', { name: '发送待处理批注', exact: true }).click();
     await page.getByText('已尝试发送到来源会话，请查看 Agent 回复。', { exact: true }).waitFor();
     assert.equal(feedbackSends.length, prior + 1);
-    assert.match(feedbackSends.at(-1)[1], /请补充留存率证据/);
+    assert.match(feedbackSends.at(-1)[1], /请补充版本更新证据/);
     await page.reload(); await page.getByRole('button', { name: '批注', exact: true }).click();
     await page.getByRole('button', { name: '发送待处理批注', exact: true }).click();
     await page.getByText('没有待发送批注', { exact: true }).waitFor();

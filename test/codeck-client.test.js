@@ -119,7 +119,8 @@ test('documented CLI journey uses authenticated HTTPS/AgentHub and publishes a s
   const a = await cli('page', 'publish', file, '--title', '报告', '--source-key', '/project:report', '--session', 'fixture', '--revision', 'v1', '--evidence', evidenceFile);
   assert.equal((await pages.get(a.id)).evidence.version, 'v1');
   await fs.writeFile(file, '<h1>updated</h1>');
-  const b = await cli('page', 'publish', file, '--title', '报告', '--source-key', '/project:report', '--revision', 'v2');
+  const b = await cli('page', 'publish', file, '--title', '报告', '--source-key', '/project:report', '--revision', 'v2', '--layout', 'report');
+  assert.match((await pages.get(b.id)).html, /<title>报告<\/title>/);
   assert.equal(a.id, b.id); assert.notEqual(a.contentHash, b.contentHash);
   assert.equal((await cli('page', 'list')).pages.length, 1);
   const shared = await cli('page', 'share', a.id); assert.match(shared.url, /\?share=/);

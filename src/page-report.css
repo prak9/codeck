@@ -1,0 +1,67 @@
+:root {
+  color-scheme: light;
+  color: #162135;
+  background: white;
+  font: 16px/1.75 system-ui, "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-variant-numeric: tabular-nums;
+  --ink: #111c31;
+  --muted: #46576c;
+  --accent: #075c49;
+  --line: #c9d3db;
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+main {
+  width: min(1120px, 88%);
+  margin: auto;
+  padding-block: clamp(32px, 5vw, 72px) 72px;
+  overflow-wrap: anywhere;
+}
+h1, h2, h3, p, blockquote, dl, dd { margin: 0; }
+p + p { margin-top: .8em; }
+h1 {
+  color: var(--ink);
+  font: 700 clamp(2rem, 4vw, 3.65rem)/1.15 Georgia, "Songti SC", "Noto Serif CJK SC", SimSun, serif;
+  letter-spacing: -.035em;
+  text-wrap: balance;
+}
+h2, h3 { line-height: 1.35; }
+h2 { margin-block: 1.6em .55em; font-size: 1.45rem; }
+a { color: var(--accent); text-underline-offset: .15em; }
+main > header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: clamp(24px, 4vw, 56px);
+  border-bottom: 3px solid var(--ink);
+  padding-bottom: clamp(24px, 3vw, 40px);
+}
+header > div { flex: 2 1 34rem; }
+header p { max-width: 65ch; margin-top: 1em; font-size: 1.15rem; color: var(--muted); }
+header aside { flex: 1 1 14rem; border-left: 3px solid var(--accent); padding-left: 1.3rem; }
+header aside strong { display: block; color: var(--accent); font-size: clamp(2.3rem, 4vw, 3.55rem); line-height: 1.2; }
+header aside small, dd small { display: block; color: var(--muted); font-size: .9rem; line-height: 1.6; }
+blockquote { margin-block: 1.5rem; border-left: 3px solid var(--ink); padding: .65rem 1.25rem; max-width: 85ch; }
+.metrics, .columns { display: grid; gap: 1.25rem 2rem; margin-block: 1.6rem; }
+.metrics {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  padding-block: 1.35rem;
+  border-block: 1px solid var(--line);
+}
+.metrics dt { color: var(--muted); font-size: .9rem; font-weight: 600; }
+.metrics dd { color: var(--ink); font-size: clamp(1.25rem, 2vw, 1.7rem); font-weight: 650; }
+.metrics dd small { font-weight: 400; }
+.columns { grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); }
+.columns > section { border-top: 1px solid var(--line); padding-top: 1rem; }
+.columns h2 { margin-top: 0; color: var(--accent); font-size: 1.1rem; }
+main > p, main > section > p { max-width: 78ch; }
+img, svg, video { max-width: 100%; height: auto; }
+pre, .table-scroll { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; }
+th, td { padding: .55rem .75rem; text-align: start; border-bottom: 1px solid var(--line); }
+@media (max-width: 600px) {
+  main { width: auto; margin-inline: 20px; }
+  .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
+  .columns { grid-template-columns: 1fr; }
+}
+@media (max-width: 350px) { .metrics { grid-template-columns: 1fr; } }

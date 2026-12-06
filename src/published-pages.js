@@ -7,6 +7,8 @@ import { feedbackControls, paragraphPicker } from './page-feedback-ui.js';
 const ID = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
 const escape = value => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;');
 const fail = (message, status) => Object.assign(new Error(message), { status });
+const readerCss = await fs.readFile(new URL('./page-reader.css', import.meta.url), 'utf8');
+const reportCss = await fs.readFile(new URL('./page-report.css', import.meta.url), 'utf8');
 const metadata = ({ id, title, createdAt, updatedAt, source, contentHash, evidence, folder }, includeEvidence = false) => ({ id, title, createdAt, updatedAt,
   ...(folder ? { folder } : {}),
   ...(includeEvidence && evidence ? { evidence } : {}),
@@ -64,6 +66,11 @@ export function createPageStore(directory) {
       file(id);
       if (typeof value?.html !== 'string' || !value.html.trim()) throw fail('请提供非空 HTML 内容', 400);
       if (typeof value?.title !== 'string' || !value.title.trim() || value.title.length > 256) throw fail('请提供不超过256字的页面标题', 400);
+      if (value.layout !== undefined && value.layout !== 'report') throw fail('未知页面版式，报告请使用 report', 400);
+      const title = value.title.trim();
+      const html = value.layout === 'report'
+        ? `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escape(title)}</title><style>${reportCss}</style></head><body><main>${value.html}</main></body></html>`
+        : value.html;
       await fs.mkdir(directory, { recursive: true, mode: 0o700 });
       let previous;
       try { previous = await get(id); } catch (error) { if (error.status !== 404) throw error; }
@@ -71,13 +78,13 @@ export function createPageStore(directory) {
       if (folder != null && (typeof folder !== 'string' || !/^[\p{L}\p{N}][\p{L}\p{N}_-]{0,63}$/u.test(folder))) throw fail('无效的 Pages 文件夹名', 400);
       const source = value.source === undefined ? previous?.source : pageSource({ ...previous?.source, ...value.source });
       if (source && (sourceId(source) !== id || (previous && previous.source?.key !== source.key))) throw fail('页面来源与标识不匹配', 409);
-      const contentHash = crypto.createHash('sha256').update(value.html).digest('hex');
+      const contentHash = crypto.createHash('sha256').update(html).digest('hex');
       const evidence = value.evidence === undefined
         ? (previous?.contentHash === contentHash && previous?.source?.revision === source?.revision ? previous.evidence : undefined)
         : normalizeEvidence(value.evidence, contentHash);
       const now = new Date().toISOString();
       const loginOnly = folder === null || Boolean(folder) || previous?.loginOnly;
-      const page = { ...(loginOnly ? { loginOnly: true } : {}), ...(folder ? { folder } : {}), ...(evidence ? { evidence } : {}), ...(previous?.comments ? { comments: previous.comments } : {}), ...(source ? { source } : {}), contentHash, ...(!loginOnly && previous?.shareHash ? { shareHash: previous.shareHash } : {}), id, title: value.title.trim(), html: value.html, createdAt: previous?.createdAt || now, updatedAt: now };
+      const page = { ...(loginOnly ? { loginOnly: true } : {}), ...(folder ? { folder } : {}), ...(evidence ? { evidence } : {}), ...(previous?.comments ? { comments: previous.comments } : {}), ...(source ? { source } : {}), contentHash, ...(!loginOnly && previous?.shareHash ? { shareHash: previous.shareHash } : {}), id, title, html, createdAt: previous?.createdAt || now, updatedAt: now };
       await save(page);
       return metadata(page);
     }); },
@@ -143,8 +150,8 @@ export function createPageStore(directory) {
 }
 
 function shareControls(shared, nonce) {
-  return `<div class="share-controls"><button id="share-page" type="button">${shared ? '更换分享链接' : '分享'}</button><button id="revoke-share" type="button" ${shared ? '' : 'hidden'}>取消分享</button></div>
-  <div id="share-result" hidden><input id="share-link" aria-label="分享链接" readonly><button id="copy-share" type="button">复制链接</button><span id="share-status" role="status"></span></div>
+  return { buttons: `<button id="share-page" type="button">${shared ? '更换分享链接' : '分享'}</button><button id="revoke-share" type="button" ${shared ? '' : 'hidden'}>取消分享</button>`,
+    panel: `<div id="share-result" hidden><input id="share-link" aria-label="分享链接" readonly><button id="copy-share" type="button">复制链接</button><span id="share-status" role="status"></span></div>
   <script nonce="${nonce}">
   const share = document.getElementById('share-page');
   const revoke = document.getElementById('revoke-share');
@@ -180,14 +187,21 @@ function shareControls(shared, nonce) {
     try { await navigator.clipboard.writeText(link.value); status.textContent = '已复制'; }
     catch { link.focus(); link.select(); status.textContent = '请复制已选中的链接'; }
   };
-  </script>`;
+  </script>` };
 }
 
 const homeLink = '<a class="home-link" href="/">← 返回主界面</a>';
 
-function document(title, body) {
-  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escape(title)} · Codeck</title><style>
-html,body{margin:0;height:100%;font:15px system-ui,sans-serif;color:#eee;background:#19191b}body{display:flex;flex-direction:column}header{padding:14px 20px;display:flex;gap:18px;align-items:center;border-bottom:1px solid #38383c}a{color:inherit;text-decoration:none}header b{flex:1;min-width:0;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}main{max-width:880px;width:calc(100% - 40px);margin:32px auto}h1{font-size:24px}ul{padding:0;list-style:none}li{padding:16px 0;border-bottom:1px solid #38383c}small{display:block;color:#999;margin-top:8px}.share-controls{display:flex;gap:8px;margin-left:auto;flex-shrink:0}button,.home-link{font:inherit;color:inherit;background:#28282b;border:1px solid #444448;border-radius:8px;padding:7px 12px;cursor:pointer}.home-link{white-space:nowrap}button:disabled{opacity:.5;cursor:wait}[hidden]{display:none!important}#share-result{padding:10px 20px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;border-bottom:1px solid #38383c}#share-link{flex:1;min-width:120px;color:inherit;background:#28282b;border:1px solid #444448;border-radius:6px;padding:8px}#share-status{font-size:13px;color:#aaa}@media(max-width:480px){header{padding:12px;gap:8px}button,.home-link{padding:7px 9px;font-size:13px}#share-result{padding:10px 12px}}iframe{flex:1;width:100%;border:0;background:white;min-height:0}</style></head><body>${body}</body></html>`;
+const directoryCss = `
+html,body{margin:0;font:15px system-ui,sans-serif;color:#eee;background:#19191b}
+header{padding:14px 20px;display:flex;gap:18px;align-items:center;border-bottom:1px solid #38383c}
+a{color:inherit;text-decoration:none}.home-link{background:#28282b;border:1px solid #444448;border-radius:8px;padding:7px 12px}
+main{max-width:880px;width:calc(100% - 40px);margin:32px auto}h1{font-size:24px}ul{padding:0;list-style:none}
+li{padding:16px 0;border-bottom:1px solid #38383c}small{display:block;color:#999;margin-top:8px}
+@media(max-width:480px){header{padding:12px;gap:8px}.home-link{padding:7px 9px;font-size:13px}}`;
+
+function document(title, body, css = directoryCss) {
+  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escape(title)} · Codeck</title><style>${css}</style></head><body>${body}</body></html>`;
 }
 
 export function mountPublishedPages(app, { store, apiAuth, pageAuth, resolveTarget, sendFeedback }) {
@@ -274,11 +288,14 @@ export function mountPublishedPages(app, { store, apiAuth, pageAuth, resolveTarg
     const page = req.sharedPage || await store.get(req.params.id);
     const nonce = crypto.randomBytes(18).toString('base64');
     if (!req.pageShare) res.set('Content-Security-Policy', `default-src 'none'; script-src 'nonce-${nonce}'; connect-src 'self'; style-src 'unsafe-inline'; frame-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`);
-    const controls = req.pageShare || page.loginOnly || page.folder ? '' : shareControls(Boolean(page.shareHash), nonce);
-    const split = controls ? controls.indexOf('<div id="share-result"') : 0;
-    const buttons = split < 0 ? '' : controls.slice(0, split);
-    const panel = split < 0 ? '' : controls.slice(split);
-    res.type('html').send(document(page.title, `<header>${req.pageShare ? '' : homeLink + '<a href="/pages">Pages</a>'}<b>${escape(page.title)}</b>${buttons}</header>${panel}${req.pageShare ? '' : evidencePanel(page) + feedbackControls(nonce, page.contentHash)}<iframe title="${escape(page.title)}" sandbox="allow-scripts" referrerpolicy="no-referrer" src="/pages/${page.id}/content${req.pageShare ? `?share=${req.pageShare}` : `?revision=${page.contentHash}`}"></iframe>`));
+    const share = req.pageShare || page.loginOnly || page.folder ? null : shareControls(Boolean(page.shareHash), nonce);
+    const nav = req.pageShare ? '' : `<nav aria-label="页面导航">${homeLink}<a href="/pages">Pages</a></nav>`;
+    const actions = req.pageShare ? '' : `<div class="reader-actions">${evidencePanel(page)}
+      <button id="feedback-toggle" type="button" aria-expanded="false" aria-controls="feedback-panel">批注</button>${share?.buttons || ''}</div>`;
+    const title = escape(page.title);
+    res.type('html').send(document(page.title, `<header>${nav}<b title="${title}">${title}</b>${actions}</header>
+      ${share?.panel || ''}${req.pageShare ? '' : feedbackControls(nonce, page.contentHash)}
+      <iframe title="${title}" sandbox="allow-scripts" referrerpolicy="no-referrer" src="/pages/${page.id}/content${req.pageShare ? `?share=${req.pageShare}` : `?revision=${page.contentHash}`}"></iframe>`, readerCss));
   }));
   app.get('/pages/:id/content', run(async (req, res) => {
     const page = req.sharedPage || await store.get(req.params.id);

@@ -46,6 +46,14 @@ curl --fail-with-body "$CODECK_URL/api/pages/research-report" \
 
 ## 页面能力与边界
 
+研究报告、日报和复盘可直接采用内置报告版式。将结论、摘要和正文写入 HTML 片段，按需加入一个关键数字、一行指标或并列分析。桌面左右排版，手机顺序阅读；省略侧栏后标题自然占满行宽。可复制[一份完整的正文示例](../skills/codeck/references/report-body.html)。
+
+```sh
+codeck page publish brief.html --layout report --title '本周研究简报' --source-key 'research:weekly'
+```
+
+API 在 POST 或 PUT 的原请求体中加 `"layout": "report"`，`html` 传正文片段，省去外层文档和 CSS。页首用 `header > div` 包含 `h1` 与摘要，可加 `aside` 放指标；核心结论用 `blockquote`，指标用 `dl.metrics`，并列分析用 `.columns > section`。宽表可放入 `.table-scroll` 容器。正文与内嵌样式一起保存，内容标识对应最终 HTML。已有完整 HTML 可继续原样发布。
+
 支持独立 HTML、内嵌 CSS/JavaScript、交互图表、data URI 图片，以及 HTTPS 图片。请将必要样式、脚本内嵌到 HTML；API 不部署服务器代码，也不安装依赖。
 
 发布页面在不带同源权限的 sandbox iframe 中运行，直接打开内容地址也受 CSP sandbox 保护。页面不能读取 Codeck 的 Cookie、localStorage 或父页面，不能调用 Codeck API、嵌套网页、提交表单、打开弹窗或导航父页面。外部 JS、网络 fetch、eval 不开放。需要数据的图表应由 Agent 先获取数据，再随 HTML 发布。包装页对标题转义，页面数据不进入 Codeck 主界面的脚本环境。

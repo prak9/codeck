@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
+import { createHash } from 'node:crypto';
 import express from 'express';
 import { createPageStore, mountPublishedPages } from '../src/published-pages.js';
 import { authenticateToken, createShareToken } from '../src/auth.js';
@@ -37,6 +38,24 @@ test('owner publishes, lists, updates and deletes durable pages; session shares 
   assert.equal((await (await f.call('/api/pages/demo')).json()).title, '更新');
   assert.equal((await f.call('/api/pages/demo', 'DELETE')).status, 204);
   assert.equal((await f.call('/api/pages/demo')).status, 404);
+});
+test('report publication snapshots the styled document, including its title, for readers and version checks', async t => {
+  const f = await fixture(t);
+  const input = { title: 'A & B', layout: 'report', html: '<h1>结论</h1><p>正文</p>' };
+  const publish = value => f.call('/api/pages/brief', 'PUT', value);
+  const first = await (await publish(input)).json();
+  const { html } = await f.store.get('brief');
+  assert.match(html, /<title>A &amp; B<\/title>/);
+  assert.ok(html.includes(input.html));
+  assert.equal(first.contentHash, createHash('sha256').update(html).digest('hex'));
+  const { url } = await f.store.createShare('brief');
+  const sharedContent = new URL(url, f.base);
+  sharedContent.pathname += '/content';
+  assert.equal(await (await fetch(sharedContent)).text(), html);
+  assert.equal((await (await publish(input)).json()).contentHash, first.contentHash);
+  assert.equal((await publish({ ...input, layout: 'typo' })).status, 400);
+  await publish({ title: '原版', html: input.html });
+  assert.equal((await f.store.get('brief')).html, input.html);
 });
 test('published content requires login and carries sandbox CSP; wrapper title cannot inject HTML', async t => {
   const f = await fixture(t);
