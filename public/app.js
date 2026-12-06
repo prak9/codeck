@@ -28,7 +28,7 @@ import {
   fitTerminalGrid,
   isTerminalCopyShortcut,
   resetTerminalInput,
-} from './terminal-utils.js?v=19';
+} from './terminal-utils.js?v=20';
 import { createSpeechInput, mergeSpeechDraft } from './remote-speech.js?v=7';
 import { latestAgentOutputText, writeAgentOutputToClipboard } from './remote-copy.js?v=5';
 import { bindOutputHistory } from './terminal-output-history.js?v=1';

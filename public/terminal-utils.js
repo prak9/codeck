@@ -7,18 +7,84 @@ const TERMINAL_WRITE_DISCARD_WATERMARK = 50_000_000;
 // 所以滚轮要翻的是 tmux 的历史, 不是 xterm 自己的。lines > 0 = 往历史里翻。
 const WHEEL_MAX_LINES = 60;
 
+// @xterm/addon-webgl 0.18 merges 4 full atlas pages into a new page with version 1
+// without invalidating GPU texture slot versions (colliding with the previous merged
+// page on the 2nd merge) and never resets _requestClearModel. Resynchronize the GPU
+// slots after each merge, and reset the atlas before pages approach maxTextureSize.
+function syncMergedWebglAtlas(terminal, addon) {
+  const renderer = addon?._renderer;
+  const atlas = renderer?._charAtlas;
+  const glyphRenderer = renderer?._glyphRenderer?.value;
+  if (!atlas || typeof glyphRenderer?.setAtlas !== 'function') {
+    addon?.clearTextureAtlas?.();
+    if (typeof terminal?.refresh === 'function') {
+      terminal.refresh(0, Math.max(0, (terminal.rows || 1) - 1));
+    }
+    return;
+  }
+  const pages = Array.isArray(atlas._pages) ? atlas._pages : atlas.pages;
+  const maxTextureSize = atlas.constructor?.maxTextureSize || 4096;
+  const oversized = Array.isArray(pages) && pages.some((page) => (page?.canvas?.width || 0) * 2 >= maxTextureSize);
+  if (oversized && Array.isArray(atlas._pages) && atlas._pages.length) {
+    const keep = atlas._pages.find((page) => (page?.canvas?.width || 0) * 2 < maxTextureSize) || atlas._pages[0];
+    for (const page of atlas._pages) {
+      if (page !== keep) page?.canvas?.remove?.();
+    }
+    if (Array.isArray(keep._glyphs)) keep._glyphs.length = 0;
+    if (typeof keep._usedPixels === 'number') keep._usedPixels = 0;
+    keep.clear?.();
+    atlas._pages.length = 0;
+    atlas._pages.push(keep);
+    if (Array.isArray(atlas._activePages)) {
+      atlas._activePages.length = 0;
+      atlas._activePages.push(keep);
+    }
+    atlas._cacheMap?.clear?.();
+    atlas._cacheMapCombined?.clear?.();
+    atlas._didWarmUp = false;
+  }
+  glyphRenderer.setAtlas(atlas);
+  renderer._clearModel?.(true);
+  if ('_requestClearModel' in atlas) atlas._requestClearModel = false;
+  if (typeof terminal?.refresh === 'function') {
+    terminal.refresh(0, Math.max(0, (terminal.rows || 1) - 1));
+  }
+}
+
 // xterm's built-in DOM renderer is its compatibility fallback and rebuilds DOM rows
 // during TUI repaints. Prefer the official GPU renderer when WebGL2 is available, but
 // preserve a working terminal on unsupported GPUs and after browser context loss.
 export function activateTerminalWebgl(terminal, WebglAddon) {
   if (typeof WebglAddon !== 'function') return false;
   let addon;
+  let disposed = false;
+  let pendingAtlasSync = false;
+  let removeListener;
+  const cleanup = () => {
+    disposed = true;
+    removeListener?.dispose?.();
+    removeListener = null;
+  };
   try {
     addon = new WebglAddon();
-    addon.onContextLoss(() => addon.dispose());
+    addon.onContextLoss(() => {
+      cleanup();
+      addon.dispose();
+    });
+    if (typeof addon.onRemoveTextureAtlasCanvas === 'function') {
+      removeListener = addon.onRemoveTextureAtlasCanvas(() => {
+        if (disposed || pendingAtlasSync) return;
+        pendingAtlasSync = true;
+        queueMicrotask(() => {
+          pendingAtlasSync = false;
+          if (!disposed) syncMergedWebglAtlas(terminal, addon);
+        });
+      });
+    }
     terminal.loadAddon(addon);
     return true;
   } catch {
+    cleanup();
     addon?.dispose?.();
     return false;
   }

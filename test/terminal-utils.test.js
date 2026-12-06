@@ -43,6 +43,73 @@ test('terminal WebGL acceleration falls back when unavailable or activation fail
   assert.equal(disposed, 1);
 });
 
+test('terminal WebGL acceleration invalidates GPU textures and resets sticky clear flag after atlas page merges', async () => {
+  let onRemove;
+  const setAtlasCalls = [];
+  const clearModelCalls = [];
+  const refreshes = [];
+  const atlas = {
+    constructor: { maxTextureSize: 4096 },
+    _requestClearModel: true,
+    _pages: [
+      { canvas: { width: 512, remove() {} }, version: 10, _glyphs: [{}], _usedPixels: 100, clear() { this.version++; } },
+      { canvas: { width: 1024, remove() {} }, version: 1, _glyphs: [{}], _usedPixels: 400, clear() { this.version++; } },
+    ],
+    get pages() { return this._pages; },
+    _activePages: [],
+    _cacheMap: new Map([['a', 1]]),
+    _cacheMapCombined: new Map([['b', 2]]),
+    _didWarmUp: true,
+  };
+  atlas._activePages = [atlas._pages[0]];
+  class FakeWebglAddon {
+    constructor() {
+      this._renderer = {
+        _charAtlas: atlas,
+        _glyphRenderer: { value: { setAtlas: (next) => setAtlasCalls.push(next) } },
+        _clearModel: (clearGlyphs) => clearModelCalls.push(clearGlyphs),
+      };
+    }
+    onContextLoss() {}
+    onRemoveTextureAtlasCanvas(callback) { onRemove = callback; return { dispose() {} }; }
+    dispose() {}
+  }
+  const terminal = {
+    rows: 40,
+    loadAddon() {},
+    refresh(start, end) { refreshes.push([start, end]); },
+  };
+
+  assert.equal(activateTerminalWebgl(terminal, FakeWebglAddon), true);
+  // A single 4-to-1 merge fires onRemoveTextureAtlasCanvas 4 times synchronously.
+  onRemove(); onRemove(); onRemove(); onRemove();
+  await Promise.resolve();
+  assert.equal(setAtlasCalls.length, 1);
+  assert.equal(setAtlasCalls[0], atlas);
+  assert.deepEqual(clearModelCalls, [true]);
+  assert.equal(atlas._requestClearModel, false);
+  assert.deepEqual(refreshes, [[0, 39]]);
+
+  // When a merged page approaches maxTextureSize, reset to one clean 512px page without leaking _glyphs.
+  let removedOversized = 0;
+  const oversized = { canvas: { width: 2048, remove() { removedOversized += 1; } }, version: 1, _glyphs: [{}, {}], _usedPixels: 9000, clear() { this.version++; } };
+  atlas._pages.push(oversized);
+  atlas._requestClearModel = true;
+  onRemove();
+  await Promise.resolve();
+  assert.equal(removedOversized, 1);
+  assert.equal(atlas._pages.length, 1);
+  assert.equal(atlas._pages[0].canvas.width, 512);
+  assert.equal(atlas._pages[0]._glyphs.length, 0);
+  assert.equal(atlas._pages[0]._usedPixels, 0);
+  assert.equal(atlas._cacheMap.size, 0);
+  assert.equal(atlas._cacheMapCombined.size, 0);
+  assert.equal(atlas._didWarmUp, false);
+  assert.equal(atlas._requestClearModel, false);
+  assert.equal(setAtlasCalls.length, 2);
+  assert.deepEqual(refreshes, [[0, 39], [0, 39]]);
+});
+
 function sizingHarness(width, height) {
   const sizes = [];
   const repaints = [];
