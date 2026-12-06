@@ -42,22 +42,52 @@ function actions(footer) {
   return [...items.values()];
 }
 
+function findComposerEnd(lines) {
+  for (let i = lines.length - 2; i >= 1; i--) {
+    if (!/^>/u.test(lines[i]) || !/^─{4,}$/u.test(lines[i - 1])) continue;
+    const end = lines.findIndex((line, j) => j > i && /^─{4,}$/u.test(line));
+    if (end < 0) continue;
+    const taskEnd = lines.findIndex((line, j) => j > end && /^─{4,}$/u.test(line));
+    if (taskEnd > end + 1 && lines.slice(end + 1, taskEnd).every(line => /^\s*●\s+\S/u.test(line))) {
+      return taskEnd;
+    }
+    return end;
+  }
+  return -1;
+}
+
+function isStatusFooter(last, prev) {
+  if (!last) return false;
+  if (/^(?:\? for shortcuts|esc to cancel)(?:\s|$)/iu.test(last)) return true;
+  if (/(?:[↑↓←→]|\b(?:esc|enter|tab|ctrl\+)\b)/iu.test(last)) return false;
+  if (/^\s{2,}\S/u.test(last) && (prev === '' || /\s·\s(?:\w+|\/\w+|\d+\s+(?:task|subagent)\(s\))$/u.test(last))) {
+    return true;
+  }
+  return /\s·\s(?:low|medium|high|xhigh|max)(?:\s·\s\d+\s+(?:task|subagent)\(s\)(?:\s·\s\/(?:tasks|agents))?)?$/iu.test(last);
+}
+
 export function agyCommandMenu(screen) {
   const lines = String(screen || '').trimEnd().split('\n').map(line => line.trimEnd());
-  const divider = lines.findLastIndex(line => /^─{4,}$/u.test(line));
-  const framed = divider >= 2 && /^>/.test(lines[divider - 1]) && /^─{4,}$/u.test(lines[divider - 2]);
+  const divider = findComposerEnd(lines);
+  const framed = divider >= 0;
   // Diff and changelog can take over the entire pane without a composer.
-  const rows = framed ? lines.slice(divider + 1) : lines;
+  const rows = framed ? lines.slice(divider + 1) : lines.slice();
   if (!framed && !titles.some(([, pattern]) => pattern.test(rows.find(line => line.trim())?.trim() || ''))) return null;
   while (rows.length && !rows[0].trim()) rows.shift();
   const heading = rows[0]?.trim();
   if (!heading || /^(?:[>/?]|esc to cancel\b)/iu.test(heading)) return null;
-  // Everything after the shortcut legend must belong to that legend or the
-  // right-aligned model status. Old menus above a composer are not live.
-  if (/^\? for shortcuts(?:\s|$)/i.test(rows.at(-1))) rows.pop();
-  else if (/^\s{2,}\S/.test(rows.at(-1)) && !/(?:[↑↓←→]|\b(?:esc|enter|tab|ctrl\+)\b)/iu.test(rows.at(-1))
-    && (rows.at(-2) === '' || /\s·\s\w+$/u.test(rows.at(-1)))) rows.pop();
+  // Everything after the shortcut legend must belong to that legend, an active
+  // background task strip, or the bottom status bar. Old menus above a composer are not live.
+  if (isStatusFooter(rows.at(-1), rows.at(-2))) rows.pop();
   while (rows.length && !rows.at(-1)) rows.pop();
+  if (/^─{4,}$/u.test(rows.at(-1) || '')) {
+    let taskStart = rows.length - 1;
+    while (taskStart > 0 && /^\s*●\s+\S/u.test(rows[taskStart - 1])) taskStart--;
+    if (taskStart < rows.length - 1) {
+      rows.length = /^─{4,}$/u.test(rows[taskStart - 1] || '') ? taskStart - 1 : taskStart;
+      while (rows.length && !rows.at(-1)) rows.pop();
+    }
+  }
   let start = rows.findLastIndex(line => /^\s*Keyboard:/iu.test(line));
   if (start < 0) start = rows.findLastIndex(line =>
     /^\s*(?:[↑↓←→]|esc\b|ctrl\+\w+\s)/iu.test(line) && /\s(?:·| {1,})\s*\S+/u.test(line));

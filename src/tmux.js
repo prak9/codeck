@@ -1467,7 +1467,8 @@ export async function sendSessionMessage({ provider, sessionName, threadId, text
     };
     if (provider === 'agy') {
       const capture = overrides.capturePane || capturePane;
-      const menu = session.agent?.commandMenu || (command && agyCommandMenu(await capture(paneId)));
+      const liveCapture = Boolean(overrides.capturePane || !overrides.listTmuxSessions);
+      const menu = session.agent?.commandMenu || ((command || liveCapture) && agyCommandMenu(await capture(paneId)));
       if (menu && !command) throw new Error('请先完成或关闭当前 AGY 菜单，再发送消息');
       if (menu) return { terminalOutput: menu.text, commandOutput: menu };
       const buffer = `codeck_agy_${process.pid}_${++inputBufferSequence}`;
@@ -1926,7 +1927,7 @@ function interactWithAgyMenu(target, { command, menuText, option, input, dismiss
         if (!screen.trim()) continue;
         const next = agyCommandMenu(screen);
         if (next && next.text !== menu.text) return next;
-        if (!next && /^>[^\n]*\n─{4,}\n(?:\s*\n)*[^\n]*(?:for shortcuts|esc to interrupt)/mu.test(screen)) return null;
+        if (!next && /^>[^\n]*\n─{4,}\n(?:(?:[ \t]*●\s+[^\n]+\n)+─{4,}\n)?(?:\s*\n)*[^\n]*(?:for shortcuts|esc to (?:cancel|interrupt)|\b(?:low|medium|high|xhigh|max)\s*·\s*\d+\s+(?:task|subagent)\(s\))[^\n]*\s*$/mu.test(screen)) return null;
       }
       const remaining = await read();
       if (!remaining) throw new Error('菜单操作已发送，终端尚未显示结果，请检查后再操作');

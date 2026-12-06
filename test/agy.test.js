@@ -246,3 +246,65 @@ test('AGY menu text is pasted literally without submitting and a stale input fie
   assert.ok(calls[0].includes('paste-buffer'));
   assert.ok(!calls[0].includes('Enter'));
 });
+
+test('AGY /model during a running turn or background task opens cleanly, blocks chat paste, and closes without timeout', async () => {
+  const { agyCommandMenu } = await import('../src/agy-command-menu.js');
+  const { sendSessionMessage, selectSessionCommand, dismissSessionCommand } = await import('../src/tmux.js');
+  const rule = '────────────────────────────';
+  const task = '  ● [13:51:41] ssh worker run-job running';
+  const busyFooter = 'esc to cancel                                        Gemini 4 Carbon · medium';
+  const taskFooter = 'esc to cancel    Gemini 4 Carbon · medium · 1 task(s) · /tasks';
+
+  for (const screen of [
+    ['⠋ Thinking… (4s · esc to cancel)', rule, '>', rule, agyMenu(), busyFooter].join('\n'),
+    ['⠋ Thinking… (4s · esc to cancel)', rule, '>', rule, task, rule, agyMenu(), taskFooter].join('\n'),
+    [rule, '>', rule, agyMenu(), rule, task, rule, '        Gemini 4 Carbon · medium · 1 task(s) · /tasks'].join('\n'),
+    [rule, '>', rule, agyMenu(), 'Gemini 4 Neon · medium · 2 subagent(s)'].join('\n'),
+  ]) {
+    const parsed = agyCommandMenu(screen);
+    assert.equal(parsed?.command, '/model');
+    assert.deepEqual(parsed?.parsed.models, ['Gemini 4 Argon', 'GPT-OSS 120B (Medium)']);
+  }
+  assert.equal(agyCommandMenu([agyMenu(), rule, '>', rule, busyFooter].join('\n')), null);
+
+  let open = false;
+  const keys = [];
+  const paneScreen = () => open
+    ? ['⠋ Thinking… (4s · esc to cancel)', rule, '>', rule, task, rule, agyMenu(), taskFooter].join('\n')
+    : ['⠋ Thinking… (4s · esc to cancel)', rule, '>', rule, task, rule, taskFooter].join('\n');
+  const io = {
+    listTmuxSessions: async () => [{ name: 'agy', agent: { kind: 'agy', id: 'thread-busy', paneId: '%177' } }],
+    capturePane: async () => paneScreen(),
+    loadBuffer: async () => {},
+    execTmux: async args => {
+      keys.push(args);
+      const last = args.at(-1);
+      if (last === 'Enter' && !open) open = true;
+      else if (open && ['Enter', 'Escape'].includes(last)) open = false;
+    },
+    waitForPaste: async () => {},
+    waitForSlashOutput: async () => {},
+  };
+
+  const opened = await sendSessionMessage({ provider: 'agy', sessionName: 'agy', threadId: 'thread-busy', text: '/model' }, io);
+  assert.equal(opened.commandOutput?.command, '/model');
+
+  const countBeforeChat = keys.length;
+  await assert.rejects(
+    sendSessionMessage({ provider: 'agy', sessionName: 'agy', threadId: 'thread-busy', text: '深度分析下背后的根因' }, io),
+    /请先完成或关闭当前 AGY 菜单/,
+  );
+  assert.equal(keys.length, countBeforeChat, 'chat input must never paste or press Enter into an open AGY menu');
+
+  const selected = await selectSessionCommand({
+    provider: 'agy', sessionName: 'agy', threadId: 'thread-busy',
+    command: '/model', option: 'Enter', menuText: opened.terminalOutput,
+  }, io);
+  assert.equal(selected.completed, true);
+
+  open = true;
+  const dismissed = await dismissSessionCommand({
+    provider: 'agy', sessionName: 'agy', threadId: 'thread-busy', command: '/model',
+  }, io);
+  assert.equal(dismissed.dismissed, true);
+});
