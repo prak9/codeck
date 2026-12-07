@@ -5,12 +5,15 @@ import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import {
+  UPLOAD_RETENTION_MS,
+  cleanupExpiredUploads,
   resolveDownloadPath,
   resolveUploadPath,
   sanitizePathSegment,
   saveFileUpload,
   saveImageUpload,
   saveUploadStream,
+  startUploadCleanup,
 } from '../src/uploads.js';
 
 test('streaming upload accepts the limit and removes oversized/aborted partial files', async () => {
@@ -95,4 +98,87 @@ test('rejects empty and unsupported image payloads', () => {
     assert.throws(() => saveImageUpload(Buffer.from('svg'), 'image/svg+xml', root), /图片格式/);
     assert.throws(() => saveImageUpload(Buffer.from('not-png'), 'image/png', root), /内容与格式不匹配/);
   } finally { fs.rmSync(root, { recursive: true }); }
+});
+
+test('cleanupExpiredUploads removes files older than 7 days and prunes emptied subdirectories safely', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'codeck-upload-cleanup-'));
+  const external = fs.mkdtempSync(path.join(os.tmpdir(), 'codeck-upload-external-'));
+  try {
+    const now = Date.UTC(2026, 11, 6, 12, 0, 0);
+    const expiredAt = new Date(now - UPLOAD_RETENTION_MS - 1_000);
+    const boundaryAt = new Date(now - UPLOAD_RETENTION_MS);
+    const freshAt = new Date(now - 60_000);
+
+    const expiredTop = path.join(root, 'old.png');
+    const expiredPart = path.join(root, '.upload-abandoned.part');
+    const boundaryFile = path.join(root, 'boundary.png');
+    const freshTop = path.join(root, 'fresh.png');
+    const mixedDir = path.join(root, 'remote');
+    const mixedOld = path.join(mixedDir, 'old-remote.png');
+    const mixedFresh = path.join(mixedDir, 'fresh-remote.png');
+    const expiredSubdir = path.join(root, 'workstation-old');
+    const expiredNested = path.join(expiredSubdir, 'nested.png');
+    const oldEmptyDir = path.join(root, 'empty-old');
+    const freshEmptyDir = path.join(root, 'empty-fresh');
+    const outsideFile = path.join(external, 'keep.txt');
+    const symlinkPath = path.join(root, 'link-outside.txt');
+
+    fs.mkdirSync(mixedDir);
+    fs.mkdirSync(expiredSubdir);
+    fs.mkdirSync(oldEmptyDir);
+    fs.mkdirSync(freshEmptyDir);
+    for (const file of [expiredTop, expiredPart, boundaryFile, freshTop, mixedOld, mixedFresh, expiredNested, outsideFile]) {
+      fs.writeFileSync(file, 'x');
+    }
+    fs.symlinkSync(outsideFile, symlinkPath);
+
+    for (const target of [expiredTop, expiredPart, mixedOld, expiredNested, oldEmptyDir, outsideFile]) {
+      fs.utimesSync(target, expiredAt, expiredAt);
+    }
+    fs.utimesSync(boundaryFile, boundaryAt, boundaryAt);
+    for (const target of [freshTop, mixedFresh, freshEmptyDir]) {
+      fs.utimesSync(target, freshAt, freshAt);
+    }
+
+    const result = await cleanupExpiredUploads({ root, now });
+    assert.deepEqual(result, { removedFiles: 4, removedDirs: 2 });
+    assert.equal(fs.existsSync(expiredTop), false);
+    assert.equal(fs.existsSync(expiredPart), false);
+    assert.equal(fs.existsSync(mixedOld), false);
+    assert.equal(fs.existsSync(expiredSubdir), false);
+    assert.equal(fs.existsSync(oldEmptyDir), false);
+
+    assert.equal(fs.existsSync(root), true);
+    assert.equal(fs.existsSync(boundaryFile), true);
+    assert.equal(fs.existsSync(freshTop), true);
+    assert.equal(fs.existsSync(mixedFresh), true);
+    assert.equal(fs.existsSync(freshEmptyDir), true);
+    assert.equal(fs.existsSync(outsideFile), true);
+    assert.equal(fs.lstatSync(symlinkPath).isSymbolicLink(), true);
+
+    assert.deepEqual(await cleanupExpiredUploads({ root: path.join(root, 'missing'), now }), { removedFiles: 0, removedDirs: 0 });
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(external, { recursive: true, force: true });
+  }
+});
+
+test('startUploadCleanup runs immediately on startup and stops cleanly', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'codeck-upload-schedule-'));
+  try {
+    const expired = path.join(root, 'stale.png');
+    fs.writeFileSync(expired, 'old');
+    const oldTime = new Date(Date.now() - UPLOAD_RETENTION_MS - 60_000);
+    fs.utimesSync(expired, oldTime, oldTime);
+
+    const task = startUploadCleanup({ root, intervalMs: 60_000 });
+    try {
+      await task.run();
+      assert.equal(fs.existsSync(expired), false);
+    } finally {
+      task.stop();
+    }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });

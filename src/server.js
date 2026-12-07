@@ -61,6 +61,7 @@ import {
 import {
   resolveDownloadPath,
   saveUploadStream,
+  startUploadCleanup,
   uploadRoot,
 } from './uploads.js';
 
@@ -697,6 +698,7 @@ const alwaysOnApprovals = createApprovalGate({
 let taskTimer;
 let alwaysOnTimer;
 let checkpointTimer;
+let uploadCleanup;
 let telegram;
 
 server.on('upgrade', (req, socket, head) => {
@@ -759,6 +761,7 @@ server.on('close', () => {
   clearInterval(taskTimer);
   clearInterval(alwaysOnTimer);
   clearInterval(checkpointTimer);
+  uploadCleanup?.stop();
   telegram?.stop();
   sessionFeed.close();
   threadFeed.close();
@@ -797,6 +800,7 @@ server.listen(port, host, () => {
   alwaysOnTimer.unref();
   checkpointTimer = setInterval(() => sessionSnapshotForAuth({ owner: true }).catch(error => console.error('Session checkpoints:', error.message)), 10_000);
   checkpointTimer.unref();
+  uploadCleanup = startUploadCleanup();
   console.log(`Codeck is running at https://${host}:${port}`);
   if (tls.generated) console.log('TLS: using the persistent self-signed certificate in ~/.codeck');
   if (configuredAccessToken) console.log('Access token: configured through CODECK_TOKEN');

@@ -20,6 +20,101 @@ const SIGNATURES = {
 };
 
 export const uploadRoot = path.join(os.homedir(), '.codeck', 'uploads');
+export const UPLOAD_RETENTION_MS = 7 * 24 * 60 * 60_000;
+export const UPLOAD_CLEANUP_INTERVAL_MS = 60 * 60_000;
+
+export async function cleanupExpiredUploads({
+  root = uploadRoot,
+  maxAgeMs = UPLOAD_RETENTION_MS,
+  now = Date.now(),
+} = {}) {
+  const rootDir = path.resolve(root);
+  const cutoff = now - maxAgeMs;
+  const result = { removedFiles: 0, removedDirs: 0 };
+
+  async function walk(directory) {
+    let entries;
+    try {
+      entries = await fs.promises.readdir(directory, { withFileTypes: true });
+    } catch (error) {
+      if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return 0;
+      throw error;
+    }
+    let removedInSubtree = 0;
+    for (const entry of entries) {
+      const fullPath = path.join(directory, entry.name);
+      let stat;
+      try {
+        stat = await fs.promises.lstat(fullPath);
+      } catch (error) {
+        if (error.code === 'ENOENT') continue;
+        throw error;
+      }
+      if (stat.isSymbolicLink()) continue;
+      if (stat.isDirectory()) {
+        const childRemoved = await walk(fullPath);
+        removedInSubtree += childRemoved;
+        if (childRemoved > 0 || stat.mtimeMs < cutoff) {
+          try {
+            const remaining = await fs.promises.readdir(fullPath);
+            if (!remaining.length) {
+              await fs.promises.rmdir(fullPath);
+              result.removedDirs += 1;
+              removedInSubtree += 1;
+            }
+          } catch (error) {
+            if (!['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes(error.code)) throw error;
+          }
+        }
+        continue;
+      }
+      if (stat.isFile() && stat.mtimeMs < cutoff) {
+        try {
+          await fs.promises.unlink(fullPath);
+          result.removedFiles += 1;
+          removedInSubtree += 1;
+        } catch (error) {
+          if (error.code !== 'ENOENT') throw error;
+        }
+      }
+    }
+    return removedInSubtree;
+  }
+
+  await walk(rootDir);
+  return result;
+}
+
+export function startUploadCleanup({
+  root = uploadRoot,
+  maxAgeMs = UPLOAD_RETENTION_MS,
+  intervalMs = UPLOAD_CLEANUP_INTERVAL_MS,
+  onError = (error) => console.error('Upload cleanup:', error.message),
+} = {}) {
+  let running = null;
+  let stopped = false;
+  const run = () => {
+    if (stopped) return Promise.resolve({ removedFiles: 0, removedDirs: 0 });
+    if (running) return running;
+    running = cleanupExpiredUploads({ root, maxAgeMs })
+      .catch((error) => {
+        onError?.(error);
+        return { removedFiles: 0, removedDirs: 0 };
+      })
+      .finally(() => { running = null; });
+    return running;
+  };
+  run();
+  const timer = setInterval(run, intervalMs);
+  timer.unref?.();
+  return {
+    run,
+    stop() {
+      stopped = true;
+      clearInterval(timer);
+    },
+  };
+}
 
 // Stream to a private sibling first: failed/aborted uploads never replace a file.
 export async function saveUploadStream(request, { fileName, relativePath, contentType, root = uploadRoot, maxBytes = MAX_ATTACHMENT_BYTES } = {}) {
