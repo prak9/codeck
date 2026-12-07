@@ -55,8 +55,11 @@ function fixture() {
   return { $, calls, context, selectClient, submit };
 }
 
-test('normal creation keeps Shell and exposes an unchecked native resume control', () => {
-  assert.match(html, /type="radio" name="client" value="shell"/);
+test('normal creation defaults to AGY first, keeps Shell, and exposes an unchecked native resume control', () => {
+  const clients = [...html.matchAll(/<input[^>]+type="radio" name="client" value="([^"]+)"[^>]*>/g)];
+  assert.deepEqual(clients.map(match => match[1]), ['agy', 'codex', 'claude', 'qodercli', 'shell']);
+  assert.match(clients[0][0], /\bchecked\b/);
+  assert.ok(clients.slice(1).every(match => !/\bchecked\b/.test(match[0])));
   const resume = html.match(/<input[^>]+id="resumeSessionInput"[^>]*>/)?.[0];
   assert.ok(resume, 'the resume checkbox exists');
   assert.match(resume, /type="checkbox"/);

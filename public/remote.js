@@ -1284,14 +1284,17 @@ function renderProviderControls() {
 
   for (const select of [$('#settingsProvider'), $('#sessionProvider')]) {
     const creating = select === $('#sessionProvider');
-    const providers = creating ? [...state.providers, 'shell'] : state.providers;
-    const selected = creating && $('#newSessionDialog').open ? select.value : selectedProvider;
+    const providers = creating
+      ? [...(state.providers.includes('agy') ? ['agy'] : []), ...state.providers.filter((provider) => provider !== 'agy'), 'shell']
+      : state.providers;
+    const fallback = creating && providers.includes('agy') ? 'agy' : selectedProvider;
+    const selected = creating && $('#newSessionDialog').open ? select.value : fallback;
     select.replaceChildren(...providers.map((provider) => {
       const option = element('option', '', provider === 'shell' ? 'Shell（纯终端）' : providerDetails(provider).name);
       option.value = provider;
       return option;
     }));
-    select.value = providers.includes(selected) ? selected : selectedProvider;
+    select.value = providers.includes(selected) ? selected : fallback;
   }
   syncNewSessionMode();
   renderHeader();
@@ -3172,7 +3175,7 @@ function syncNewSessionMode() {
 
 function openNewSession() {
   if (state.sessionCreationPending || state.sessionClosePending) return;
-  const provider = preferredNewSessionProvider();
+  const provider = state.providers.includes('agy') ? 'agy' : preferredNewSessionProvider();
   $('#sessionProvider').value = provider;
   $('#sessionMode').value = 'new';
   syncNewSessionMode();

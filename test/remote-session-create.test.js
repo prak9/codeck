@@ -64,11 +64,11 @@ function fixture() {
   return { $, context, state, created, opened, navigated, saved, submit, get waited() { return waited; } };
 }
 
-test('Remote offers Shell only for session creation and preserves an open form across provider refreshes', () => {
+test('Remote puts AGY first for session creation, offers Shell only there, and preserves an open form across provider refreshes', () => {
   const f = fixture();
   f.$('#sessionProvider').value = 'shell';
   f.context.renderProviderControls();
-  assert.deepEqual(f.$('#sessionProvider').children.map(option => option.value), ['codex', 'claude', 'qodercli', 'agy', 'shell']);
+  assert.deepEqual(f.$('#sessionProvider').children.map(option => option.value), ['agy', 'codex', 'claude', 'qodercli', 'shell']);
   assert.equal(f.$('#sessionProvider').value, 'shell');
   assert.deepEqual(f.$('#settingsProvider').children.map(option => option.value), ['codex', 'claude', 'qodercli', 'agy']);
 });
@@ -115,6 +115,7 @@ test('Shell clears resume and reopening the creation form resets to a fresh sess
   assert.equal(f.$('#sessionMode').value, 'new');
   f.$('#sessionMode').value = 'resume';
   f.context.openNewSession();
+  assert.equal(f.$('#sessionProvider').value, 'agy');
   assert.equal(f.$('#sessionMode').value, 'new');
 });
 
