@@ -562,6 +562,7 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
           event.stopPropagation();
           if (shareBtn.disabled) return;
           shareBtn.disabled = true;
+          shareBtn.dataset.active = '1';
           shareBtn.textContent = '…';
           try {
             const data = await request('/api/pages/' + encodeURIComponent(page.id) + '/share', {
@@ -578,11 +579,11 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
               window.prompt('安全分享链接（7 天有效）', url);
               shareBtn.textContent = '已生成';
             }
-            setTimeout(() => { shareBtn.textContent = '分享'; }, 2000);
+            setTimeout(() => { shareBtn.textContent = '分享'; delete shareBtn.dataset.active; }, 2000);
           } catch (error) {
             shareBtn.textContent = '失败';
             shareBtn.title = error.message || '分享失败';
-            setTimeout(() => { shareBtn.textContent = '分享'; }, 2000);
+            setTimeout(() => { shareBtn.textContent = '分享'; delete shareBtn.dataset.active; }, 2000);
           } finally {
             shareBtn.disabled = false;
           }

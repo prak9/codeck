@@ -48,7 +48,8 @@
 .station-page-folder > summary:hover, .station-page-row:hover { background: var(--selected); }
 .station-page-row { display: flex; align-items: center; gap: 4px; margin-inline-start: 20px; border-radius: 6px; padding-inline-end: 4px; }
 .station-page-row > a { flex: 1; min-width: 0; width: auto; margin-inline-start: 0; font: inherit; font-size: 13px; line-height: 20px; text-decoration: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.station-page-share { flex-shrink: 0; width: auto; border: 0; border-radius: 5px; background: transparent; color: var(--muted, #8b949e); font: inherit; font-size: 12px; line-height: 18px; padding: 2px 6px; cursor: pointer; }
+.station-page-share { display: none; flex-shrink: 0; width: auto; border: 0; border-radius: 5px; background: transparent; color: var(--muted, #8b949e); font: inherit; font-size: 12px; line-height: 18px; padding: 2px 6px; cursor: pointer; }
+.station-page-row:hover .station-page-share, .station-page-row:focus-within .station-page-share, .station-page-share[data-active] { display: inline-flex; align-items: center; }
 .station-page-share:hover { color: inherit; background: rgba(128, 128, 128, .18); }
 .station-page-share:disabled { opacity: .5; cursor: default; }
 .station-nav .station-bot { flex: 1; min-width: 0; min-height: 30px; padding: 4px 6px; font-size: 13px; }
