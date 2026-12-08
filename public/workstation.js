@@ -549,11 +549,46 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
           folders.set(name, folder);
           pagesList.append(folder);
         }
+        const row = el('div', null, 'station-page-row');
         const link = el('a', page.title, 'station-child');
         link.href = '/pages/' + encodeURIComponent(page.id);
         link.target = '_blank';
         link.rel = 'noopener';
-        (name ? folders.get(name) : pagesList).append(link);
+        const shareBtn = el('button', '分享', 'station-page-share');
+        shareBtn.type = 'button';
+        shareBtn.title = '生成 7 天安全分享链接并复制';
+        shareBtn.setAttribute('aria-label', `分享页面 ${page.title}`);
+        shareBtn.onclick = async (event) => {
+          event.stopPropagation();
+          if (shareBtn.disabled) return;
+          shareBtn.disabled = true;
+          shareBtn.textContent = '…';
+          try {
+            const data = await request('/api/pages/' + encodeURIComponent(page.id) + '/share', {
+              method: 'POST',
+              body: JSON.stringify({ ttl: '7d' }),
+            });
+            const url = new URL(data.url, location.origin).href;
+            const until = data.expiresAt ? new Date(data.expiresAt).toLocaleString('zh-CN', { hour12: false }) : '';
+            shareBtn.title = until ? `安全分享链接（有效至 ${until}）` : '安全分享链接';
+            try {
+              await navigator.clipboard.writeText(url);
+              shareBtn.textContent = '已复制';
+            } catch {
+              window.prompt('安全分享链接（7 天有效）', url);
+              shareBtn.textContent = '已生成';
+            }
+            setTimeout(() => { shareBtn.textContent = '分享'; }, 2000);
+          } catch (error) {
+            shareBtn.textContent = '失败';
+            shareBtn.title = error.message || '分享失败';
+            setTimeout(() => { shareBtn.textContent = '分享'; }, 2000);
+          } finally {
+            shareBtn.disabled = false;
+          }
+        };
+        row.append(link, shareBtn);
+        (name ? folders.get(name) : pagesList).append(row);
       }
       if (!pages.length) pagesList.textContent = '暂无页面';
     } catch (error) {

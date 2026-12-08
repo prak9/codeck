@@ -259,3 +259,10 @@ test('moving a report to Pages root preserves its direct link and explicit share
   assert.match(html, /href="\/pages\/week"/);
   assert.doesNotMatch(html, /未归档|weekly_report/);
 });
+
+test('Workstation Pages sidebar exposes a direct 7-day secure share action for each page', async () => {
+  const source = await fs.readFile(new URL('../public/workstation.js', import.meta.url), 'utf8');
+  assert.match(source, /station-page-share/);
+  assert.match(source, /\/api\/pages\/'\s*\+\s*encodeURIComponent\(page\.id\)\s*\+\s*'\/share/);
+  assert.match(source, /ttl:\s*'7d'/);
+});
