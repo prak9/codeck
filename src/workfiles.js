@@ -136,6 +136,20 @@ export function createWorkfiles(directory, { uploadRoot } = {}) {
     });
     queues.set(scope, operation);
     return operation.finally(() => { if (queues.get(scope) === operation) queues.delete(scope); });
+  }, async copy(fromSession, toSession) {
+    const sourceItems = await list(fromSession);
+    if (!sourceItems.length) return 0;
+    const scope = workfileIdentity(toSession);
+    const operation = (queues.get(scope) || Promise.resolve()).catch(() => {}).then(async () => {
+      const existing = await list(toSession);
+      const existingIds = new Set(existing.map(item => item.id));
+      const additions = sourceItems.filter(item => !existingIds.has(item.id)).map(item => structuredClone(item));
+      if (!additions.length) return 0;
+      await save(toSession, [...additions, ...existing]);
+      return additions.length;
+    });
+    queues.set(scope, operation);
+    return operation.finally(() => { if (queues.get(scope) === operation) queues.delete(scope); });
   }, async file(session, id, versionId) {
     const record = (await list(session)).find(item => item.id === id);
     const version = record?.versions.find(item => item.id === versionId);

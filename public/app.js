@@ -1010,7 +1010,7 @@ function applySessionSnapshot(data, previousActiveSession = state.sessions.find(
   // A sole tmux 2.7 client can still resize through the pty. The missing window-size
   // option only affects arbitration between clients, so it must not disable readable mode.
   $('#viewModeButton').hidden = false;
-  for (const id of ['#newButton', '#newButtonBottom', '#emptyNewButton', '#killButton', '#shareButton', '#historySearchButton']) $(id).hidden = !state.canManage;
+  for (const id of ['#newButton', '#newButtonBottom', '#emptyNewButton', '#killButton', '#shareButton', '#handoffButton', '#historySearchButton']) $(id).hidden = !state.canManage;
   $('#viewModeButton').textContent = state.overview ? '全览' : '可读';
   $('#viewModeButton').setAttribute('aria-pressed', String(state.overview));
   renderSessions();
@@ -2010,6 +2010,33 @@ $('#newForm').addEventListener('submit', async (event) => {
       $('#createButton').disabled = false;
       $('#createButton').textContent = '创建会话';
     }
+  }
+});
+
+$('#handoffButton')?.addEventListener('click', async () => {
+  const source = state.active;
+  const button = $('#handoffButton');
+  if (!source || !state.canManage || button?.disabled) return;
+  if (button) { button.disabled = true; button.textContent = '交接中…'; }
+  try {
+    const result = await api(`/api/sessions/${encodeURIComponent(source)}/handoff`, {
+      method: 'POST',
+      body: JSON.stringify({ client: 'agy' }),
+    });
+    connect(result.session);
+    await refreshSessions();
+    if (result.brief && $('#terminalVoiceComposer') && $('#terminalVoiceDraft')) {
+      $('#terminalVoiceComposer').hidden = false;
+      $('#terminalVoiceDraft').value = result.brief;
+      resizeTerminalVoiceDraft();
+      syncTerminalVoiceControls();
+      $('#terminalVoiceStatus').textContent = `已从 ${source} 交接新建（继承 ${result.copiedWorkfiles || 0} 份工作文件），待新会话就绪后回车发送。`;
+      $('#terminalVoiceDraft').focus();
+    }
+  } catch (error) {
+    alert(error.message === 'UNAUTHORIZED' ? '令牌已失效' : `交接失败：${error.message}`);
+  } finally {
+    if (button) { button.disabled = false; button.textContent = '交接'; }
   }
 });
 

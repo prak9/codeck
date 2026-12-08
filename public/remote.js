@@ -3192,12 +3192,52 @@ function openSettings() {
   $('#cwdInput').value = state.cwd || state.defaultCwd;
   $('#settingsError').textContent = '';
   const sessionName = state.thread?.tmux?.name || '';
+  const handoffButton = $('#handoffSessionButton');
+  if (handoffButton) {
+    handoffButton.hidden = !sessionName;
+    handoffButton.disabled = !sessionName || state.sessionCreationPending || state.sessionClosePending || Boolean(state.threadOpening);
+    handoffButton.title = sessionName ? `从“${sessionName}”提炼交接单并新建会话` : '';
+  }
   const closeButton = $('#closeSessionButton');
   closeButton.hidden = !sessionName;
   closeButton.disabled = !sessionName || state.sessionClosePending || Boolean(state.threadOpening);
   closeButton.title = sessionName ? `关闭 tmux 会话“${sessionName}”` : '';
   closeButton.setAttribute('aria-label', closeButton.title || '关闭当前会话');
   $('#settingsDialog').showModal();
+}
+
+async function handoffCurrentSession() {
+  const sessionName = state.thread?.tmux?.name;
+  if (!sessionName || state.sessionCreationPending || state.sessionClosePending || state.threadOpening) return;
+  const client = state.providers.includes('agy') ? 'agy' : preferredNewSessionProvider();
+  state.sessionCreationPending = true;
+  const button = $('#handoffSessionButton');
+  if (button) button.disabled = true;
+  $('#settingsError').textContent = '';
+  try {
+    const response = await fetch(`/api/sessions/${encodeURIComponent(sessionName)}/handoff`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${state.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ client }),
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(result.error || `交接失败（HTTP ${response.status}）`);
+    $('#settingsDialog').open && $('#settingsDialog').close();
+    const created = await waitForCreatedSession(result.session, result.client);
+    if (created) await openListedThread(created);
+    const input = $('#composerInput');
+    if (input && result.brief) {
+      input.value = result.brief;
+      autoResizeComposer();
+      input.focus();
+    }
+    setLiveMessage(`已从 ${sessionName} 交接新建 ${result.session}（继承 ${result.copiedWorkfiles || 0} 份工作文件），交接单已填入输入框。`);
+  } catch (error) {
+    $('#settingsError').textContent = error.message || '交接新建会话失败';
+  } finally {
+    state.sessionCreationPending = false;
+    if (button) button.disabled = false;
+  }
 }
 
 function dismissCloseSessionDialog() {
@@ -3381,6 +3421,7 @@ $('#newThreadButton').addEventListener('click', openNewSession);
 $('#providerButton').addEventListener('click', openProviderDialog);
 $('#settingsButton').addEventListener('click', openSettings);
 $('#closeSessionButton').addEventListener('click', openCloseSessionDialog);
+$('#handoffSessionButton')?.addEventListener('click', () => { void handoffCurrentSession(); });
 $('#composerPlus').addEventListener('click', openAttachmentDialog);
 $('#progressButton').addEventListener('click', askProgress);
 $('#continueButton').addEventListener('click', () => askProgress({ confirm: true }));

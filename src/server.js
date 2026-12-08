@@ -64,6 +64,8 @@ import {
   startUploadCleanup,
   uploadRoot,
 } from './uploads.js';
+import { handoffSession } from './session-handoff.js';
+import { createNightlyReviewStore } from './nightly-review.js';
 
 const dirname = path.dirname(fileURLToPath(import.meta.url));
 const host = process.env.HOST || '0.0.0.0';
@@ -415,6 +417,27 @@ app.post('/api/sessions', ownerOnly, async (req, res, next) => {
   } catch (error) { next(error); }
 });
 
+app.post('/api/sessions/:name/handoff', ownerOnly, async (req, res, next) => {
+  try {
+    const body = req.body || {};
+    const result = await handoffSession({
+      sourceName: req.params.name,
+      targetName: body.targetName,
+      client: body.client || body.provider,
+      cwd: body.cwd,
+      note: body.note,
+    }, {
+      listSessions,
+      createSession,
+      checkpoints,
+      workfiles,
+      openThread: (provider, threadId, options) => agentRegistry.openThread(provider, threadId, options),
+      invalidateSessions: () => invalidateSessionSnapshots().catch(() => {}),
+    });
+    res.status(201).json(result);
+  } catch (error) { next(error); }
+});
+
 app.patch('/api/sessions/:name', ownerOnly, async (req, res, next) => {
   try {
     await renameSession(req.params.name, req.body?.name);
@@ -699,6 +722,7 @@ let taskTimer;
 let alwaysOnTimer;
 let checkpointTimer;
 let uploadCleanup;
+let nightlyReviewSchedule;
 let telegram;
 
 server.on('upgrade', (req, socket, head) => {
@@ -754,6 +778,36 @@ server.on('upgrade', (req, socket, head) => {
 
 wss.on('connection', (ws, session, viewport, terminalAccess) => handleTerminalConnection(ws, session, viewport, terminalAccess));
 agentWss.on('connection', (ws, options) => agentHub.handleConnection(ws, options));
+const nightlyReviewStore = createNightlyReviewStore({
+  directory: path.join(dataDir, 'nightly-reviews'),
+  proposedDir: path.join(os.homedir(), '.gemini', 'config', 'memory', 'proposed'),
+  listSessions,
+  openThread: (provider, threadId, options) => agentRegistry.openThread(provider, threadId, options),
+});
+app.get('/api/nightly-reviews', ownerOnly, async (_req, res, next) => {
+  try { res.json({ reviews: await nightlyReviewStore.list() }); }
+  catch (error) { next(error); }
+});
+app.post('/api/nightly-reviews/run', ownerOnly, async (req, res, next) => {
+  try {
+    const { date, force } = req.body || {};
+    res.status(201).json(await nightlyReviewStore.run({ date, force: force !== false }));
+  } catch (error) { next(error); }
+});
+app.get('/api/nightly-reviews/:date', ownerOnly, async (req, res, next) => {
+  try {
+    const report = await nightlyReviewStore.get(req.params.date);
+    if (!report) return res.status(404).json({ error: '未找到该日期的复盘提案' });
+    res.json(report);
+  } catch (error) { next(error); }
+});
+app.post('/api/nightly-reviews/:date/decisions', ownerOnly, async (req, res, next) => {
+  try {
+    const { id, status } = req.body || {};
+    res.json(await nightlyReviewStore.decide(req.params.date, id, status));
+  } catch (error) { next(error); }
+});
+
 server.on('close', () => {
   historySearch.close().catch(() => {});
   alwaysOnRuntime.close();
@@ -762,6 +816,7 @@ server.on('close', () => {
   clearInterval(alwaysOnTimer);
   clearInterval(checkpointTimer);
   uploadCleanup?.stop();
+  nightlyReviewSchedule?.stop();
   telegram?.stop();
   sessionFeed.close();
   threadFeed.close();
@@ -801,6 +856,7 @@ server.listen(port, host, () => {
   checkpointTimer = setInterval(() => sessionSnapshotForAuth({ owner: true }).catch(error => console.error('Session checkpoints:', error.message)), 10_000);
   checkpointTimer.unref();
   uploadCleanup = startUploadCleanup();
+  nightlyReviewSchedule = nightlyReviewStore.startSchedule({ hour: 23, minute: 0 });
   console.log(`Codeck is running at https://${host}:${port}`);
   if (tls.generated) console.log('TLS: using the persistent self-signed certificate in ~/.codeck');
   if (configuredAccessToken) console.log('Access token: configured through CODECK_TOKEN');

@@ -56,6 +56,8 @@ function fixture() {
 }
 
 test('normal creation defaults to AGY first, keeps Shell, and exposes an unchecked native resume control', () => {
+  assert.match(html, /id="handoffButton"/);
+  assert.match(source, /#handoffButton/);
   const clients = [...html.matchAll(/<input[^>]+type="radio" name="client" value="([^"]+)"[^>]*>/g)];
   assert.deepEqual(clients.map(match => match[1]), ['agy', 'codex', 'claude', 'qodercli', 'shell']);
   assert.match(clients[0][0], /\bchecked\b/);

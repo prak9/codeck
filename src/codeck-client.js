@@ -16,6 +16,7 @@ export const CLI_HELP = `Codeck：复用现有服务、授权和会话
   codeck session read NAME
   codeck session send NAME --file PROMPT.txt
   codeck session create NAME --provider codex --cwd /project [--worktree /path/to/new-worktree]
+  codeck session handoff NAME [--to NEW_NAME] [--provider agy] [--cwd /project] [--note TEXT]
   codeck telegram list
   codeck bot list
   codeck bot create NAME --session SESSION [--purpose TEXT]
@@ -37,6 +38,7 @@ export const CLI_HELP = `Codeck：复用现有服务、授权和会话
   codeck memory read PATH
   codeck memory write PATH --file CONTENT.md
   codeck memory dream
+  codeck review list|run|show DATE|approve DATE --id P1|reject DATE --id P1
   codeck blueprint list
   codeck blueprint get SLUG
   codeck blueprint put SLUG --file BLUEPRINT.json
@@ -90,7 +92,7 @@ export function clientRequest(connection, endpoint, method = 'GET', body) {
 export async function runCodeck(argv, connection, { request = clientRequest, rpc = sessionRpc } = {}) {
   const [area, action, ...args] = argv.filter(a => a !== '--json');
   const positional = [], options = {};
-  const allowed = new Set(['layout', 'folder', 'file', 'record', 'repo', 'commit', 'evidence', 'provider', 'worktree', 'cwd', 'title', 'id', 'source-key', 'session', 'purpose', 'telegram', 'revision', 'in', 'at', 'reason']);
+  const allowed = new Set(['layout', 'folder', 'file', 'record', 'repo', 'commit', 'evidence', 'provider', 'worktree', 'cwd', 'title', 'id', 'source-key', 'session', 'purpose', 'telegram', 'revision', 'in', 'at', 'reason', 'to', 'note']);
   for (let i = 0; i < args.length; i++) {
     if (!args[i].startsWith('--')) { positional.push(args[i]); continue; }
     const key = args[i].slice(2), value = args[++i];
@@ -100,7 +102,7 @@ export async function runCodeck(argv, connection, { request = clientRequest, rpc
   const commandOptions = {
     'telegram:list': [], 'bot:list': [], 'bot:create': ['session', 'purpose'], 'bot:show': [],
     'bot:bind-telegram': ['telegram'], 'bot:unbind-telegram': ['telegram'],
-    'session:checkpoint': ['file', 'record'], 'session:list': [], 'session:read': [], 'session:send': ['file'], 'session:create': ['provider', 'cwd', 'worktree'],
+    'session:checkpoint': ['file', 'record'], 'session:list': [], 'session:read': [], 'session:send': ['file'], 'session:create': ['provider', 'cwd', 'worktree'], 'session:handoff': ['to', 'provider', 'cwd', 'note'],
     'workfiles:list': [], 'workfiles:add': ['record'],
     'history:search': ['provider'], 'history:context': [], 'history:link': ['repo', 'commit', 'provider'],
     'task:list': [], 'task:put': ['file'], 'task:remove': [],
@@ -109,6 +111,7 @@ export async function runCodeck(argv, connection, { request = clientRequest, rpc
     'blueprint:list': [], 'blueprint:get': [], 'blueprint:put': ['file'], 'blueprint:dry-run': [],
     'entity:timeline': [],
     'proposal:list': [], 'proposal:accept': [], 'proposal:reject': [],
+    'review:list': [], 'review:run': [], 'review:show': [], 'review:approve': ['id'], 'review:reject': ['id'],
     'page:list': ['folder'], 'page:publish': ['layout', 'folder', 'title', 'id', 'source-key', 'session', 'revision', 'evidence'], 'page:share': [], 'page:revoke': [],
   }[area + ':' + action];
   if (!commandOptions || Object.keys(options).some(key => !commandOptions.includes(key))) throw new Error('未知命令或该命令不支持此参数');
@@ -130,6 +133,15 @@ export async function runCodeck(argv, connection, { request = clientRequest, rpc
     if (action === 'create') {
       if (!['codex', 'claude', 'qodercli', 'agy'].includes(options.provider || 'codex')) throw new Error('未知 provider');
       return call('/api/sessions', 'POST', { name, client: options.provider || 'codex', cwd: options.cwd || process.cwd(), ...(options.worktree ? { worktree: options.worktree } : {}) });
+    }
+    if (action === 'handoff') {
+      if (options.provider && !['codex', 'claude', 'qodercli', 'agy', 'shell'].includes(options.provider)) throw new Error('未知 provider');
+      return call(`/api/sessions/${encodeURIComponent(name)}/handoff`, 'POST', {
+        ...(options.to ? { targetName: options.to } : {}),
+        ...(options.provider ? { client: options.provider } : {}),
+        ...(options.cwd ? { cwd: options.cwd } : {}),
+        ...(options.note ? { note: options.note } : {}),
+      });
     }
     if (!['read', 'send', 'checkpoint'].includes(action)) throw new Error('未知 session 命令');
     const target = sessionTarget((await call('/api/sessions')).sessions, name, { allowAgy: action !== 'send' });
@@ -213,6 +225,17 @@ export async function runCodeck(argv, connection, { request = clientRequest, rpc
       return call(`/api/always-on/proposals/${encodeURIComponent(name)}/resolve`, 'POST', { decision: action === 'accept' ? 'accepted' : 'rejected' });
     }
     throw new Error('未知 proposal 命令');
+  }
+  if (area === 'review') {
+    if (action === 'list') return call('/api/nightly-reviews');
+    if (action === 'run') return call('/api/nightly-reviews/run', 'POST', { ...(name ? { date: name } : {}), force: true });
+    if (!name) throw new Error('请指定日期（YYYY-MM-DD）');
+    if (action === 'show') return call(`/api/nightly-reviews/${encodeURIComponent(name)}`);
+    if (!options.id) throw new Error('请用 --id 指定提案编号（如 P1）');
+    return call(`/api/nightly-reviews/${encodeURIComponent(name)}/decisions`, 'POST', {
+      id: options.id,
+      status: action === 'approve' ? 'approved' : 'rejected',
+    });
   }
   if (area === 'page') {
     if (action === 'list') {

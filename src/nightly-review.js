@@ -1,0 +1,299 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import crypto from 'node:crypto';
+
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/u;
+const CORRECTION_RE = /(?:不对|错了|不是这个|不要|别用|别再|重新|依然|还是不行|仍有问题|漏了|搞反|撤回|回退|不弹出|乱掉|instead|don't|stop doing|still broken|wrong)/iu;
+const WORKFLOW_RE = /(?:提交推送|深度复盘|复盘|整理|排查|清理|日报|周报|发布|交接|handoff|eval|评测)/iu;
+
+function localDateKey(date = new Date()) {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function normalizePrompt(text) {
+  return String(text || '')
+    .replace(/\s+/gu, ' ')
+    .replace(/[，。！？、,.!?;:：；"'`~]+/gu, '')
+    .trim()
+    .toLowerCase();
+}
+
+function clip(text, max = 180) {
+  const clean = String(text || '').replace(/\s+/gu, ' ').trim();
+  return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean;
+}
+
+function userTextFromTurn(turn) {
+  const items = Array.isArray(turn?.items) ? turn.items : [];
+  const parts = [];
+  for (const item of items) {
+    if (item?.type !== 'userMessage') continue;
+    if (typeof item.text === 'string' && item.text.trim()) parts.push(item.text.trim());
+    else if (Array.isArray(item.content)) {
+      for (const block of item.content) {
+        if (typeof block?.text === 'string' && block.text.trim()) parts.push(block.text.trim());
+      }
+    }
+  }
+  return parts.join('\n').trim();
+}
+
+async function atomicWrite(file, content) {
+  await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+  const temp = `${file}.${crypto.randomUUID()}.tmp`;
+  try {
+    await fs.writeFile(temp, content, { mode: 0o600, encoding: 'utf8' });
+    await fs.rename(temp, file);
+  } finally {
+    await fs.rm(temp, { force: true }).catch(() => {});
+  }
+}
+
+export function extractSessionSignals(sessionSnapshots = [], { maxProposals = 24 } = {}) {
+  const proposals = [];
+  const seenCorrections = new Set();
+  const phraseHits = new Map();
+  const workflowHits = new Map();
+
+  for (const { session, turns = [] } of sessionSnapshots) {
+    const sessionName = session?.name || 'unknown';
+    const provider = session?.agent?.kind || 'unknown';
+    let previousFailed = false;
+    for (const turn of turns) {
+      const text = userTextFromTurn(turn);
+      const failed = Boolean(turn?.error || ['failed', 'errored', 'interrupted'].includes(turn?.status));
+      if (text) {
+        const norm = normalizePrompt(text);
+        if (norm.length >= 4 && norm.length <= 160) {
+          const hit = phraseHits.get(norm) || { count: 0, sample: clip(text, 140), sessions: new Set() };
+          hit.count += 1;
+          hit.sessions.add(sessionName);
+          phraseHits.set(norm, hit);
+        }
+        const wf = text.match(WORKFLOW_RE)?.[0];
+        if (wf) {
+          const key = wf.toLowerCase();
+          const hit = workflowHits.get(key) || { count: 0, label: wf, samples: [], sessions: new Set() };
+          hit.count += 1;
+          hit.sessions.add(sessionName);
+          if (hit.samples.length < 3) hit.samples.push(clip(text, 120));
+          workflowHits.set(key, hit);
+        }
+        if ((CORRECTION_RE.test(text) || previousFailed) && norm.length >= 4) {
+          const key = `${sessionName}:${norm.slice(0, 60)}`;
+          if (!seenCorrections.has(key)) {
+            seenCorrections.add(key);
+            proposals.push({
+              kind: 'correction',
+              target: 'memory/taste.md 或对应 SKILL.md',
+              sessions: [sessionName],
+              provider,
+              evidence: clip(text, 200),
+              suggestion: `将此次纠偏沉淀为明确避坑条目或拒绝理由（来源会话：${sessionName}）。`,
+              status: 'pending',
+            });
+          }
+        }
+      }
+      previousFailed = failed;
+    }
+  }
+
+  for (const hit of phraseHits.values()) {
+    if (hit.count < 2) continue;
+    proposals.push({
+      kind: 'repeated_ask',
+      target: 'memory/me.md 或 memory/facts.md',
+      sessions: [...hit.sessions],
+      provider: 'multi',
+      evidence: `重复出现 ${hit.count} 次：「${hit.sample}」`,
+      suggestion: '提取为常驻偏好或默认约束，避免跨会话重复交代。',
+      status: 'pending',
+    });
+  }
+
+  for (const hit of workflowHits.values()) {
+    if (hit.count < 2) continue;
+    proposals.push({
+      kind: 'skill_candidate',
+      target: 'skills/<workflow>/SKILL.md',
+      sessions: [...hit.sessions],
+      provider: 'multi',
+      evidence: `「${hit.label}」类流程出现 ${hit.count} 次（示例：${hit.samples[0]}）`,
+      suggestion: '检查是否已有对应 Skill；若无或步骤常变动，固化为单职责 Skill 与自检项。',
+      status: 'pending',
+    });
+  }
+
+  return proposals.slice(0, maxProposals).map((item, index) => ({
+    id: `P${index + 1}`,
+    ...item,
+  }));
+}
+
+export function renderNightlyProposalMarkdown(report) {
+  const lines = [
+    `# 夜间跨会话复盘提案（${report.date}）`,
+    '',
+    `- 生成时间：${report.generatedAt}`,
+    `- 扫描会话数：${report.scannedSessions}`,
+    `- 提案总数：${report.proposals.length}`,
+    '- 执行模式：**仅生成草稿提案，绝不自动修改正式 Skill / Memory 文件**',
+    '',
+  ];
+  if (!report.proposals.length) {
+    lines.push('今日未检测到需要沉淀的新纠偏或重复流程信号。');
+    return `${lines.join('\n')}\n`;
+  }
+  const labels = {
+    correction: '用户纠偏 / 失败复盘',
+    repeated_ask: '重复交代的背景与要求',
+    skill_candidate: '高频流程 Skill 候选',
+  };
+  for (const kind of ['correction', 'repeated_ask', 'skill_candidate']) {
+    const group = report.proposals.filter((item) => item.kind === kind);
+    if (!group.length) continue;
+    lines.push(`## ${labels[kind]}`, '');
+    for (const item of group) {
+      const box = item.status === 'approved' ? '[x] Approved' : item.status === 'rejected' ? '[-] Rejected' : '[ ] Pending';
+      lines.push(
+        `### ${item.id} · ${box}`,
+        `- **建议落点**：\`${item.target}\``,
+        `- **来源会话**：${item.sessions.join(', ')}`,
+        `- **证据摘录**：${item.evidence}`,
+        `- **修改建议**：${item.suggestion}`,
+        '',
+      );
+    }
+  }
+  lines.push(
+    '---',
+    '审批方式：`codeck review approve ' + report.date + ' --id P1` 或 `codeck review reject ' + report.date + ' --id P1`',
+    '',
+  );
+  return lines.join('\n');
+}
+
+export function createNightlyReviewStore({
+  directory,
+  proposedDir = path.join(directory, 'proposed'),
+  listSessions,
+  openThread,
+  now = () => new Date(),
+} = {}) {
+  const rootDir = path.resolve(directory);
+  const draftDir = path.resolve(proposedDir);
+  let activeRun = null;
+
+  const jsonPath = (date) => {
+    if (!DATE_RE.test(date || '')) throw Object.assign(new Error('日期格式需为 YYYY-MM-DD'), { status: 400 });
+    return path.join(rootDir, `${date}.json`);
+  };
+  const mdPath = (date) => path.join(draftDir, `${date}.md`);
+
+  async function saveReport(report) {
+    await atomicWrite(jsonPath(report.date), JSON.stringify(report, null, 2));
+    await atomicWrite(mdPath(report.date), renderNightlyProposalMarkdown(report));
+    return report;
+  }
+
+  async function get(date) {
+    try {
+      return JSON.parse(await fs.readFile(jsonPath(date), 'utf8'));
+    } catch (error) {
+      if (error.code === 'ENOENT') return null;
+      throw error;
+    }
+  }
+
+  async function list() {
+    let files;
+    try { files = await fs.readdir(rootDir); }
+    catch (error) { if (error.code === 'ENOENT') return []; throw error; }
+    const items = [];
+    for (const file of files) {
+      if (!/^\d{4}-\d{2}-\d{2}\.json$/u.test(file)) continue;
+      try {
+        const report = JSON.parse(await fs.readFile(path.join(rootDir, file), 'utf8'));
+        items.push({
+          date: report.date,
+          generatedAt: report.generatedAt,
+          scannedSessions: report.scannedSessions,
+          proposalCount: report.proposals.length,
+          pendingCount: report.proposals.filter((p) => p.status === 'pending').length,
+          markdownPath: report.markdownPath,
+        });
+      } catch {}
+    }
+    return items.sort((a, b) => b.date.localeCompare(a.date));
+  }
+
+  async function run({ date, force = false, turnLimit = 20 } = {}) {
+    if (activeRun) return activeRun;
+    const execute = async () => {
+      const current = now();
+      const targetDate = date || localDateKey(current);
+      if (!force) {
+        const existing = await get(targetDate);
+        if (existing) return existing;
+      }
+      const sessions = (await listSessions?.()) || [];
+      const snapshots = [];
+      for (const session of sessions) {
+        if (!session?.agent?.kind || !session?.agent?.id) continue;
+        try {
+          const opened = await openThread(session.agent.kind, session.agent.id, { readOnly: true, turnLimit });
+          snapshots.push({ session, turns: opened?.thread?.turns || [] });
+        } catch {}
+      }
+      const proposals = extractSessionSignals(snapshots);
+      const report = {
+        date: targetDate,
+        generatedAt: current.toISOString(),
+        scannedSessions: snapshots.length,
+        markdownPath: mdPath(targetDate),
+        proposals,
+      };
+      return saveReport(report);
+    };
+    activeRun = execute().finally(() => { activeRun = null; });
+    return activeRun;
+  }
+
+  async function decide(date, proposalId, status) {
+    if (!['approved', 'rejected', 'pending'].includes(status)) {
+      throw Object.assign(new Error('审批状态仅支持 approved / rejected / pending'), { status: 400 });
+    }
+    const report = await get(date);
+    if (!report) throw Object.assign(new Error(`未找到 ${date} 的复盘提案`), { status: 404 });
+    const item = report.proposals.find((p) => p.id === proposalId);
+    if (!item) throw Object.assign(new Error(`未找到提案 ${proposalId}`), { status: 404 });
+    item.status = status;
+    item.decidedAt = now().toISOString();
+    return saveReport(report);
+  }
+
+  function startSchedule({
+    hour = 23,
+    minute = 0,
+    intervalMs = 15 * 60_000,
+    onError = (error) => console.error('Nightly review:', error.message),
+  } = {}) {
+    const tick = async () => {
+      const current = now();
+      if (current.getHours() < hour || (current.getHours() === hour && current.getMinutes() < minute)) return;
+      await run({ date: localDateKey(current), force: false });
+    };
+    const timer = setInterval(() => { tick().catch((error) => onError?.(error)); }, intervalMs);
+    timer.unref?.();
+    return {
+      tick,
+      stop() { clearInterval(timer); },
+    };
+  }
+
+  return { run, list, get, decide, startSchedule };
+}
