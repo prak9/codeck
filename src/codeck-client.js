@@ -92,7 +92,7 @@ export function clientRequest(connection, endpoint, method = 'GET', body) {
 export async function runCodeck(argv, connection, { request = clientRequest, rpc = sessionRpc } = {}) {
   const [area, action, ...args] = argv.filter(a => a !== '--json');
   const positional = [], options = {};
-  const allowed = new Set(['layout', 'folder', 'file', 'record', 'repo', 'commit', 'evidence', 'provider', 'worktree', 'cwd', 'title', 'id', 'source-key', 'session', 'purpose', 'telegram', 'revision', 'in', 'at', 'reason', 'to', 'note']);
+  const allowed = new Set(['layout', 'folder', 'file', 'record', 'repo', 'commit', 'evidence', 'provider', 'worktree', 'cwd', 'title', 'id', 'source-key', 'session', 'purpose', 'telegram', 'revision', 'in', 'at', 'reason', 'to', 'note', 'ttl']);
   for (let i = 0; i < args.length; i++) {
     if (!args[i].startsWith('--')) { positional.push(args[i]); continue; }
     const key = args[i].slice(2), value = args[++i];
@@ -112,7 +112,7 @@ export async function runCodeck(argv, connection, { request = clientRequest, rpc
     'entity:timeline': [],
     'proposal:list': [], 'proposal:accept': [], 'proposal:reject': [],
     'review:list': [], 'review:run': [], 'review:show': [], 'review:approve': ['id'], 'review:reject': ['id'],
-    'page:list': ['folder'], 'page:publish': ['layout', 'folder', 'title', 'id', 'source-key', 'session', 'revision', 'evidence'], 'page:share': [], 'page:revoke': [],
+    'page:list': ['folder'], 'page:publish': ['layout', 'folder', 'title', 'id', 'source-key', 'session', 'revision', 'evidence'], 'page:share': ['ttl'], 'page:revoke': [],
   }[area + ':' + action];
   if (!commandOptions || Object.keys(options).some(key => !commandOptions.includes(key))) throw new Error('未知命令或该命令不支持此参数');
   const name = positional[0];
@@ -254,7 +254,11 @@ export async function runCodeck(argv, connection, { request = clientRequest, rpc
       return { ...result, url: new URL(result.url, connection.url).href };
     }
     if (!name || !['share', 'revoke'].includes(action)) throw new Error('未知 page 命令或缺少页面 ID');
-    const result = await call(`/api/pages/${encodeURIComponent(name)}/share`, action === 'share' ? 'POST' : 'DELETE');
+    const result = await call(
+      `/api/pages/${encodeURIComponent(name)}/share`,
+      action === 'share' ? 'POST' : 'DELETE',
+      action === 'share' && options.ttl ? { ttl: options.ttl } : undefined,
+    );
     return result.url ? { ...result, url: new URL(result.url, connection.url).href } : { revoked: true, id: name };
   }
   throw new Error(CLI_HELP);

@@ -5,6 +5,27 @@ import { normalizeEvidence, evidencePanel } from './page-evidence.js';
 import { feedbackControls, paragraphPicker } from './page-feedback-ui.js';
 
 const ID = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
+const SHARE_TTL_MS = {
+  '24h': 24 * 60 * 60_000,
+  '7d': 7 * 24 * 60 * 60_000,
+  '30d': 30 * 24 * 60 * 60_000,
+};
+function resolveShareTtlMs(options = {}) {
+  if (options?.expiresInHours !== undefined) {
+    const hours = Number(options.expiresInHours);
+    if (!Number.isFinite(hours) || hours < 1 || hours > 720) throw fail('分享有效期需在 1 至 720 小时之间', 400);
+    return Math.round(hours * 60 * 60_000);
+  }
+  const key = options?.ttl === undefined ? '7d' : String(options.ttl).trim();
+  if (!Object.hasOwn(SHARE_TTL_MS, key)) throw fail('分享有效期仅支持 24h、7d 或 30d', 400);
+  return SHARE_TTL_MS[key];
+}
+function isShareActive(page, now = Date.now()) {
+  if (!page?.shareHash) return false;
+  if (!page.shareExpiresAt) return true;
+  const expires = Date.parse(page.shareExpiresAt);
+  return Number.isFinite(expires) && expires > now;
+}
 const escape = value => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&#39;');
 const fail = (message, status) => Object.assign(new Error(message), { status });
 const readerCss = await fs.readFile(new URL('./page-reader.css', import.meta.url), 'utf8');
@@ -83,8 +104,7 @@ export function createPageStore(directory) {
         ? (previous?.contentHash === contentHash && previous?.source?.revision === source?.revision ? previous.evidence : undefined)
         : normalizeEvidence(value.evidence, contentHash);
       const now = new Date().toISOString();
-      const loginOnly = folder === null || Boolean(folder) || previous?.loginOnly;
-      const page = { ...(loginOnly ? { loginOnly: true } : {}), ...(folder ? { folder } : {}), ...(evidence ? { evidence } : {}), ...(previous?.comments ? { comments: previous.comments } : {}), ...(source ? { source } : {}), contentHash, ...(!loginOnly && previous?.shareHash ? { shareHash: previous.shareHash } : {}), id, title, html, createdAt: previous?.createdAt || now, updatedAt: now };
+      const page = { ...(folder ? { folder } : {}), ...(evidence ? { evidence } : {}), ...(previous?.comments ? { comments: previous.comments } : {}), ...(source ? { source } : {}), contentHash, ...(previous?.shareHash ? { shareHash: previous.shareHash } : {}), ...(previous?.shareExpiresAt ? { shareExpiresAt: previous.shareExpiresAt } : {}), id, title, html, createdAt: previous?.createdAt || now, updatedAt: now };
       await save(page);
       return metadata(page);
     }); },
@@ -121,23 +141,27 @@ export function createPageStore(directory) {
       catch (error) { delivery.status = 'unknown'; delivery.error = error.message; }
       await save(page); return delivery;
     }); },
-    createShare(id) { return mutate(id, async () => {
+    createShare(id, options = {}) { return mutate(id, async () => {
       const page = await get(id);
-      if (page.loginOnly || page.folder) throw fail('目录页面仅允许登录查看', 403);
+      const ttlMs = resolveShareTtlMs(options);
+      const now = typeof options?.now === 'number' ? options.now : Date.now();
       const token = crypto.randomBytes(32).toString('base64url');
+      delete page.loginOnly;
       page.shareHash = crypto.createHash('sha256').update(token).digest('hex');
+      page.shareExpiresAt = new Date(now + ttlMs).toISOString();
       await save(page);
-      return { url: `/pages/${id}?share=${token}` };
+      return { url: `/pages/${id}?share=${token}`, expiresAt: page.shareExpiresAt };
     }); },
     revokeShare(id) { return mutate(id, async () => {
       const page = await get(id);
       delete page.shareHash;
+      delete page.shareExpiresAt;
       await save(page);
     }); },
-    async readSharedPage(id, token) {
+    async readSharedPage(id, token, now = Date.now()) {
       if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(token)) return false;
       const page = await get(id);
-      if (page.loginOnly || page.folder || !page.shareHash) return false;
+      if (!isShareActive(page, now)) return false;
       const actual = crypto.createHash('sha256').update(token).digest();
       const expected = Buffer.from(page.shareHash, 'hex');
       return actual.length === expected.length && crypto.timingSafeEqual(actual, expected) ? page : null;
@@ -150,22 +174,26 @@ export function createPageStore(directory) {
 }
 
 function shareControls(shared, nonce) {
-  return { buttons: `<button id="share-page" type="button">${shared ? '更换分享链接' : '分享'}</button><button id="revoke-share" type="button" ${shared ? '' : 'hidden'}>取消分享</button>`,
+  return { buttons: `<select id="share-ttl" aria-label="分享有效期"><option value="24h">24 小时</option><option value="7d" selected>7 天</option><option value="30d">30 天</option></select><button id="share-page" type="button">${shared ? '更换分享链接' : '分享'}</button><button id="revoke-share" type="button" ${shared ? '' : 'hidden'}>取消分享</button>`,
     panel: `<div id="share-result" hidden><input id="share-link" aria-label="分享链接" readonly><button id="copy-share" type="button">复制链接</button><span id="share-status" role="status"></span></div>
   <script nonce="${nonce}">
   const share = document.getElementById('share-page');
   const revoke = document.getElementById('revoke-share');
+  const ttl = document.getElementById('share-ttl');
   const result = document.getElementById('share-result');
   const link = document.getElementById('share-link');
   const status = document.getElementById('share-status');
   let busy = false;
   async function change(method) {
     if (busy) return;
-    busy = true; share.disabled = revoke.disabled = true;
+    busy = true; share.disabled = revoke.disabled = ttl.disabled = true;
     result.hidden = false; status.textContent = '';
     try {
       const response = await fetch(location.pathname.replace(/[/]$/, '') + '/share', {
-        method, headers: { 'X-Codeck-Page-Action': 'share' }, redirect: 'error'
+        method,
+        headers: { 'X-Codeck-Page-Action': 'share', ...(method === 'POST' ? { 'Content-Type': 'application/json' } : {}) },
+        ...(method === 'POST' ? { body: JSON.stringify({ ttl: ttl.value }) } : {}),
+        redirect: 'error'
       });
       if (!response.ok) throw new Error('操作失败，请刷新页面确认登录后重试');
       if (method === 'POST') {
@@ -173,13 +201,14 @@ function shareControls(shared, nonce) {
         link.value = new URL(data.url, location.origin).href;
         link.hidden = false; document.getElementById('copy-share').hidden = false;
         revoke.hidden = false; share.textContent = '更换分享链接';
-        status.textContent = '持有链接即可查看';
+        const until = data.expiresAt ? new Date(data.expiresAt).toLocaleString('zh-CN', { hour12: false }) : '';
+        status.textContent = until ? '持有链接即可查看 · 有效至 ' + until : '持有链接即可查看';
       } else {
         link.value = ''; link.hidden = true; document.getElementById('copy-share').hidden = true;
         revoke.hidden = true; share.textContent = '分享'; status.textContent = '已取消分享';
       }
     } catch (error) { status.textContent = error.message; }
-    finally { busy = false; share.disabled = revoke.disabled = false; }
+    finally { busy = false; share.disabled = revoke.disabled = ttl.disabled = false; }
   }
   share.onclick = () => change('POST');
   revoke.onclick = () => change('DELETE');
@@ -236,7 +265,7 @@ export function mountPublishedPages(app, { store, apiAuth, pageAuth, resolveTarg
   app.post('/api/pages/:id/comments', run(async (req, res) => res.status(201).json(await add(req))));
   app.patch('/api/pages/:id/comments/:comment', run(async (req, res) => res.json(await store.resolveComment(req.params.id, req.params.comment, req.body?.resolved))));
   app.post('/api/pages/:id/feedback', run(async (req, res) => res.json(await feedback(req))));
-  app.post('/api/pages/:id/share', run(async (req, res) => res.status(201).json(await store.createShare(req.params.id))));
+  app.post('/api/pages/:id/share', run(async (req, res) => res.status(201).json(await store.createShare(req.params.id, req.body))));
   app.delete('/api/pages/:id/share', run(async (req, res) => { await store.revokeShare(req.params.id); res.sendStatus(204); }));
 
   const authorizePage = (req, res, next) => {
@@ -259,7 +288,7 @@ export function mountPublishedPages(app, { store, apiAuth, pageAuth, resolveTarg
       || req.get('Sec-Fetch-Site') === 'cross-site') return res.sendStatus(403);
     next();
   };
-  app.post('/pages/:id/share', shareAction, run(async (req, res) => res.status(201).json(await store.createShare(req.params.id))));
+  app.post('/pages/:id/share', shareAction, run(async (req, res) => res.status(201).json(await store.createShare(req.params.id, req.body))));
   app.delete('/pages/:id/share', shareAction, run(async (req, res) => { await store.revokeShare(req.params.id); res.sendStatus(204); }));
   const feedbackAction = (req, res, next) => {
     if (req.pageShare || req.get('X-Codeck-Page-Action') !== 'feedback' || req.get('Sec-Fetch-Site') === 'cross-site') return res.sendStatus(403);
@@ -288,7 +317,7 @@ export function mountPublishedPages(app, { store, apiAuth, pageAuth, resolveTarg
     const page = req.sharedPage || await store.get(req.params.id);
     const nonce = crypto.randomBytes(18).toString('base64');
     if (!req.pageShare) res.set('Content-Security-Policy', `default-src 'none'; script-src 'nonce-${nonce}'; connect-src 'self'; style-src 'unsafe-inline'; frame-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`);
-    const share = req.pageShare || page.loginOnly || page.folder ? null : shareControls(Boolean(page.shareHash), nonce);
+    const share = req.pageShare ? null : shareControls(isShareActive(page), nonce);
     const nav = req.pageShare ? '' : `<nav aria-label="页面导航">${homeLink}<a href="/pages">Pages</a></nav>`;
     const actions = req.pageShare ? '' : `<div class="reader-actions">${evidencePanel(page)}
       <button id="feedback-toggle" type="button" aria-expanded="false" aria-controls="feedback-panel">批注</button>${share?.buttons || ''}</div>`;

@@ -39,7 +39,8 @@ button:focus-visible, summary:focus-visible, a:focus-visible { outline: 2px soli
 button:disabled { opacity: .5; cursor: default; }
 #share-page { background: #edf1f1; }
 #share-result { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 20px; border-bottom: 1px solid var(--edge); }
-input, textarea { font: inherit; color: inherit; border: 1px solid #a6b1bd; border-radius: 5px; padding: 8px; }
+input, textarea, select { font: inherit; color: inherit; border: 1px solid #a6b1bd; border-radius: 5px; padding: 8px; background: white; }
+#share-ttl { font-size: 13px; padding: 6px 8px; }
 #share-link { flex: 1; min-width: 120px; }
 #share-status, small { font-size: 13px; color: var(--secondary); }
 .page-evidence section, #feedback-panel {

@@ -209,31 +209,49 @@ test('evidence is bound to exact content and revision, escapes markup and stays 
   await f.store.publish({ title:'结果', html:'<p>v2</p>', source:{...source,revision:'def5678'} });assert.equal((await f.store.get(a.id)).evidence,undefined);
 });
 
-test('folder publications retain their directory on update and require login even after a previous share', async t => {
+test('folder publications retain their directory, stay login-only by default, and support explicit expiring share links', async t => {
   const f = await fixture(t);
   const value = { title: 'Weekly', html: '<p>report</p>' };
-  await f.store.put('week', value);
-  const old = await f.store.createShare('week');
   await f.store.put('week', { ...value, folder: 'weekly_report' });
   await f.store.put('week', value);
   assert.equal((await f.store.list())[0].folder, 'weekly_report');
-  await assert.rejects(f.store.createShare('week'), { status: 403 });
-  assert.equal((await fetch(f.base + old.url)).status, 404);
-  for (const route of ['/pages?folder=weekly_report','/pages/week','/pages/week/content']) {
+  for (const route of ['/pages?folder=weekly_report', '/pages/week', '/pages/week/content']) {
     assert.equal((await fetch(f.base + route, { redirect: 'manual' })).status, 302);
   }
   const listing = await fetch(f.base + '/pages?folder=weekly_report', { headers: { Cookie: 'fixture-login=yes' } });
   assert.match(await listing.text(), /href="\/pages\/week"/);
+
+  const ownerView = await (await fetch(f.base + '/pages/week', { headers: { Cookie: 'fixture-login=yes' } })).text();
+  assert.match(ownerView, /id="share-page"/);
+  assert.match(ownerView, /id="share-ttl"/);
+
+  const shared = await f.store.createShare('week', { ttl: '24h' });
+  assert.ok(shared.expiresAt);
+  const ttlMs = Date.parse(shared.expiresAt) - Date.now();
+  assert.ok(ttlMs > 23 * 60 * 60_000 && ttlMs <= 24 * 60 * 60_000 + 5_000);
+  assert.equal((await fetch(f.base + shared.url)).status, 200);
+  // Folder listing itself remains strictly login-only even when a page inside it is shared.
+  assert.equal((await fetch(f.base + '/pages?folder=weekly_report', { redirect: 'manual' })).status, 302);
+
+  await assert.rejects(f.store.createShare('week', { ttl: '999d' }), { status: 400 });
+
+  // Expired share links are rejected.
+  const token = new URL(shared.url, f.base).searchParams.get('share');
+  const expired = await f.store.createShare('week', { ttl: '7d', now: Date.now() - 8 * 24 * 60 * 60_000 });
+  assert.equal((await fetch(f.base + expired.url)).status, 404);
+  assert.equal(await f.store.readSharedPage('week', token), false);
 });
 
-test('moving a private report to Pages root preserves its login requirement and direct link', async t => {
+test('moving a report to Pages root preserves its direct link and explicit share controls', async t => {
   const f = await fixture(t);
   const report = { title: 'Weekly', html: '<p>data</p>' };
   await f.store.put('week', { ...report, folder: 'weekly_report' });
   await f.store.put('week', { ...report, folder: null });
   await f.store.put('week', report);
   assert.equal((await f.store.list())[0].folder, undefined);
-  await assert.rejects(f.store.createShare('week'), { status: 403 });
+  const shared = await f.store.createShare('week');
+  assert.ok(shared.expiresAt);
+  assert.equal((await fetch(f.base + shared.url)).status, 200);
   const index = await fetch(f.base + '/pages', { headers: { Cookie: 'fixture-login=yes' } });
   const html = await index.text();
   const reportPage = await fetch(f.base + '/pages/week', { headers: { Cookie: 'fixture-login=yes' } });
