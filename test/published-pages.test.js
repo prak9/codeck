@@ -46,6 +46,11 @@ test('report publication snapshots the styled document, including its title, for
   const first = await (await publish(input)).json();
   const { html } = await f.store.get('brief');
   assert.match(html, /<title>A &amp; B<\/title>/);
+  assert.match(html, /\[data-theme="dark"\]/);
+  assert.match(html, /--chart-indigo:/);
+  assert.match(html, /id="themeToggle"/);
+  assert.match(html, /@media print/);
+  assert.doesNotMatch(html, /https?:\/\/cdn\.|fonts\.googleapis\.com/i);
   assert.ok(html.includes(input.html));
   assert.equal(first.contentHash, createHash('sha256').update(html).digest('hex'));
   const { url } = await f.store.createShare('brief');

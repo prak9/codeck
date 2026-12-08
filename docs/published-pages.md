@@ -46,13 +46,13 @@ curl --fail-with-body "$CODECK_URL/api/pages/research-report" \
 
 ## 页面能力与边界
 
-研究报告、日报和复盘可直接采用内置报告版式。将结论、摘要和正文写入 HTML 片段，按需加入一个关键数字、一行指标或并列分析。桌面左右排版，手机顺序阅读；省略侧栏后标题自然占满行宽。可复制[一份完整的正文示例](../skills/codeck/references/report-body.html)。
+Codeck Pages 的 HTML 生成统一采用 `agent-html` 规范（零外部 CDN、shadcn/ui Zinc 中性色、原生 Light/Dark 主题、纯原生 SVG 图表与 `@media print` 打印样式）。研究报告、日报和复盘可直接采用内置 `--layout report` 版式，仅写 HTML 正文片段即可自动获得完整 Micro-CSS 基座、图表语义色变量、明暗切换按钮与打印样式。可复制[一份完整的正文示例](../skills/codeck/references/report-body.html)。
 
 ```sh
 codeck page publish brief.html --layout report --title '本周研究简报' --source-key 'research:weekly'
 ```
 
-API 在 POST 或 PUT 的原请求体中加 `"layout": "report"`，`html` 传正文片段，省去外层文档和 CSS。页首用 `header > div` 包含 `h1` 与摘要，可加 `aside` 放指标；核心结论用 `blockquote`，指标用 `dl.metrics`，并列分析用 `.columns > section`。宽表可放入 `.table-scroll` 容器。正文与内嵌样式一起保存，内容标识对应最终 HTML。已有完整 HTML 可继续原样发布。
+API 在 POST 或 PUT 的原请求体中加 `"layout": "report"`，`html` 传正文片段，省去外层文档和 CSS。页首用 `header > div` 包含 `h1` 与摘要，可加 `aside` 放关键指标；核心结论用 `blockquote` 或 `.callout`，状态标签用 `.badge`，指标用 `dl.metrics`，并列分析用 `.columns > section`，宽表放入 `.table-scroll` / `.table-wrap`，页脚用 `.colophon`。正文与内嵌样式一起保存，内容标识对应最终 HTML。复杂看板/对比/时间线/代码审查等整页交付可基于 `agent-html` 七大母版生成完整单文件 HTML，经 `validate.mjs` 校验后直接发布。
 
 支持独立 HTML、内嵌 CSS/JavaScript、交互图表、data URI 图片，以及 HTTPS 图片。请将必要样式、脚本内嵌到 HTML；API 不部署服务器代码，也不安装依赖。
 

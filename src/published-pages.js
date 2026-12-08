@@ -90,7 +90,7 @@ export function createPageStore(directory) {
       if (value.layout !== undefined && value.layout !== 'report') throw fail('未知页面版式，报告请使用 report', 400);
       const title = value.title.trim();
       const html = value.layout === 'report'
-        ? `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escape(title)}</title><style>${reportCss}</style></head><body><main>${value.html}</main></body></html>`
+        ? `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escape(title)}</title><script>(function(){try{if(window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches)document.documentElement.setAttribute('data-theme','dark');}catch(_){}})();</script><style>${reportCss}</style></head><body><main><div class="report-toolbar"><button id="themeToggle" class="btn btn-sm" type="button" aria-label="切换明暗主题">明/暗</button></div>${value.html}</main><script>(function(){var b=document.getElementById('themeToggle');if(!b)return;b.addEventListener('click',function(){var r=document.documentElement;var dark=r.getAttribute('data-theme')==='dark';if(dark)r.removeAttribute('data-theme');else r.setAttribute('data-theme','dark');});})();</script></body></html>`
         : value.html;
       await fs.mkdir(directory, { recursive: true, mode: 0o700 });
       let previous;
