@@ -6,6 +6,15 @@ import { feedbackControls, paragraphPicker } from './page-feedback-ui.js';
 import { renderMarkdownDocument } from './page-markdown.js';
 
 const ID = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
+function downloadHtmlDisposition(title, id) {
+  const base = String(title || id || 'page')
+    .replace(/[\\/:*?"<>|\r\n]+/gu, '-')
+    .replace(/\s+/gu, ' ')
+    .trim()
+    .slice(0, 80) || String(id || 'page');
+  const fileName = base.toLowerCase().endsWith('.html') ? base : `${base}.html`;
+  return `attachment; filename="${String(id || 'page').replace(/[^a-zA-Z0-9_.-]/g, '_')}.html"; filename*=UTF-8''${encodeURIComponent(fileName)}`;
+}
 const SHARE_TTL_MS = {
   '24h': 24 * 60 * 60_000,
   '7d': 7 * 24 * 60 * 60_000,
@@ -347,8 +356,11 @@ export function mountPublishedPages(app, { store, apiAuth, pageAuth, resolveTarg
     if (!req.pageShare) res.set('Content-Security-Policy', `default-src 'none'; script-src 'nonce-${nonce}'; connect-src 'self'; style-src 'unsafe-inline'; frame-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`);
     const share = req.pageShare ? null : shareControls(isShareActive(page), nonce);
     const nav = req.pageShare ? '' : `<nav aria-label="页面导航">${homeLink}<a href="/pages">Pages</a></nav>`;
-    const actions = req.pageShare ? '' : `<div class="reader-actions">${evidencePanel(page)}
-      <button id="feedback-toggle" type="button" aria-expanded="false" aria-controls="feedback-panel">批注</button>${share?.buttons || ''}</div>`;
+    const downloadLink = `<a class="reader-download" href="/pages/${page.id}/content?${req.pageShare ? `share=${encodeURIComponent(req.pageShare)}&` : ''}download=1">下载 HTML</a>`;
+    const actions = req.pageShare
+      ? `<div class="reader-actions">${downloadLink}</div>`
+      : `<div class="reader-actions">${evidencePanel(page)}
+      <button id="feedback-toggle" type="button" aria-expanded="false" aria-controls="feedback-panel">批注</button>${downloadLink}${share?.buttons || ''}</div>`;
     const title = escape(page.title);
     res.type('html').send(document(page.title, `<header>${nav}<b title="${title}">${title}</b>${actions}</header>
       ${share?.panel || ''}${req.pageShare ? '' : feedbackControls(nonce, page.contentHash)}
@@ -357,6 +369,10 @@ export function mountPublishedPages(app, { store, apiAuth, pageAuth, resolveTarg
   app.get('/pages/:id/content', run(async (req, res) => {
     const page = req.sharedPage || await store.get(req.params.id);
     if (req.query.revision && req.query.revision !== page.contentHash) return res.status(409).send('页面已更新，请刷新后继续。');
+    if (req.query.download === '1') {
+      res.set('Content-Disposition', downloadHtmlDisposition(page.title, page.id));
+      return res.type('html').send(page.html);
+    }
     // Opaque origin even when opened directly: no parent DOM, cookies, storage,
     // authenticated API requests, popups or top-level navigation from page JS.
     res.set({ 'Content-Security-Policy': "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob: https:; font-src data:; media-src data: blob:; connect-src 'none'; frame-src 'none'; frame-ancestors 'self'; form-action 'none'; base-uri 'none'",

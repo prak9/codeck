@@ -323,4 +323,15 @@ test('markdown layout renders callouts, metrics, wrapped tables, sticky TOC, inl
   assert.equal((await f.call('/api/pages/bad-img', 'PUT', {
     title: 'Bad', layout: 'markdown', markdown: '![x](./x.png)', images: { './x.png': 'javascript:alert(1)' },
   })).status, 400);
+
+  // Download standalone HTML works for owner and share visitors without injecting Codeck's picker script.
+  const ownerDownload = await fetch(f.base + '/pages/weekly-md/content?download=1', { headers: { Cookie: 'fixture-login=yes' } });
+  assert.equal(ownerDownload.status, 200);
+  assert.match(ownerDownload.headers.get('content-disposition') || '', /attachment;.*weekly-md\.html/);
+  assert.equal(await ownerDownload.text(), saved.html);
+  const shared = await f.store.createShare('weekly-md');
+  const shareToken = new URL(shared.url, f.base).searchParams.get('share');
+  const sharedDownload = await fetch(`${f.base}/pages/weekly-md/content?share=${shareToken}&download=1`);
+  assert.equal(sharedDownload.status, 200);
+  assert.equal(await sharedDownload.text(), saved.html);
 });

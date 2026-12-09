@@ -118,7 +118,7 @@ export function clientRequest(connection, endpoint, method = 'GET', body) {
 export async function runCodeck(argv, connection, { request = clientRequest, rpc = sessionRpc } = {}) {
   const [area, action, ...args] = argv.filter(a => a !== '--json');
   const positional = [], options = {};
-  const allowed = new Set(['layout', 'folder', 'file', 'record', 'repo', 'commit', 'evidence', 'provider', 'worktree', 'cwd', 'title', 'id', 'source-key', 'session', 'purpose', 'telegram', 'revision', 'in', 'at', 'reason', 'to', 'note', 'ttl']);
+  const allowed = new Set(['layout', 'folder', 'file', 'record', 'repo', 'commit', 'evidence', 'provider', 'worktree', 'cwd', 'title', 'id', 'source-key', 'session', 'purpose', 'telegram', 'revision', 'in', 'at', 'reason', 'to', 'note', 'ttl', 'out']);
   for (let i = 0; i < args.length; i++) {
     if (!args[i].startsWith('--')) { positional.push(args[i]); continue; }
     const key = args[i].slice(2), value = args[++i];
@@ -138,7 +138,7 @@ export async function runCodeck(argv, connection, { request = clientRequest, rpc
     'entity:timeline': [],
     'proposal:list': [], 'proposal:accept': [], 'proposal:reject': [],
     'review:list': [], 'review:run': [], 'review:show': [], 'review:approve': ['id'], 'review:reject': ['id'],
-    'page:list': ['folder'], 'page:read': [], 'page:publish': ['layout', 'folder', 'title', 'id', 'source-key', 'session', 'revision', 'evidence'], 'page:share': ['ttl'], 'page:revoke': [],
+    'page:list': ['folder'], 'page:read': [], 'page:export': ['out'], 'page:publish': ['layout', 'folder', 'title', 'id', 'source-key', 'session', 'revision', 'evidence'], 'page:share': ['ttl'], 'page:revoke': [],
   }[area + ':' + action];
   if (!commandOptions || Object.keys(options).some(key => !commandOptions.includes(key))) throw new Error('未知命令或该命令不支持此参数');
   const name = positional[0];
@@ -272,6 +272,17 @@ export async function runCodeck(argv, connection, { request = clientRequest, rpc
       if (!name) throw new Error('请指定页面 ID');
       return call(`/api/pages/${encodeURIComponent(name)}`);
     }
+    if (action === 'export') {
+      if (!name) throw new Error('请指定页面 ID');
+      const page = await call(`/api/pages/${encodeURIComponent(name)}`);
+      if (options.out) {
+        const outPath = path.resolve(options.out);
+        await fs.mkdir(path.dirname(outPath), { recursive: true });
+        await fs.writeFile(outPath, page.html, 'utf8');
+        return { exported: true, id: name, path: outPath, bytes: Buffer.byteLength(page.html, 'utf8') };
+      }
+      return { exportedHtml: page.html };
+    }
     if (action === 'publish') {
       if (!name || !options.title || (!options.id && !options['source-key'])) throw new Error('发布需文件、--title，以及 --id 或 --source-key');
       if (options.id && options['source-key']) throw new Error('--id 与 --source-key 请选择一个');
@@ -312,6 +323,8 @@ export function formatClientResult(value) {
     return lines.join('\n');
   }
   if (value.results) return [value.status?.indexing ? '索引中，结果尚不完整' : value.status?.error || '', ...value.results.map(r => `${r.id}\t${r.provider}/${r.threadId}\n${r.excerpt}`)].filter(Boolean).join('\n\n');
+  if (value.exportedHtml) return value.exportedHtml;
+  if (value.exported && value.path) return value.path;
   if (value.markdown) return value.markdown;
   if (value.url) return value.url;
   if (value.sessions) return value.sessions.map(s => `${s.name}\t${s.agent?.kind || 'shell'}\t${executionLabel(sessionExecutionState(s))}`).join('\n') || '暂无会话';

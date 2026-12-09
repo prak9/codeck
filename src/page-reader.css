@@ -23,7 +23,7 @@ header {
 header b { flex: 1; min-width: 0; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 nav, .reader-actions { display: flex; align-items: center; gap: 4px; }
 nav { border-right: 1px solid var(--edge); padding-right: 12px; }
-button, summary, nav a {
+button, summary, nav a, .reader-actions a {
   cursor: pointer;
   font: inherit;
   font-size: 14px;
@@ -32,9 +32,10 @@ button, summary, nav a {
   border: 0;
   border-radius: 6px;
   padding: 8px 10px;
+  text-decoration: none;
 }
 nav a { color: var(--secondary); text-decoration: none; }
-button:hover, summary:hover, nav a:hover, details[open] summary, button[aria-expanded=true] { background: #eff2f4; }
+button:hover, summary:hover, nav a:hover, .reader-actions a:hover, details[open] summary, button[aria-expanded=true] { background: #eff2f4; }
 button:focus-visible, summary:focus-visible, a:focus-visible { outline: 2px solid #176b59; outline-offset: 1px; }
 button:disabled { opacity: .5; cursor: default; }
 #share-page { background: #edf1f1; }
