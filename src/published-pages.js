@@ -3,6 +3,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { normalizeEvidence, evidencePanel } from './page-evidence.js';
 import { feedbackControls, paragraphPicker } from './page-feedback-ui.js';
+import { renderMarkdownDocument } from './page-markdown.js';
 
 const ID = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
 const SHARE_TTL_MS = {
@@ -85,13 +86,18 @@ export function createPageStore(directory) {
     },
     put(id, value) { return mutate(id, async () => {
       file(id);
-      if (typeof value?.html !== 'string' || !value.html.trim()) throw fail('请提供非空 HTML 内容', 400);
+      if (value.layout !== undefined && !['report', 'markdown'].includes(value.layout)) {
+        throw fail('未知页面版式，请使用 report 或 markdown', 400);
+      }
+      const isMarkdown = value.layout === 'markdown';
+      const markdownSource = isMarkdown ? (typeof value?.markdown === 'string' ? value.markdown : value?.html) : undefined;
+      if (isMarkdown) {
+        if (typeof markdownSource !== 'string' || !markdownSource.trim()) throw fail('请提供非空 Markdown 内容', 400);
+      } else if (typeof value?.html !== 'string' || !value.html.trim()) {
+        throw fail('请提供非空 HTML 内容', 400);
+      }
       if (typeof value?.title !== 'string' || !value.title.trim() || value.title.length > 256) throw fail('请提供不超过256字的页面标题', 400);
-      if (value.layout !== undefined && value.layout !== 'report') throw fail('未知页面版式，报告请使用 report', 400);
       const title = value.title.trim();
-      const html = value.layout === 'report'
-        ? `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escape(title)}</title><script>(function(){try{if(window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches)document.documentElement.setAttribute('data-theme','dark');}catch(_){}})();</script><style>${reportCss}</style></head><body><main><div class="report-toolbar"><button id="themeToggle" class="btn btn-sm" type="button" aria-label="切换明暗主题">明/暗</button></div>${value.html}</main><script>(function(){var b=document.getElementById('themeToggle');if(!b)return;b.addEventListener('click',function(){var r=document.documentElement;var dark=r.getAttribute('data-theme')==='dark';if(dark)r.removeAttribute('data-theme');else r.setAttribute('data-theme','dark');});})();</script></body></html>`
-        : value.html;
       await fs.mkdir(directory, { recursive: true, mode: 0o700 });
       let previous;
       try { previous = await get(id); } catch (error) { if (error.status !== 404) throw error; }
@@ -99,12 +105,34 @@ export function createPageStore(directory) {
       if (folder != null && (typeof folder !== 'string' || !/^[\p{L}\p{N}][\p{L}\p{N}_-]{0,63}$/u.test(folder))) throw fail('无效的 Pages 文件夹名', 400);
       const source = value.source === undefined ? previous?.source : pageSource({ ...previous?.source, ...value.source });
       if (source && (sourceId(source) !== id || (previous && previous.source?.key !== source.key))) throw fail('页面来源与标识不匹配', 409);
+      const now = new Date().toISOString();
+      const html = isMarkdown
+        ? renderMarkdownDocument({
+          title,
+          markdown: markdownSource,
+          images: value.images,
+          reportCss,
+          revision: source?.revision || '',
+          updatedAt: now,
+        })
+        : value.layout === 'report'
+          ? `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escape(title)}</title><script>(function(){try{if(window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches)document.documentElement.setAttribute('data-theme','dark');}catch(_){}})();</script><style>${reportCss}</style></head><body><main><div class="report-toolbar"><button id="themeToggle" class="btn btn-sm" type="button" aria-label="切换明暗主题">明/暗</button></div>${value.html}</main><script>(function(){var b=document.getElementById('themeToggle');if(!b)return;b.addEventListener('click',function(){var r=document.documentElement;var dark=r.getAttribute('data-theme')==='dark';if(dark)r.removeAttribute('data-theme');else r.setAttribute('data-theme','dark');});})();</script></body></html>`
+          : value.html;
       const contentHash = crypto.createHash('sha256').update(html).digest('hex');
       const evidence = value.evidence === undefined
         ? (previous?.contentHash === contentHash && previous?.source?.revision === source?.revision ? previous.evidence : undefined)
         : normalizeEvidence(value.evidence, contentHash);
-      const now = new Date().toISOString();
-      const page = { ...(folder ? { folder } : {}), ...(evidence ? { evidence } : {}), ...(previous?.comments ? { comments: previous.comments } : {}), ...(source ? { source } : {}), contentHash, ...(previous?.shareHash ? { shareHash: previous.shareHash } : {}), ...(previous?.shareExpiresAt ? { shareExpiresAt: previous.shareExpiresAt } : {}), id, title, html, createdAt: previous?.createdAt || now, updatedAt: now };
+      const page = {
+        ...(folder ? { folder } : {}),
+        ...(isMarkdown ? { layout: 'markdown', markdown: markdownSource } : {}),
+        ...(evidence ? { evidence } : {}),
+        ...(previous?.comments ? { comments: previous.comments } : {}),
+        ...(source ? { source } : {}),
+        contentHash,
+        ...(previous?.shareHash ? { shareHash: previous.shareHash } : {}),
+        ...(previous?.shareExpiresAt ? { shareExpiresAt: previous.shareExpiresAt } : {}),
+        id, title, html, createdAt: previous?.createdAt || now, updatedAt: now,
+      };
       await save(page);
       return metadata(page);
     }); },

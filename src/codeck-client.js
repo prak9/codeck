@@ -7,6 +7,32 @@ import crypto from 'node:crypto';
 import { sessionRpc } from './session-rpc.js';
 import { sessionTarget } from './telegram-sessions.js';
 import { runBotCommand } from './codeck-bot-client.js';
+import { extractLocalImageRefs } from './page-markdown.js';
+
+const IMAGE_MIMES = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.svg': 'image/svg+xml',
+};
+
+async function inlineLocalMarkdownImages(markdownFile, markdown) {
+  const refs = extractLocalImageRefs(markdown);
+  if (!refs.length) return undefined;
+  const baseDir = path.dirname(path.resolve(markdownFile));
+  const images = {};
+  for (const ref of refs) {
+    const cleanRef = ref.split(/[?#]/)[0];
+    const resolved = path.isAbsolute(cleanRef) ? cleanRef : path.resolve(baseDir, cleanRef);
+    const mime = IMAGE_MIMES[path.extname(resolved).toLowerCase()];
+    if (!mime) continue;
+    const bytes = await fs.readFile(resolved);
+    images[ref] = `data:${mime};base64,${bytes.toString('base64')}`;
+  }
+  return Object.keys(images).length ? images : undefined;
+}
 
 export const CLI_HELP = `Codeck：复用现有服务、授权和会话
   codeck session list
@@ -112,7 +138,7 @@ export async function runCodeck(argv, connection, { request = clientRequest, rpc
     'entity:timeline': [],
     'proposal:list': [], 'proposal:accept': [], 'proposal:reject': [],
     'review:list': [], 'review:run': [], 'review:show': [], 'review:approve': ['id'], 'review:reject': ['id'],
-    'page:list': ['folder'], 'page:publish': ['layout', 'folder', 'title', 'id', 'source-key', 'session', 'revision', 'evidence'], 'page:share': ['ttl'], 'page:revoke': [],
+    'page:list': ['folder'], 'page:read': [], 'page:publish': ['layout', 'folder', 'title', 'id', 'source-key', 'session', 'revision', 'evidence'], 'page:share': ['ttl'], 'page:revoke': [],
   }[area + ':' + action];
   if (!commandOptions || Object.keys(options).some(key => !commandOptions.includes(key))) throw new Error('未知命令或该命令不支持此参数');
   const name = positional[0];
@@ -242,13 +268,25 @@ export async function runCodeck(argv, connection, { request = clientRequest, rpc
       const result = await call('/api/pages');
       return options.folder ? { pages: result.pages.filter(page => (page.folder || '/') === options.folder) } : result;
     }
+    if (action === 'read') {
+      if (!name) throw new Error('请指定页面 ID');
+      return call(`/api/pages/${encodeURIComponent(name)}`);
+    }
     if (action === 'publish') {
       if (!name || !options.title || (!options.id && !options['source-key'])) throw new Error('发布需文件、--title，以及 --id 或 --source-key');
       if (options.id && options['source-key']) throw new Error('--id 与 --source-key 请选择一个');
       if (!options['source-key'] && (options.session || options.revision)) throw new Error('来源信息需要 --source-key');
-      const body = { title: options.title, ...(options.layout ? { layout: options.layout } : {}), ...(options.folder ? { folder: options.folder === '/' ? null : options.folder } : {}), html: await fs.readFile(name, 'utf8'),
+      const content = await fs.readFile(name, 'utf8');
+      const inferredLayout = options.layout || (/\.(?:md|markdown)$/i.test(name) ? 'markdown' : undefined);
+      const images = inferredLayout === 'markdown' ? await inlineLocalMarkdownImages(name, content) : undefined;
+      const body = {
+        title: options.title,
+        ...(inferredLayout ? { layout: inferredLayout } : {}),
+        ...(options.folder ? { folder: options.folder === '/' ? null : options.folder } : {}),
+        ...(inferredLayout === 'markdown' ? { markdown: content, ...(images ? { images } : {}) } : { html: content }),
         ...(options.evidence ? { evidence: JSON.parse(await fs.readFile(options.evidence, 'utf8')) } : {}),
-        ...(options['source-key'] ? { source: { key: options['source-key'], session: options.session, revision: options.revision } } : {}) };
+        ...(options['source-key'] ? { source: { key: options['source-key'], session: options.session, revision: options.revision } } : {}),
+      };
       const result = options.id ? await call(`/api/pages/${encodeURIComponent(options.id)}`, 'PUT', body)
         : await call('/api/pages/publish', 'POST', body);
       return { ...result, url: new URL(result.url, connection.url).href };
@@ -274,6 +312,7 @@ export function formatClientResult(value) {
     return lines.join('\n');
   }
   if (value.results) return [value.status?.indexing ? '索引中，结果尚不完整' : value.status?.error || '', ...value.results.map(r => `${r.id}\t${r.provider}/${r.threadId}\n${r.excerpt}`)].filter(Boolean).join('\n\n');
+  if (value.markdown) return value.markdown;
   if (value.url) return value.url;
   if (value.sessions) return value.sessions.map(s => `${s.name}\t${s.agent?.kind || 'shell'}\t${executionLabel(sessionExecutionState(s))}`).join('\n') || '暂无会话';
   if (value.pages) return value.pages.map(p => `${p.id}\t${p.title}\t${p.url}`).join('\n') || '暂无页面';

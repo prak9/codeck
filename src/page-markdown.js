@@ -1,0 +1,160 @@
+import MarkdownIt from 'markdown-it';
+
+const escape = (value) => String(value)
+  .replaceAll('&', '&amp;')
+  .replaceAll('<', '&lt;')
+  .replaceAll('>', '&gt;')
+  .replaceAll('"', '&quot;')
+  .replaceAll("'", '&#39;');
+
+const CALLOUT_MAP = {
+  NOTE: { cls: 'callout-info', label: '说明' },
+  TIP: { cls: 'callout-ok', label: '建议' },
+  IMPORTANT: { cls: 'callout-info', label: '重要' },
+  WARNING: { cls: 'callout-warn', label: '注意' },
+  CAUTION: { cls: 'callout-err', label: '风险提示' },
+};
+
+const DATA_IMAGE_RE = /^data:image\/(?:png|jpeg|webp|gif|svg\+xml);base64,[A-Za-z0-9+/=]+$/i;
+const LOCAL_IMAGE_EXT_RE = /\.(?:png|jpe?g|webp|gif|svg)$/i;
+const MD_IMAGE_RE = /!\[[^\]]*\]\(\s*(?:<([^>]+)>|([^)\s]+))(?:\s+"[^"]*")?\s*\)/g;
+
+export function extractLocalImageRefs(markdown) {
+  const refs = new Set();
+  const text = String(markdown || '');
+  for (const match of text.matchAll(MD_IMAGE_RE)) {
+    const raw = (match[1] || match[2] || '').trim();
+    if (!raw || /^(?:https?:|data:|blob:|#|\/pages\/)/i.test(raw)) continue;
+    if (!LOCAL_IMAGE_EXT_RE.test(raw.split(/[?#]/)[0])) continue;
+    refs.add(raw);
+  }
+  return [...refs];
+}
+
+export function normalizePageImages(images) {
+  if (images === undefined) return {};
+  if (!images || typeof images !== 'object' || Array.isArray(images)) {
+    throw Object.assign(new Error('图片映射格式无效'), { status: 400 });
+  }
+  const normalized = {};
+  const entries = Object.entries(images);
+  if (entries.length > 50) throw Object.assign(new Error('单页最多内联 50 张图片'), { status: 400 });
+  for (const [key, value] of entries) {
+    if (typeof key !== 'string' || !key.trim() || key.length > 1000) {
+      throw Object.assign(new Error('图片路径标识无效'), { status: 400 });
+    }
+    if (typeof value !== 'string' || !DATA_IMAGE_RE.test(value)) {
+      throw Object.assign(new Error(`图片内联数据格式无效：${key}`), { status: 400 });
+    }
+    normalized[key] = value;
+  }
+  return normalized;
+}
+
+function renderMetricsBlock(source) {
+  const rows = String(source || '').split('\n').map((line) => line.trim()).filter(Boolean);
+  const cards = [];
+  for (const row of rows) {
+    const colon = row.search(/[:：]/u);
+    if (colon <= 0) continue;
+    const label = row.slice(0, colon).trim();
+    const rest = row.slice(colon + 1).trim();
+    const [val, ...noteParts] = rest.split('|');
+    const value = (val || '').trim();
+    const note = noteParts.join('|').trim();
+    if (!label || !value) continue;
+    cards.push(`<div><dt>${escape(label)}</dt><dd>${escape(value)}${note ? `<small>${escape(note)}</small>` : ''}</dd></div>`);
+  }
+  if (!cards.length) return '';
+  return `<dl class="metrics">${cards.join('')}</dl>\n`;
+}
+
+function transformCallouts(html) {
+  return html.replace(
+    /<blockquote>\s*<p>\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?:<br\s*\/?>|\s+)([\s\S]*?)<\/p>([\s\S]*?)<\/blockquote>/gi,
+    (_m, rawType, firstBody, rest) => {
+      const info = CALLOUT_MAP[rawType.toUpperCase()] || CALLOUT_MAP.NOTE;
+      return `<blockquote class="callout ${info.cls}"><strong>${info.label}</strong><p>${firstBody.trim()}</p>${rest}</blockquote>`;
+    },
+  );
+}
+
+function transformFigures(html) {
+  return html.replace(
+    /<p>\s*(<img\s+[^>]*>)\s*<\/p>/gi,
+    (_m, imgTag) => {
+      const alt = /\balt="([^"]*)"/i.exec(imgTag)?.[1]?.trim() || '';
+      const caption = alt ? `<figcaption>${alt}</figcaption>` : '';
+      return `<figure class="md-figure">${imgTag}${caption}</figure>`;
+    },
+  );
+}
+
+export function renderMarkdownDocument({
+  title,
+  markdown,
+  images = {},
+  reportCss = '',
+  revision = '',
+  updatedAt = new Date().toISOString(),
+} = {}) {
+  const safeImages = normalizePageImages(images);
+  const headings = [];
+  const md = new MarkdownIt({ html: true, linkify: true, typographer: false });
+
+  const defaultFence = md.renderer.rules.fence
+    || ((tokens, idx, options, _env, self) => self.renderToken(tokens, idx, options));
+  md.renderer.rules.fence = (tokens, idx, options, env, self) => {
+    const info = (tokens[idx].info || '').trim().toLowerCase();
+    if (info === 'metrics') {
+      const rendered = renderMetricsBlock(tokens[idx].content);
+      if (rendered) return rendered;
+    }
+    return defaultFence(tokens, idx, options, env, self);
+  };
+
+  const defaultTableOpen = md.renderer.rules.table_open
+    || ((tokens, idx, options, _env, self) => self.renderToken(tokens, idx, options));
+  const defaultTableClose = md.renderer.rules.table_close
+    || ((tokens, idx, options, _env, self) => self.renderToken(tokens, idx, options));
+  md.renderer.rules.table_open = (tokens, idx, options, env, self) => `<div class="table-wrap">${defaultTableOpen(tokens, idx, options, env, self)}`;
+  md.renderer.rules.table_close = (tokens, idx, options, env, self) => `${defaultTableClose(tokens, idx, options, env, self)}</div>`;
+
+  const defaultImage = md.renderer.rules.image
+    || ((tokens, idx, options, _env, self) => self.renderToken(tokens, idx, options));
+  md.renderer.rules.image = (tokens, idx, options, env, self) => {
+    const token = tokens[idx];
+    const src = token.attrGet('src') || '';
+    if (Object.hasOwn(safeImages, src)) {
+      token.attrSet('src', safeImages[src]);
+    }
+    return defaultImage(tokens, idx, options, env, self);
+  };
+
+  const defaultHeadingOpen = md.renderer.rules.heading_open
+    || ((tokens, idx, options, _env, self) => self.renderToken(tokens, idx, options));
+  md.renderer.rules.heading_open = (tokens, idx, options, env, self) => {
+    const token = tokens[idx];
+    if (token.tag === 'h2') {
+      const inline = tokens[idx + 1];
+      const text = inline?.type === 'inline' ? inline.content.trim() : '';
+      if (text) {
+        const id = `sec-${headings.length + 1}`;
+        token.attrSet('id', id);
+        headings.push({ id, text });
+      }
+    }
+    return defaultHeadingOpen(tokens, idx, options, env, self);
+  };
+
+  const rawBody = md.render(String(markdown || ''));
+  const body = transformFigures(transformCallouts(rawBody));
+  const toc = headings.length >= 3
+    ? `<aside class="toc-rail" aria-label="目录"><nav class="toc-sticky"><div class="toc-title">目录</div>${headings.map((h) => `<a class="toc-link" href="#${h.id}">${escape(h.text)}</a>`).join('')}</nav></aside>`
+    : '';
+  const safeMarkdownPayload = String(markdown || '').replaceAll('</script', '<\\/script');
+  const stamp = String(updatedAt || '').slice(0, 19).replace('T', ' ');
+  const colophon = `<footer class="colophon"><span>生成方式：Codeck Markdown → Agent-HTML</span><span>${revision ? `版本 ${escape(revision)} · ` : ''}${escape(stamp)}</span></footer>`;
+
+  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escape(title)}</title><script>(function(){try{if(window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches)document.documentElement.setAttribute('data-theme','dark');}catch(_){}})();</script><style>${reportCss}</style></head><body><main><div class="report-toolbar"><button id="copyMarkdown" class="btn btn-sm" type="button" aria-label="复制 Markdown 原文">复制 Markdown</button><button id="themeToggle" class="btn btn-sm" type="button" aria-label="切换明暗主题">明/暗</button></div><div class="md-layout">${toc}<article class="md-article">${body}${colophon}</article></div></main><script type="text/plain" id="markdownSource">${safeMarkdownPayload}</script><script>(function(){var b=document.getElementById('themeToggle');if(b){b.addEventListener('click',function(){var r=document.documentElement;var dark=r.getAttribute('data-theme')==='dark';if(dark)r.removeAttribute('data-theme');else r.setAttribute('data-theme','dark');});}var c=document.getElementById('copyMarkdown');var s=document.getElementById('markdownSource');if(c&&s){c.addEventListener('click',function(){var text=s.textContent||'';if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(text).then(function(){c.textContent='已复制';setTimeout(function(){c.textContent='复制 Markdown';},1600);}).catch(function(){c.textContent='复制失败';});}});}})();</script></body></html>`;
+}

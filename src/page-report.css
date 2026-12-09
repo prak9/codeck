@@ -92,7 +92,8 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 main {
-  width: min(1200px, 92%);
+  width: 92%;
+  max-width: 1280px;
   margin: 0 auto;
   padding-block: clamp(24px, 4vw, 56px) 64px;
   overflow-wrap: anywhere;
@@ -278,14 +279,73 @@ tbody tr:last-child td { border-bottom: 0; }
   gap: 8px;
 }
 
-@media (max-width: 600px) {
+.md-layout {
+  display: flex;
+  align-items: flex-start;
+  gap: 32px;
+}
+.md-article {
+  flex: 1;
+  min-width: 0;
+}
+.toc-rail {
+  width: 210px;
+  flex-shrink: 0;
+  display: none;
+}
+.toc-sticky {
+  position: sticky;
+  top: 24px;
+  border-left: 1px solid var(--border);
+  padding-left: 12px;
+}
+.toc-title {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: .06em;
+  color: var(--muted-fg);
+  margin-bottom: 8px;
+}
+.toc-link {
+  display: block;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--muted-fg);
+  text-decoration: none;
+  padding: 4px 0;
+}
+.toc-link:hover { color: var(--card-fg); }
+@media (min-width: 1020px) {
+  .toc-rail { display: block; }
+}
+.md-figure {
+  margin: 1.4rem 0;
+  padding: 12px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-sm);
+  text-align: center;
+}
+.md-figure img {
+  display: block;
+  margin: 0 auto;
+  border-radius: var(--radius-sm);
+}
+.md-figure figcaption {
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--muted-fg);
+}
+
+@media (width <= 600px) {
   main { width: auto; margin-inline: 16px; }
   .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .75rem; }
   .columns { grid-template-columns: 1fr; }
 }
-@media (max-width: 350px) { .metrics { grid-template-columns: 1fr; } }
+@media (width <= 350px) { .metrics { grid-template-columns: 1fr; } }
 @media print {
   body { background: #ffffff; color: #09090b; }
-  .report-toolbar, #themeToggle { display: none !important; }
-  .card, .metrics > div, .columns > section, blockquote, .callout, details { box-shadow: none; break-inside: avoid; }
+  .report-toolbar, .toc-rail, #themeToggle, #copyMarkdown { display: none !important; }
+  .card, .metrics > div, .columns > section, blockquote, .callout, details, .md-figure { box-shadow: none; break-inside: avoid; }
 }

@@ -271,3 +271,56 @@ test('Workstation Pages sidebar exposes a direct 7-day secure share action for e
   assert.match(source, /\/api\/pages\/'\s*\+\s*encodeURIComponent\(page\.id\)\s*\+\s*'\/share/);
   assert.match(source, /ttl:\s*'7d'/);
 });
+
+test('markdown layout renders callouts, metrics, wrapped tables, sticky TOC, inlined images, and preserves clean source', async t => {
+  const f = await fixture(t);
+  const pngDataUri = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  const markdown = [
+    '# 周度实盘复盘',
+    '',
+    '> [!WARNING]',
+    '> 实盘净收益落后模拟盘，主因是开盘前 15 分钟滑点。',
+    '',
+    '```metrics',
+    '实盘净盈亏: -1.82 万 | 5 日合计',
+    '模拟净盈亏: +4.35 万 | 同期 MC5',
+    '```',
+    '',
+    '## 一、净值对比',
+    '',
+    '![5日实盘与模拟净值曲线](./charts/pnl.png)',
+    '',
+    '## 二、分品种明细',
+    '',
+    '| 品种 | 实盘 | 模拟 |',
+    '|---|---:|---:|',
+    '| 铁矿 i | -1.40 万 | +1.90 万 |',
+    '',
+    '## 三、下周行动项',
+    '',
+    '1. 收紧开盘前 5 分钟吃单阈值。',
+  ].join('\n');
+
+  const res = await f.call('/api/pages/weekly-md', 'PUT', {
+    title: '周度实盘复盘',
+    layout: 'markdown',
+    folder: '期货日报',
+    markdown,
+    images: { './charts/pnl.png': pngDataUri },
+  });
+  assert.equal(res.status, 200);
+  const saved = await f.store.get('weekly-md');
+  assert.equal(saved.layout, 'markdown');
+  assert.equal(saved.markdown, markdown, 'stored markdown keeps clean relative image paths without base64 noise');
+  assert.match(saved.html, /class="callout callout-warn"/);
+  assert.match(saved.html, /<dl class="metrics"><div><dt>实盘净盈亏<\/dt><dd>-1\.82 万<small>5 日合计<\/small><\/dd><\/div>/);
+  assert.match(saved.html, /<div class="table-wrap"><table>/);
+  assert.match(saved.html, /<aside class="toc-rail"/);
+  assert.match(saved.html, /<figure class="md-figure"><img src="data:image\/png;base64,/);
+  assert.match(saved.html, /<figcaption>5日实盘与模拟净值曲线<\/figcaption>/);
+  assert.match(saved.html, /id="copyMarkdown"/);
+  assert.match(saved.html, /id="themeToggle"/);
+  assert.equal((await f.call('/api/pages/bad-img', 'PUT', {
+    title: 'Bad', layout: 'markdown', markdown: '![x](./x.png)', images: { './x.png': 'javascript:alert(1)' },
+  })).status, 400);
+});
