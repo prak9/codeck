@@ -110,6 +110,7 @@ export async function handoffSession({
 }, {
   listSessions,
   createSession,
+  killSession,
   checkpoints,
   workfiles,
   openThread,
@@ -120,15 +121,17 @@ export async function handoffSession({
   const source = sessions.find((s) => s.name === sourceName);
   if (!source) throw Object.assign(new Error(`来源会话不存在：${sourceName}`), { status: 404 });
 
-  const resolvedClient = client || 'agy';
+  const resolvedClient = client || source.agent?.kind || 'agy';
   if (!validateClient(resolvedClient)) throw Object.assign(new Error('不支持的会话类型'), { status: 400 });
 
-  const resolvedTarget = targetName
-    ? String(targetName).trim()
-    : suggestHandoffName(source.name, sessions.map((s) => s.name));
+  const resolvedTarget = targetName ? String(targetName).trim() : source.name;
+  const inPlace = resolvedTarget === source.name;
   if (!validateSessionName(resolvedTarget)) throw Object.assign(new Error('目标会话名无效'), { status: 400 });
-  if (sessions.some((s) => s.name === resolvedTarget)) {
+  if (!inPlace && sessions.some((s) => s.name === resolvedTarget)) {
     throw Object.assign(new Error(`目标会话已存在：${resolvedTarget}`), { status: 409 });
+  }
+  if (inPlace && typeof killSession !== 'function') {
+    throw Object.assign(new Error('当前环境不支持原地重置会话'), { status: 500 });
   }
 
   const resolvedCwd = (typeof cwd === 'string' && cwd.trim())
@@ -155,6 +158,9 @@ export async function handoffSession({
     extraNote: note,
   });
 
+  if (inPlace) {
+    await killSession(source.name);
+  }
   await createSession({ name: resolvedTarget, client: resolvedClient, cwd: resolvedCwd, mode: 'new' });
   await invalidateSessions?.();
 
@@ -167,7 +173,9 @@ export async function handoffSession({
     copiedWorkfiles = await workfiles.copy(source, created);
   }
   if (checkpoints?.set) {
-    const summaryText = `从 ${source.name} 交接新建（继承 ${copiedWorkfiles} 份工作文件）`;
+    const summaryText = inPlace
+      ? `已交接重置会话（继承 ${copiedWorkfiles} 份工作文件）`
+      : `从 ${source.name} 交接新建（继承 ${copiedWorkfiles} 份工作文件）`;
     await checkpoints.set(created, {
       text: summaryText,
       ...(sourceCheckpoint?.progress ? { progress: sourceCheckpoint.progress } : {}),
@@ -177,6 +185,7 @@ export async function handoffSession({
   return {
     sourceSession: source.name,
     session: resolvedTarget,
+    reset: inPlace,
     client: resolvedClient,
     cwd: resolvedCwd || '',
     copiedWorkfiles,

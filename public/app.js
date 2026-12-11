@@ -2017,12 +2017,14 @@ $('#handoffButton')?.addEventListener('click', async () => {
   const source = state.active;
   const button = $('#handoffButton');
   if (!source || !state.canManage || button?.disabled) return;
-  if (button) { button.disabled = true; button.textContent = '交接中…'; }
+  if (!confirm(`将提炼“${source}”的交接单并原地重置该会话（保留工作文件与进度，清空旧上下文），确定继续吗？`)) return;
+  if (button) { button.disabled = true; button.textContent = '重置中…'; }
   try {
     const result = await api(`/api/sessions/${encodeURIComponent(source)}/handoff`, {
       method: 'POST',
-      body: JSON.stringify({ client: 'agy' }),
+      body: JSON.stringify({}),
     });
+    state.socket?.close();
     connect(result.session);
     await refreshSessions();
     if (result.brief && $('#terminalVoiceComposer') && $('#terminalVoiceDraft')) {
@@ -2030,13 +2032,13 @@ $('#handoffButton')?.addEventListener('click', async () => {
       $('#terminalVoiceDraft').value = result.brief;
       resizeTerminalVoiceDraft();
       syncTerminalVoiceControls();
-      $('#terminalVoiceStatus').textContent = `已从 ${source} 交接新建（继承 ${result.copiedWorkfiles || 0} 份工作文件），待新会话就绪后回车发送。`;
+      $('#terminalVoiceStatus').textContent = `已交接重置 ${source}（继承 ${result.copiedWorkfiles || 0} 份工作文件），待新会话就绪后回车发送。`;
       $('#terminalVoiceDraft').focus();
     }
   } catch (error) {
-    alert(error.message === 'UNAUTHORIZED' ? '令牌已失效' : `交接失败：${error.message}`);
+    alert(error.message === 'UNAUTHORIZED' ? '令牌已失效' : `交接重置失败：${error.message}`);
   } finally {
-    if (button) { button.disabled = false; button.textContent = '交接'; }
+    if (button) { button.disabled = false; button.textContent = '交接重置'; }
   }
 });
 

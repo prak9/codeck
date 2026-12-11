@@ -64,7 +64,7 @@ test('buildHandoffBrief composes structured progress, recent turns, workfiles, a
   assert.ok(huge.length <= 3600, `expected <= 3600 chars, got ${huge.length}`);
 });
 
-test('handoffSession creates an AGY session by default, copies workfiles, and seeds checkpoint', async () => {
+test('handoffSession resets the original session in place by default, preserving name, provider, workfiles, and checkpoint', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'codeck-handoff-'));
   try {
     const project = path.join(dir, 'project');
@@ -75,7 +75,7 @@ test('handoffSession creates an AGY session by default, copies workfiles, and se
     const workfiles = createWorkfiles(path.join(dir, 'workfiles'));
     const checkpoints = await createCheckpoints(path.join(dir, 'checkpoints.json'));
     const source = { name: 'alpha', createdAt: 1000, agent: { kind: 'codex', id: 'thread-1', cwd: project } };
-    const sessions = [source];
+    let sessions = [source];
 
     await workfiles.put(source, { key: spec, kind: 'source', title: '规格说明', path: spec });
     await checkpoints.set(source, {
@@ -83,9 +83,14 @@ test('handoffSession creates an AGY session by default, copies workfiles, and se
       progress: { goal: '重构引擎', current: '进入阶段 2', next: '运行全量回归' },
     });
 
+    const killed = [];
     const createdCalls = [];
     const result = await handoffSession({ sourceName: 'alpha', note: '接着跑回归' }, {
       listSessions: async () => sessions,
+      killSession: async (name) => {
+        killed.push(name);
+        sessions = sessions.filter((s) => s.name !== name);
+      },
       createSession: async (opts) => {
         createdCalls.push(opts);
         sessions.push({ name: opts.name, createdAt: 2000, agent: { kind: opts.client, id: null, cwd: opts.cwd } });
@@ -104,24 +109,41 @@ test('handoffSession creates an AGY session by default, copies workfiles, and se
       }),
     });
 
-    assert.equal(result.session, 'alpha-h2');
-    assert.equal(result.client, 'agy');
+    assert.equal(result.session, 'alpha');
+    assert.equal(result.reset, true);
+    assert.equal(result.client, 'codex');
     assert.equal(result.cwd, project);
     assert.equal(result.copiedWorkfiles, 1);
-    assert.equal(createdCalls.length, 1);
-    assert.deepEqual(createdCalls[0], { name: 'alpha-h2', client: 'agy', cwd: project, mode: 'new' });
+    assert.deepEqual(killed, ['alpha']);
+    assert.deepEqual(createdCalls, [{ name: 'alpha', client: 'codex', cwd: project, mode: 'new' }]);
     assert.match(result.brief, /重构引擎/);
     assert.match(result.brief, /规格说明/);
     assert.match(result.brief, /接着跑回归/);
 
-    const targetSession = sessions.find((s) => s.name === 'alpha-h2');
-    const inherited = await workfiles.list(targetSession);
+    const recreated = sessions.find((s) => s.name === 'alpha');
+    const inherited = await workfiles.list(recreated);
     assert.equal(inherited.length, 1);
     assert.equal(inherited[0].title, '规格说明');
 
-    const seededCheckpoint = checkpoints.get(targetSession);
-    assert.match(seededCheckpoint.text, /从 alpha 交接新建/);
+    const seededCheckpoint = checkpoints.get(recreated);
+    assert.match(seededCheckpoint.text, /已交接重置会话/);
     assert.equal(seededCheckpoint.progress.goal, '重构引擎');
+
+    // Explicit targetName still branches to a separate session without killing source.
+    const branched = await handoffSession({ sourceName: 'alpha', targetName: 'alpha-v2', client: 'agy' }, {
+      listSessions: async () => sessions,
+      killSession: async (name) => { killed.push(name); },
+      createSession: async (opts) => {
+        createdCalls.push(opts);
+        sessions.push({ name: opts.name, createdAt: 3000, agent: { kind: opts.client, id: null, cwd: opts.cwd } });
+      },
+      checkpoints,
+      workfiles,
+    });
+    assert.equal(branched.session, 'alpha-v2');
+    assert.equal(branched.reset, false);
+    assert.equal(branched.client, 'agy');
+    assert.deepEqual(killed, ['alpha']);
 
     await assert.rejects(
       handoffSession({ sourceName: 'missing' }, { listSessions: async () => sessions, createSession: async () => {} }),

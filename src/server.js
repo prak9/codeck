@@ -429,6 +429,7 @@ app.post('/api/sessions/:name/handoff', ownerOnly, async (req, res, next) => {
     }, {
       listSessions,
       createSession,
+      killSession,
       checkpoints,
       workfiles,
       openThread: (provider, threadId, options) => agentRegistry.openThread(provider, threadId, options),

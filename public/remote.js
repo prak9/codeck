@@ -3196,7 +3196,7 @@ function openSettings() {
   if (handoffButton) {
     handoffButton.hidden = !sessionName;
     handoffButton.disabled = !sessionName || state.sessionCreationPending || state.sessionClosePending || Boolean(state.threadOpening);
-    handoffButton.title = sessionName ? `从“${sessionName}”提炼交接单并新建会话` : '';
+    handoffButton.title = sessionName ? `提炼“${sessionName}”交接单并原地重置会话` : '';
   }
   const closeButton = $('#closeSessionButton');
   closeButton.hidden = !sessionName;
@@ -3209,7 +3209,7 @@ function openSettings() {
 async function handoffCurrentSession() {
   const sessionName = state.thread?.tmux?.name;
   if (!sessionName || state.sessionCreationPending || state.sessionClosePending || state.threadOpening) return;
-  const client = state.providers.includes('agy') ? 'agy' : preferredNewSessionProvider();
+  if (!confirm(`将提炼“${sessionName}”的交接单并原地重置该会话（保留工作文件与进度，清空旧上下文），确定继续吗？`)) return;
   state.sessionCreationPending = true;
   const button = $('#handoffSessionButton');
   if (button) button.disabled = true;
@@ -3218,10 +3218,10 @@ async function handoffCurrentSession() {
     const response = await fetch(`/api/sessions/${encodeURIComponent(sessionName)}/handoff`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${state.token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ client }),
+      body: JSON.stringify({}),
     });
     const result = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(result.error || `交接失败（HTTP ${response.status}）`);
+    if (!response.ok) throw new Error(result.error || `交接重置失败（HTTP ${response.status}）`);
     $('#settingsDialog').open && $('#settingsDialog').close();
     const created = await waitForCreatedSession(result.session, result.client);
     if (created) await openListedThread(created);
@@ -3231,9 +3231,9 @@ async function handoffCurrentSession() {
       autoResizeComposer();
       input.focus();
     }
-    setLiveMessage(`已从 ${sessionName} 交接新建 ${result.session}（继承 ${result.copiedWorkfiles || 0} 份工作文件），交接单已填入输入框。`);
+    setLiveMessage(`已交接重置 ${sessionName}（继承 ${result.copiedWorkfiles || 0} 份工作文件），交接单已填入输入框。`);
   } catch (error) {
-    $('#settingsError').textContent = error.message || '交接新建会话失败';
+    $('#settingsError').textContent = error.message || '交接重置会话失败';
   } finally {
     state.sessionCreationPending = false;
     if (button) button.disabled = false;
