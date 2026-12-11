@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createCheckpoints } from '../src/session-checkpoints.js';
 import { createWorkfiles } from '../src/workfiles.js';
-import { buildHandoffBrief, handoffSession, suggestHandoffName } from '../src/session-handoff.js';
+import { buildHandoffBrief, handoffSession, isAgentPromptReady, suggestHandoffName } from '../src/session-handoff.js';
 
 test('suggestHandoffName increments cleanly and avoids collisions', () => {
   assert.equal(suggestHandoffName('research', ['research']), 'research-h2');
@@ -85,6 +85,8 @@ test('handoffSession resets the original session in place by default, preserving
 
     const killed = [];
     const createdCalls = [];
+    const submitted = [];
+    let captures = 0;
     const result = await handoffSession({ sourceName: 'alpha', note: '接着跑回归' }, {
       listSessions: async () => sessions,
       killSession: async (name) => {
@@ -97,6 +99,10 @@ test('handoffSession resets the original session in place by default, preserving
       },
       checkpoints,
       workfiles,
+      capturePane: async () => (++captures >= 2 ? '› Ask Codex to do anything\n? for shortcuts' : 'loading...'),
+      submitBrief: async (name, text) => { submitted.push({ name, text }); },
+      readyPollMs: 1,
+      readyTimeoutMs: 500,
       openThread: async () => ({
         thread: {
           turns: [{
@@ -109,8 +115,14 @@ test('handoffSession resets the original session in place by default, preserving
       }),
     });
 
+    assert.equal(isAgentPromptReady('────────\n>\n────────\n? for shortcuts', 'agy'), true);
+    assert.equal(isAgentPromptReady('bash-5.1$', 'agy'), false);
     assert.equal(result.session, 'alpha');
     assert.equal(result.reset, true);
+    assert.equal(result.briefSent, true);
+    assert.equal(submitted.length, 1);
+    assert.equal(submitted[0].name, 'alpha');
+    assert.match(submitted[0].text, /重构引擎/);
     assert.equal(result.client, 'codex');
     assert.equal(result.cwd, project);
     assert.equal(result.copiedWorkfiles, 1);

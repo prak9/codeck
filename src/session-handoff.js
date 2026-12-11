@@ -101,6 +101,24 @@ export function buildHandoffBrief({
   return `${joined.slice(0, MAX_BRIEF_CHARS - 20).trimEnd()}\n\n…（已截断至单页上限）`;
 }
 
+export function isAgentPromptReady(screen, client) {
+  const text = String(screen || '');
+  if (!text.trim()) return false;
+  if (client === 'agy') {
+    return /^>\s*$/mu.test(text) && /(?:─{4,}|\? for shortcuts)/u.test(text);
+  }
+  if (client === 'codex') {
+    return /^[›>❯](?:\s|$)/mu.test(text) && /(?:for shortcuts|context left|Ask Codex|gpt-|o\d)/iu.test(text);
+  }
+  if (client === 'claude') {
+    return /^[❯>](?:\s|$)/mu.test(text) && /(?:for shortcuts|\? for|Claude|bypass permissions)/iu.test(text);
+  }
+  if (client === 'qodercli') {
+    return /^[❯>](?:\s|$)/mu.test(text) && /(?:qoder|ctx|shortcuts)/iu.test(text);
+  }
+  return false;
+}
+
 export async function handoffSession({
   sourceName,
   targetName,
@@ -115,6 +133,10 @@ export async function handoffSession({
   workfiles,
   openThread,
   invalidateSessions,
+  capturePane,
+  submitBrief,
+  readyTimeoutMs = 20_000,
+  readyPollMs = 500,
 } = {}) {
   if (!validateSessionName(sourceName)) throw Object.assign(new Error('来源会话名无效'), { status: 400 });
   const sessions = await listSessions();
@@ -182,6 +204,27 @@ export async function handoffSession({
     });
   }
 
+  let briefSent = false;
+  if (resolvedClient !== 'shell' && typeof submitBrief === 'function') {
+    let ready = typeof capturePane !== 'function';
+    if (!ready) {
+      const deadline = Date.now() + readyTimeoutMs;
+      while (Date.now() < deadline) {
+        const screen = await capturePane(resolvedTarget).catch(() => '');
+        if (isAgentPromptReady(screen, resolvedClient)) {
+          ready = true;
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, readyPollMs));
+      }
+    }
+    if (ready) {
+      await submitBrief(resolvedTarget, brief, { client: resolvedClient });
+      briefSent = true;
+      await invalidateSessions?.();
+    }
+  }
+
   return {
     sourceSession: source.name,
     session: resolvedTarget,
@@ -189,6 +232,7 @@ export async function handoffSession({
     client: resolvedClient,
     cwd: resolvedCwd || '',
     copiedWorkfiles,
+    briefSent,
     brief,
   };
 }

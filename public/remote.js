@@ -3225,13 +3225,17 @@ async function handoffCurrentSession() {
     $('#settingsDialog').open && $('#settingsDialog').close();
     const created = await waitForCreatedSession(result.session, result.client);
     if (created) await openListedThread(created);
-    const input = $('#composerInput');
-    if (input && result.brief) {
-      input.value = result.brief;
-      autoResizeComposer();
-      input.focus();
+    if (!result.briefSent && result.brief) {
+      const input = $('#composerInput');
+      if (input) {
+        input.value = result.brief;
+        autoResizeComposer();
+        input.focus();
+      }
+      setLiveMessage(`已交接重置 ${sessionName}（继承 ${result.copiedWorkfiles || 0} 份工作文件），新会话启动超时，交接单已填入输入框。`);
+    } else {
+      setLiveMessage(`已交接重置 ${sessionName}（继承 ${result.copiedWorkfiles || 0} 份工作文件），交接单已自动发送。`);
     }
-    setLiveMessage(`已交接重置 ${sessionName}（继承 ${result.copiedWorkfiles || 0} 份工作文件），交接单已填入输入框。`);
   } catch (error) {
     $('#settingsError').textContent = error.message || '交接重置会话失败';
   } finally {

@@ -37,7 +37,7 @@ import { createTelegramTask } from './telegram-task.js';
 import { createPageStore, mountPublishedPages } from './published-pages.js';
 import { createAgentImages } from './agent-images.js';
 import { AgentHub, AgentRegistry } from './agent-connection.js';
-import { answerSessionQuestion, createSession, detectWindowSizeSupport, dismissSessionCommand, interruptSession, killSession, listSessions, parseViewport, renameSession, selectSessionCommand, selectSessionModel, sendSessionMessage, validateSessionName } from './tmux.js';
+import { answerSessionQuestion, capturePanes, createSession, detectWindowSizeSupport, dismissSessionCommand, interruptSession, killSession, listSessions, parseViewport, renameSession, selectSessionCommand, selectSessionModel, sendSessionMessage, submitTerminalInput, validateSessionName } from './tmux.js';
 import { handleTerminalConnection } from './terminal-connection.js';
 import { createTerminalHistoryLinkReader } from './terminal-history-links.js';
 import { loadTlsOptions } from './tls.js';
@@ -434,6 +434,17 @@ app.post('/api/sessions/:name/handoff', ownerOnly, async (req, res, next) => {
       workfiles,
       openThread: (provider, threadId, options) => agentRegistry.openThread(provider, threadId, options),
       invalidateSessions: () => invalidateSessionSnapshots().catch(() => {}),
+      capturePane: async (name) => {
+        const current = (await listSessions({ refreshPaneSession: name })).find((item) => item.name === name);
+        if (!current?.paneId) return '';
+        const captured = new Map(await capturePanes([{ session: name, paneId: current.paneId }]));
+        return captured.get(name) || '';
+      },
+      submitBrief: async (name, text) => {
+        await submitTerminalInput(name, `\x1b[200~${text}\x1b[201~`, { bracketedPaste: true });
+        await new Promise((resolve) => setTimeout(resolve, 180));
+        await submitTerminalInput(name, '\r');
+      },
     });
     res.status(201).json(result);
   } catch (error) { next(error); }

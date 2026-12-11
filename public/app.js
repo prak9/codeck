@@ -2027,13 +2027,9 @@ $('#handoffButton')?.addEventListener('click', async () => {
     state.socket?.close();
     connect(result.session);
     await refreshSessions();
-    if (result.brief && $('#terminalVoiceComposer') && $('#terminalVoiceDraft')) {
-      $('#terminalVoiceComposer').hidden = false;
-      $('#terminalVoiceDraft').value = result.brief;
-      resizeTerminalVoiceDraft();
-      syncTerminalVoiceControls();
-      $('#terminalVoiceStatus').textContent = `已交接重置 ${source}（继承 ${result.copiedWorkfiles || 0} 份工作文件），待新会话就绪后回车发送。`;
-      $('#terminalVoiceDraft').focus();
+    if (!result.briefSent && result.brief && navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(result.brief).catch(() => {});
+      alert(`会话“${source}”已重置，但等待 CLI 启动超时，交接单已复制到剪贴板，请手动粘贴发送。`);
     }
   } catch (error) {
     alert(error.message === 'UNAUTHORIZED' ? '令牌已失效' : `交接重置失败：${error.message}`);
