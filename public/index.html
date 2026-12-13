@@ -13,25 +13,31 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="Codeck">
   <script>
+    try { if (localStorage.getItem('codeck-sidebar-hidden') === '1') document.documentElement.dataset.sidebar = 'hidden'; } catch {}
     if (window.SpeechRecognition || window.webkitSpeechRecognition) document.documentElement.classList.add('speech-input');
   </script>
   <link rel="stylesheet" href="/fonts/inter/wght.css">
   <link rel="stylesheet" href="/fonts/noto-sans-sc/wght.css">
   <link rel="stylesheet" href="/vendor/xterm.css">
-    <link rel="stylesheet" href="/styles.css?v=76">
+    <link rel="stylesheet" href="/styles.css?v=77">
   <link rel="stylesheet" href="/terminal-theme.css?v=4">
   <link rel="stylesheet" href="/terminal-image-preview.css?v=2">
   <link rel="stylesheet" href="/history-search.css?v=1">
   <link rel="stylesheet" href="/session-progress.css?v=1">
   <link rel="stylesheet" href="/workfiles.css?v=2">
   <link rel="stylesheet" href="/always-on-panel.css?v=2">
-  <link rel="stylesheet" href="/workstation.css?v=9">
+  <link rel="stylesheet" href="/workstation.css?v=10">
 </head>
 <body>
   <a class="skip-link" href="#workspace">跳到工作区</a>
   <div class="app-shell">
     <header class="topbar">
-      <a class="brand" href="/" aria-label="Codeck 首页"><span class="brand-mark">C/</span><span>CODECK</span></a>
+      <div class="topbar-start">
+        <button class="icon-button sidebar-toggle" id="sidebarToggleButton" type="button" aria-label="隐藏左边栏" aria-controls="sidebar" aria-expanded="true" title="隐藏左边栏">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect class="sidebar-toggle-pane" x="4.5" y="5.5" width="4.5" height="13" rx="1.2"/><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M9.5 4.5v15"/></svg>
+        </button>
+        <a class="brand" href="/" aria-label="Codeck 首页"><span class="brand-mark">C/</span><span>CODECK</span></a>
+      </div>
       <div class="topbar-actions"><a class="remote-entry" href="/remote.html">对话模式</a><button class="icon-button" id="settingsButton" type="button" aria-label="终端设置" aria-haspopup="dialog" aria-controls="settingsDialog">⚙</button><div class="server-state"><span class="status-dot"></span><span id="serverLabel">本机服务器</span></div>
         <button class="icon-button mobile-only" id="menuButton" aria-label="打开会话列表" aria-controls="sidebar" aria-expanded="false">☰</button>
       </div>
@@ -211,6 +217,6 @@
   <script src="/vendor/fit/addon-fit.js"></script>
   <script src="/vendor/webgl/addon-webgl.js"></script>
   <script src="/vendor/web-links/addon-web-links.js"></script>
-    <script type="module" src="/app.js?v=198"></script>
+    <script type="module" src="/app.js?v=199"></script>
 </body>
 </html>

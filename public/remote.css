@@ -53,6 +53,8 @@ button { cursor: pointer; }
 
 .remote-app { position: absolute; top: var(--app-top); left: 0; width: 100%; height: 100vh; height: var(--app-height); display: grid; grid-template-columns: var(--drawer) minmax(0, 1fr); overflow: hidden; }
 .thread-drawer { min-width: 0; min-height: 0; border-right: 1px solid var(--line); background: #1b1b1eee; display: flex; flex-direction: column; font-family: "Inter Variable", "Noto Sans SC Variable", sans-serif; backdrop-filter: blur(28px) saturate(130%); -webkit-backdrop-filter: blur(28px) saturate(130%); }
+:root[data-sidebar="hidden"] .remote-app { grid-template-columns: minmax(0, 1fr); }
+:root[data-sidebar="hidden"] .thread-drawer { display: none; }
 .drawer-brand { height: var(--header-height); padding: 0 17px; border-bottom: 1px solid var(--line); display: flex; align-items: center; justify-content: space-between; }
 .drawer-brand > a { display: flex; align-items: center; gap: 9px; color: var(--ink); text-decoration: none; font-size: 11px; font-weight: 760; letter-spacing: .14em; }
 .drawer-brand > a, .drawer-footer a { min-height: 44px; align-items: center; }
@@ -117,10 +119,12 @@ button { cursor: pointer; }
 .conversation-shell { min-width: 0; min-height: 0; height: 100%; display: grid; grid-template-rows: var(--header-height) minmax(0, 1fr) auto; background: var(--terminal); }
 .conversation-header { z-index: 4; min-width: 0; padding: 0 18px; border-bottom: 1px solid var(--line); background: #1c1c1fda; display: grid; grid-template-columns: 92px minmax(0, 1fr) 92px; align-items: center; gap: 12px; backdrop-filter: blur(24px) saturate(135%); -webkit-backdrop-filter: blur(24px) saturate(135%); }
 .header-button { background: transparent; }
+.header-button:hover { border-color: var(--line-strong); background: var(--raised); }
 a.header-button { text-decoration: none; }
 .header-button svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.sidebar-toggle-pane { fill: currentColor; stroke: none; opacity: 0; transition: opacity 140ms ease; }
+.menu-button[aria-expanded="true"] .sidebar-toggle-pane { opacity: .28; }
 .header-actions { display: flex; gap: 4px; }
-.menu-button { visibility: hidden; pointer-events: none; }
 .conversation-heading { min-width: 0; text-align: center; }
 .conversation-heading h2 { margin: 0 0 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; line-height: 1.2; font-weight: 680; letter-spacing: -.015em; }
 .provider-trigger { max-width: 100%; min-height: 32px; margin: -3px auto; padding: 0 7px; border: 0; border-radius: 7px; background: transparent; color: var(--subtle); display: flex; align-items: center; justify-content: center; gap: 5px; font-size: 10px; }
@@ -462,6 +466,7 @@ a.header-button { text-decoration: none; }
 :root[data-theme="light"] .icon-button,
 :root[data-theme="light"] .close-button,
 :root[data-theme="light"] .header-button { border-color: #00000012; background: #fff; box-shadow: 0 8px 24px #0000000d; }
+:root[data-theme="light"] .header-button:hover { background: #f7f7f8; }
 :root[data-theme="light"] .session-visibility-count { border-color: #f7f7f7; }
 :root[data-theme="light"] .welcome-provider,
 :root[data-theme="light"] .question-option,
@@ -611,7 +616,9 @@ a.header-button { text-decoration: none; }
 @media (max-width: 760px), (max-width: 980px) and (orientation: landscape) {
   :root { --header-height: calc(66px + env(safe-area-inset-top)); }
   .remote-app { display: block; }
+  :root[data-sidebar="hidden"] .remote-app { display: block; }
   .thread-drawer { position: fixed; z-index: 20; inset: 0 auto 0 0; width: min(86vw, 320px); padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom); transform: translateX(-102%); transition: transform 180ms cubic-bezier(.2, .8, .2, 1); box-shadow: none; }
+  :root[data-sidebar="hidden"] .thread-drawer { display: flex; }
   .thread-drawer.open { transform: none; box-shadow: 22px 0 60px #00000076; }
   :root[data-theme="light"] .thread-drawer.open { box-shadow: 22px 0 60px #0000001f; }
   .drawer-brand { height: 58px; }
@@ -621,7 +628,6 @@ a.header-button { text-decoration: none; }
   .conversation-header { padding: env(safe-area-inset-top) max(8px, env(safe-area-inset-right)) 0 max(8px, env(safe-area-inset-left)); grid-template-columns: 44px minmax(0, 1fr) 132px; gap: 4px; }
   .header-actions { gap: 0; }
   .header-button { border-color: transparent; }
-  .menu-button { visibility: visible; pointer-events: auto; }
   .conversation-heading h2 { max-width: 52vw; margin-inline: auto; }
   .provider-trigger { min-height: 44px; margin-block: -6px; }
   .turns { padding: 24px max(18px, env(safe-area-inset-right)) 8px max(18px, env(safe-area-inset-left)); }

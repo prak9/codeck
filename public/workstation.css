@@ -120,6 +120,7 @@
   .station-children { margin-inline-start: 33px; padding-inline-start: 33px; }
 }
 .station-panel #stationMenu { display: none; }
+:root[data-sidebar="hidden"] .station-panel #stationMenu { display: inline-flex; }
 @media (max-width: 760px), (max-width: 980px) and (orientation: landscape) {
   .station-panel #stationMenu { display: inline-flex; }
 }

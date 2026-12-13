@@ -52,6 +52,14 @@ import {
   saveSessionFolderPrefixes,
   setSessionFolderExpanded,
 } from './session-visibility.js?v=2';
+import {
+  SIDEBAR_HIDDEN_STORAGE_KEY,
+  applySidebarHidden,
+  isSidebarToggleShortcut,
+  loadSidebarHidden,
+  saveSidebarHidden,
+  syncSidebarToggleButton,
+} from './sidebar-state.js?v=1';
 
 let outputHistory;
 let workfilesPanel;
@@ -81,6 +89,7 @@ const legacyOwnerToken = sessionStorage.getItem('codeck-token');
 if (legacyOwnerToken && !localStorage.getItem('codeck-token')) localStorage.setItem('codeck-token', legacyOwnerToken);
 const storedOwnerToken = localStorage.getItem('codeck-token');
 const SESSION_LIST_FALLBACK_MS = 30_000;
+const MOBILE_SIDEBAR_MEDIA = '(max-width: 720px), (max-width: 932px) and (orientation: landscape)';
 const FONT_SIZE_MIN = 8;
 const FONT_SIZE_MAX = 32;
 
@@ -96,6 +105,7 @@ const state = {
   hiddenSessionPrefixes: loadHiddenSessionPrefixes(localStorage),
   folderSessionPrefixes: loadSessionFolderPrefixes(localStorage),
   expandedSessionFolders: loadExpandedSessionFolders(localStorage),
+  sidebarHidden: loadSidebarHidden(localStorage),
   active: null,
   socket: null,
   sessionFeedSocket: null,
@@ -1205,6 +1215,35 @@ function cycleSession() {
   switchToSession(sessions[nextIndex].name);
 }
 
+function syncSidebarVisibility({ fit = false, restoreFocus = false } = {}) {
+  applySidebarHidden(document.documentElement, state.sidebarHidden);
+  syncSidebarToggleButton($('#sidebarToggleButton'), { expanded: !state.sidebarHidden });
+  if (state.sidebarHidden && restoreFocus && $('#sidebar').contains(document.activeElement)) {
+    if (!$('#terminalView').hidden) focusTerminalInput();
+    else $('#sidebarToggleButton').focus();
+  }
+  // 侧栏显隐会改变终端宽度; 显式重排, 不依赖 ResizeObserver 的时序。
+  if (fit) fitTerminalView();
+}
+
+function setSidebarHidden(hidden, { persist = true, fit = true, restoreFocus = false } = {}) {
+  state.sidebarHidden = persist ? saveSidebarHidden(localStorage, hidden) : Boolean(hidden);
+  syncSidebarVisibility({ fit, restoreFocus });
+}
+
+function handleSidebarToggleKeydown(event) {
+  if (!isSidebarToggleShortcut(event) || document.querySelector('dialog[open]')) return false;
+  event.preventDefault();
+  event.stopPropagation();
+  if (matchMedia(MOBILE_SIDEBAR_MEDIA).matches) {
+    const open = $('#sidebar').classList.toggle('open');
+    $('#menuButton').setAttribute('aria-expanded', String(open));
+  } else {
+    setSidebarHidden(!state.sidebarHidden, { restoreFocus: true });
+  }
+  return true;
+}
+
 function handleQuickSwitchKeydown(event) {
   const digit = parseDigit(event);
   if (event.altKey && !event.metaKey && digit !== null) {
@@ -1409,6 +1448,7 @@ function ensureTerminal() {
     // copy listener puts its virtual selection on the clipboard without requiring the
     // async Clipboard API. With no selection, Ctrl+C still reaches the pty as SIGINT.
     if (isTerminalCopyShortcut(event, terminal.hasSelection())) return false;
+    if (handleSidebarToggleKeydown(event)) return false;
     return !handleQuickSwitchKeydown(event);
   });
   terminal.onData((data) => {
@@ -1436,7 +1476,7 @@ function ensureTerminal() {
 }
 
 function isMobileOverview() {
-  return state.overview && matchMedia('(max-width: 720px), (max-width: 932px) and (orientation: landscape)').matches;
+  return state.overview && matchMedia(MOBILE_SIDEBAR_MEDIA).matches;
 }
 
 function fitTerminalView({ suppressResize = false } = {}) {
@@ -1748,6 +1788,9 @@ $('#showAllSessionsButton').addEventListener('click', () => {
   $('#hiddenSessionPrefixesInput').value = '';
   applySessionVisibility([], []);
   $('#sessionVisibilityDialog').close();
+});
+$('#sidebarToggleButton').addEventListener('click', () => {
+  setSidebarHidden(!state.sidebarHidden);
 });
 $('#menuButton').addEventListener('click', () => {
   const open = $('#sidebar').classList.toggle('open');
@@ -2064,6 +2107,7 @@ $('#tokenForm').addEventListener('submit', async (event) => {
 });
 
 document.addEventListener('keydown', (event) => {
+  if (handleSidebarToggleKeydown(event)) return;
   if (handleQuickSwitchKeydown(event)) return;
 }, true);
 
@@ -2073,6 +2117,13 @@ document.addEventListener('visibilitychange', () => {
 });
 window.addEventListener('pagehide', () => voiceInput.abort());
 window.addEventListener('storage', (event) => {
+  if (event.key === null || event.key === SIDEBAR_HIDDEN_STORAGE_KEY) {
+    const nextHidden = loadSidebarHidden(localStorage);
+    if (nextHidden !== state.sidebarHidden) {
+      setSidebarHidden(nextHidden, { persist: false, fit: true, restoreFocus: true });
+    }
+    if (event.key === SIDEBAR_HIDDEN_STORAGE_KEY) return;
+  }
   const displayKeys = new Set([
     SESSION_VISIBILITY_STORAGE_KEY,
     SESSION_FOLDER_PREFIXES_STORAGE_KEY,
@@ -2140,6 +2191,7 @@ $('#sessionList').addEventListener('keydown', (event) => {
   }
 });
 
+syncSidebarVisibility();
 syncSessionVisibilityButton();
 if (state.token) refreshSessions().then(() => {
   // 从对话模式切过来时带着会话名; 只认真实存在的那个, 别让 URL 里的任意字符串生效。

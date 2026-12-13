@@ -72,6 +72,14 @@ import {
   saveSessionFolderPrefixes,
   setSessionFolderExpanded,
 } from './session-visibility.js?v=2';
+import {
+  SIDEBAR_HIDDEN_STORAGE_KEY,
+  applySidebarHidden,
+  isSidebarToggleShortcut,
+  loadSidebarHidden,
+  saveSidebarHidden,
+  syncSidebarToggleButton,
+} from './sidebar-state.js?v=1';
 
 const $ = (selector) => document.querySelector(selector);
 const PROVIDERS = {
@@ -83,6 +91,9 @@ const PROVIDERS = {
 const SHELL_PROVIDER = { name: 'Shell', sessionLabel: 'Shell', glyph: '$_', short: 'Shell', description: 'tmux shell session' };
 const relativeTime = new Intl.RelativeTimeFormat('zh-CN', { numeric: 'auto' });
 const SESSION_LIST_FALLBACK_MS = 30_000;
+const MOBILE_DRAWER_MEDIA = '(max-width: 760px), (max-width: 980px) and (orientation: landscape)';
+const mobileDrawerMedia = globalThis.matchMedia?.(MOBILE_DRAWER_MEDIA) || null;
+const isMobileDrawerViewport = () => Boolean(mobileDrawerMedia?.matches);
 const THREAD_REFRESH_FALLBACK_MS = 10_000;
 const THREAD_COMPLETION_REFRESH_MS = 10_000;
 const THREAD_COMPLETION_REFRESH_TICK_MS = 1_000;
@@ -134,6 +145,7 @@ const state = {
   hiddenSessionPrefixes: loadHiddenSessionPrefixes(localStorage),
   folderSessionPrefixes: loadSessionFolderPrefixes(localStorage),
   expandedSessionFolders: loadExpandedSessionFolders(localStorage),
+  sidebarHidden: loadSidebarHidden(localStorage),
   activeThreadId: null,
   thread: null,
   approvals: new Map(),
@@ -3124,16 +3136,49 @@ function abortSpeechInput() {
   setSpeechInputState(false, '');
 }
 
+function syncDrawerToggleButton() {
+  const mobile = isMobileDrawerViewport();
+  const expanded = mobile ? $('#threadDrawer').classList.contains('open') : !state.sidebarHidden;
+  syncSidebarToggleButton($('#drawerButton'), { expanded, mobile });
+}
+
+function syncSidebarVisibility({ restoreFocus = false } = {}) {
+  applySidebarHidden(document.documentElement, state.sidebarHidden);
+  syncDrawerToggleButton();
+  if (state.sidebarHidden && restoreFocus && !isMobileDrawerViewport() && $('#threadDrawer').contains(document.activeElement)) {
+    $('#drawerButton').focus();
+  }
+}
+
+function setSidebarHidden(hidden, { persist = true, restoreFocus = false } = {}) {
+  state.sidebarHidden = persist ? saveSidebarHidden(localStorage, hidden) : Boolean(hidden);
+  syncSidebarVisibility({ restoreFocus });
+}
+
 function openDrawer() {
   $('#threadDrawer').classList.add('open');
   $('#drawerScrim').classList.add('open');
-  $('#drawerButton').setAttribute('aria-expanded', 'true');
+  syncDrawerToggleButton();
 }
 
 function closeDrawer() {
   $('#threadDrawer').classList.remove('open');
   $('#drawerScrim').classList.remove('open');
-  $('#drawerButton').setAttribute('aria-expanded', 'false');
+  syncDrawerToggleButton();
+}
+
+function toggleSidebar() {
+  if (isMobileDrawerViewport()) {
+    if ($('#threadDrawer').classList.contains('open')) closeDrawer();
+    else openDrawer();
+  } else {
+    setSidebarHidden(!state.sidebarHidden);
+  }
+}
+
+function revealSidebar() {
+  if (isMobileDrawerViewport()) openDrawer();
+  else setSidebarHidden(false);
 }
 
 function openProviderDialog() {
@@ -3406,8 +3451,12 @@ $('#transcript').addEventListener('scroll', () => {
   scheduleTranscriptLatestButtonSync();
 }, { passive: true });
 $('#scrollLatestButton').addEventListener('click', scrollTranscriptToLatest);
-$('#drawerButton').addEventListener('click', openDrawer);
+$('#drawerButton').addEventListener('click', toggleSidebar);
 $('#drawerScrim').addEventListener('click', closeDrawer);
+mobileDrawerMedia?.addEventListener?.('change', () => {
+  if (!isMobileDrawerViewport()) closeDrawer();
+  else syncDrawerToggleButton();
+});
 $('#drawerNewButton').addEventListener('click', openNewSession);
 $('#sessionVisibilityButton').addEventListener('click', openSessionVisibilityDialog);
 $('#folderSessionPrefixesInput').addEventListener('input', () => updateSessionVisibilitySummary());
@@ -3683,6 +3732,13 @@ document.addEventListener('click', (event) => {
   location.href = `/?session=${encodeURIComponent(name)}`;
 });
 document.addEventListener('keydown', (event) => {
+  if (isSidebarToggleShortcut(event) && !document.querySelector('dialog[open]')) {
+    event.preventDefault();
+    event.stopPropagation();
+    if (isMobileDrawerViewport()) toggleSidebar();
+    else setSidebarHidden(!state.sidebarHidden, { restoreFocus: true });
+    return;
+  }
   if (event.key === 'Escape') closeDrawer();
 });
 document.addEventListener('visibilitychange', () => {
@@ -3700,6 +3756,13 @@ window.visualViewport?.addEventListener('resize', syncViewportHeight);
 window.visualViewport?.addEventListener('scroll', syncViewportHeight);
 window.addEventListener('resize', syncViewportHeight);
 window.addEventListener('storage', (event) => {
+  if (event.key === null || event.key === SIDEBAR_HIDDEN_STORAGE_KEY) {
+    const nextHidden = loadSidebarHidden(localStorage);
+    if (nextHidden !== state.sidebarHidden) {
+      setSidebarHidden(nextHidden, { persist: false, restoreFocus: true });
+    }
+    if (event.key === SIDEBAR_HIDDEN_STORAGE_KEY) return;
+  }
   const displayKeys = new Set([
     SESSION_VISIBILITY_STORAGE_KEY,
     SESSION_FOLDER_PREFIXES_STORAGE_KEY,
@@ -3737,6 +3800,7 @@ setInterval(() => {
 }, THREAD_COMPLETION_REFRESH_TICK_MS);
 
 applyTheme(state.theme);
+syncSidebarVisibility();
 syncViewportHeight();
 renderProviderControls();
 syncSessionVisibilityButton();
@@ -3806,6 +3870,6 @@ workstation = bindWorkstation({
     if (!anchor?.startsWith('turn:')) return;
     await revealSourceTurn(target, anchor.slice(5));
   },
-  openDrawer, closeDrawer, newSession: openNewSession, openLegacy: (tab, opener) => alwaysOnPanel.open(tab, opener),
+  openDrawer: revealSidebar, closeDrawer, newSession: openNewSession, openLegacy: (tab, opener) => alwaysOnPanel.open(tab, opener),
 });
 workstation.sync();
