@@ -2085,6 +2085,69 @@ test('AGY keeps live commands and subagents in background after the foreground r
   assert.equal(status([...composer, done, editor, rule, subagentFooter]), 'background');
 });
 
+test('AGY keeps foreground working state and live checklist output when update_steps or queued messages are rendered', () => {
+  const rule = '────────────────────────────';
+  const composer = [rule, '>', rule];
+  const task = '  ● [22:08:53] set -euo pipefail mkdir -p /data/_fast_bench_raw running';
+  const checklist = [
+    '  ⎿  ✓ Tidy and commit local repository cleanly',
+    '     ✓ Initialize and validate plan-skill Loop plan',
+    '     ● Build Anchor-3 L1+L2 fast bench store on .16/.18',
+    '     ○ Execute deep RSI loop up to 50 iterations',
+  ];
+  const queued = [
+    '▸ 请用自己的话简述我的目标和要解决的问题。只汇报，保持当前执行状态。',
+    '▸ 本地代码整理提交',
+    '  然后启动深度rsi (alt+m to send immediately)',
+  ];
+  const busyFooter = 'esc to cancel    Gemini 4 Neon · xhigh · 1 task(s) · /tasks';
+  const queuedFooter = '  Press up to edit queued messages    Gemini 4 Neon · xhigh · 1 task(s) · /tasks';
+
+  const withChecklist = [
+    '● Explored 1 file (sim.py)',
+    '⣟  2/6 steps · Reading file... 18s',
+    ...checklist,
+    ...composer,
+    task,
+    rule,
+    busyFooter,
+  ].join('\n');
+  assert.deepEqual(signals(withChecklist, 'agy'), { busy: true, background: true });
+  assert.equal(resolveAgentActivityText('agy', withChecklist), '正在查看文件 · 18秒');
+  assert.equal(resolveAgentLiveOutput('agy', withChecklist), [
+    '● Explored 1 file (sim.py)',
+    '⣟  2/6 steps · Reading file... 18s',
+    ...checklist,
+  ].join('\n'));
+
+  const withQueuedAndChecklist = [
+    '▸ Thought for 29s, 2.4k tokens',
+    '● Edited 2 files (verify_bench_rsi.py, verify_bench.py)',
+    '⣽  2/6 steps · Editing files... 35s',
+    ...checklist,
+    '└ Tip: Use /btw to ask a question without breaking context.',
+    ...queued,
+    ...composer,
+    task,
+    rule,
+    queuedFooter,
+  ].join('\n');
+  assert.deepEqual(signals(withQueuedAndChecklist, 'agy'), { busy: true, background: true });
+  assert.equal(resolveAgentActivityText('agy', withQueuedAndChecklist), '正在修改文件 · 35秒');
+  const live = resolveAgentLiveOutput('agy', withQueuedAndChecklist);
+  assert.match(live, /2\/6 steps · Editing files/);
+  assert.match(live, /Build Anchor-3 L1\+L2 fast bench store/);
+  assert.doesNotMatch(live, /请用自己的话简述|alt\+m to send immediately|Tip:/);
+
+  const subagentWithQueuedFooter = [
+    ...composer,
+    '  ● Agent(explore)  Reading file · 4 steps · 12s',
+    rule,
+    '  Press up to edit queued messages    Gemini 4 Neon · medium',
+  ].join('\n');
+  assert.deepEqual(signals(subagentWithQueuedFooter, 'agy'), { busy: false, background: true });
+});
+
 test('reads the claude turn-in-flight marker from the footer', () => {
   assert.deepEqual(signals(CLAUDE_BUSY, 'claude'), { busy: true, background: false });
   assert.deepEqual(signals(CLAUDE_IDLE, 'claude'), { busy: false, background: false });

@@ -920,6 +920,16 @@ export class AgentHub {
     for (const [key, entry] of this.dismissedDeliveries) if (entry.expiresAt <= now) this.dismissedDeliveries.delete(key);
   }
 
+  #markReceiptSubscriptionsDirty(provider, threadId) {
+    for (const client of this.clients.values()) {
+      const subscription = client.threadSubscription;
+      if (subscription?.target.provider === provider && subscription.target.threadId === threadId) {
+        subscription.deltaBaseSafe = false;
+        subscription.fullAtSync = true;
+      }
+    }
+  }
+
   #dismissDelivery(provider, threadId, commandId) {
     this.#pruneSessionMessageReceipts();
     const key = JSON.stringify([provider, threadId, commandId]);
@@ -928,12 +938,7 @@ export class AgentHub {
     const receipt = this.sessionMessageReceipts.get(commandId);
     if (receipt?.provider === provider && receipt.threadId === threadId) this.sessionMessageReceipts.delete(commandId);
     this.registry.backend(provider).dismissSessionMessage?.({ threadId, commandId });
-    for (const client of this.clients.values()) {
-      const subscription = client.threadSubscription;
-      if (subscription?.target.provider === provider && subscription.target.threadId === threadId) {
-        subscription.deltaBaseSafe = false; subscription.fullAtSync = true;
-      }
-    }
+    this.#markReceiptSubscriptionsDirty(provider, threadId);
   }
 
   #hasSessionMessageReceipts(provider, threadId) {
@@ -953,10 +958,12 @@ export class AgentHub {
     }
     const stored = { provider, ...receipt, expiresAt: Date.now() + SESSION_MESSAGE_RECEIPT_TTL_MS };
     this.sessionMessageReceipts.set(receipt.commandId, stored);
+    this.#markReceiptSubscriptionsDirty(provider, receipt.threadId);
     if (provider === 'agy' && !stored.inputReceived && !stored.confirmationTimedOut) {
       setTimeout(() => {
         if (this.sessionMessageReceipts.get(stored.commandId) !== stored) return;
         stored.confirmationTimedOut = true;
+        this.#markReceiptSubscriptionsDirty(provider, stored.threadId);
         this.#invalidateThreadSubscription({ provider, threadId: stored.threadId, tmuxSession: stored.tmuxSession });
       }, AGY_CONFIRMATION_WAIT_MS).unref();
     }
@@ -1075,6 +1082,10 @@ export class AgentHub {
   }
 
   #deliverV2ThreadFrame(socket, subscription, frame) {
+    const hadPendingReceipts = this.#hasSessionMessageReceipts(
+      subscription.target.provider,
+      subscription.target.threadId,
+    );
     const restored = frame.snapshot
       ? this.#restoreSessionMessageReceipts(
         subscription.target.provider,
@@ -1086,6 +1097,9 @@ export class AgentHub {
       subscription.target.provider,
       subscription.target.threadId,
     );
+    if (hadPendingReceipts !== hasPendingReceipts) {
+      this.#markReceiptSubscriptionsDirty(subscription.target.provider, subscription.target.threadId);
+    }
     // The feed diffs the backend result ({ thread }), while the wire snapshot exposes
     // only that result's thread value. Rebase delta paths to the same root clients hold;
     // otherwise every first delta fails and causes an endless full-resync loop.

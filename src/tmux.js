@@ -326,6 +326,9 @@ function activityLabel(kind, lines) {
   if (kind === 'agy') {
     const spinner = lines[markerRow(lines, AGENT_SCREEN_MARKERS.agy.busy)]?.trim() || '';
     if (/Running command(?:\.\.\.|…)/iu.test(spinner)) return '正在运行命令';
+    if (/(?:Reading|Exploring)(?:\s+files?)?(?:\.\.\.|…)/iu.test(spinner)) return '正在查看文件';
+    if (/Editing(?:\s+files?)?(?:\.\.\.|…)/iu.test(spinner)) return '正在修改文件';
+    if (/Searching(?:\.\.\.|…)/iu.test(spinner)) return '正在搜索';
     if (/Thinking(?:\.\.\.|…)/iu.test(spinner)) return '正在思考';
   }
   if (kind === 'codex' && CODEX_BACKGROUND_WAIT.test(
@@ -380,6 +383,56 @@ function codexStatusEnd(rows) {
   return composer;
 }
 
+const AGY_ACTIVE_FOOTER = /^(?:esc to cancel|Press up to edit queued messages)(?:\s|$)/iu;
+
+function agyChecklistEnd(rows, busyRow, limit = rows.length) {
+  let end = busyRow;
+  if (busyRow < 0 || busyRow + 1 >= limit || !/^\s*⎿\s+\S/u.test(rows[busyRow + 1] || '')) return end;
+  end = busyRow + 1;
+  while (end + 1 < limit && /^\s{4,}\S/u.test(rows[end + 1] || '')) end += 1;
+  return end;
+}
+
+function agySpinnerAboveComposer(above, matches, queuedFooter) {
+  let index = above.findLastIndex(line => line.trim());
+  if (index < 0 || matches(above[index])) return index;
+  if (queuedFooter) {
+    let boundary = index;
+    while (boundary >= 0) {
+      const raw = above[boundary];
+      const trimmed = raw.trim();
+      if (SCREEN_SEPARATOR.test(trimmed) || /^>(?:\s|$)/u.test(trimmed)
+        || /^[●○]\s/u.test(raw) || /^[\u2801-\u28FF]\s+\S/u.test(trimmed)
+        || /^\s*└\s*Tip:/iu.test(raw) || /^\s*⎿\s+\S/u.test(raw)) break;
+      boundary -= 1;
+    }
+    let firstQueued = -1;
+    for (let cursor = boundary + 1; cursor <= index; cursor += 1) {
+      if (/^\s*▸(?:\s|$)/u.test(above[cursor])) {
+        firstQueued = cursor;
+        break;
+      }
+    }
+    if (firstQueued >= 0) index = firstQueued - 1;
+  }
+  while (index >= 0 && !above[index].trim()) index -= 1;
+  if (index >= 0 && /^\s*└\s*Tip:/iu.test(above[index])) {
+    index -= 1;
+    while (index >= 0 && !above[index].trim()) index -= 1;
+  }
+  if (index >= 0) {
+    let check = index;
+    while (check >= 0 && /^\s{4,}\S/u.test(above[check])) check -= 1;
+    if (check >= 0 && /^\s*⎿\s+\S/u.test(above[check])) {
+      index = check - 1;
+      while (index >= 0 && !above[index].trim()) index -= 1;
+    }
+  }
+  if (index < 0) return -1;
+  const candidate = above[index].trim();
+  return /^[\u2801-\u28FF]\s+\S/u.test(candidate) || matches(candidate) ? index : -1;
+}
+
 function agyMarkerRow(rows, marker) {
   const composer = rows.findLastIndex((line, i) => /^>(?:\s|$)/u.test(line.trim())
     && SCREEN_SEPARATOR.test(rows[i - 1]?.trim() || ''));
@@ -389,10 +442,9 @@ function agyMarkerRow(rows, marker) {
     const above = rows.slice(0, composer - 1);
     const last = above.findLastIndex(line => line.trim());
     if (last < 0 || matches(above[last])) return last;
-    const footer = rows.findLast(line => line.trim())?.trim();
-    if (!/^esc to cancel(?:\s|$)/iu.test(footer) || !rows.slice(composer + 1).some(line => SCREEN_SEPARATOR.test(line.trim()))) return -1;
-    const spinner = /^└\s*Tip:/iu.test(above[last].trim()) ? last - 1 : last;
-    return /^[\u2801-\u28FF]\s+\S/u.test(above[spinner]?.trim() || '') ? spinner : -1;
+    const footer = rows.findLast(line => line.trim())?.trim() || '';
+    if (!AGY_ACTIVE_FOOTER.test(footer) || !rows.slice(composer + 1).some(line => SCREEN_SEPARATOR.test(line.trim()))) return -1;
+    return agySpinnerAboveComposer(above, matches, /^Press up to edit queued messages(?:\s|$)/iu.test(footer));
   }
   // AGY lists tasks between separators below the input. The /tasks count alone
   // doesn't identify which tasks are running, and the transcript can quote either.
@@ -400,7 +452,7 @@ function agyMarkerRow(rows, marker) {
   const end = rows.findLastIndex(line => SCREEN_SEPARATOR.test(line.trim()));
   if (start < 0 || end <= start) return -1;
   const footer = rows.slice(end + 1).map(line => line.trim()).filter(Boolean);
-  if (footer.length > 1 || (footer.length && !/^(?:\? for shortcuts|esc to cancel)\b|(?:^|·\s*)\d+ (?:task\(s\) · \/tasks|subagent\(s\)(?: · \/(?:tasks|agents))?)$/iu.test(footer[0]))) return -1;
+  if (footer.length > 1 || (footer.length && !/^(?:\? for shortcuts|esc to cancel|Press up to edit queued messages)\b|(?:^|·\s*)\d+ (?:task\(s\) · \/tasks|subagent\(s\)(?: · \/(?:tasks|agents))?)$/iu.test(footer[0]))) return -1;
   return rows.findIndex((line, i) => i > start && i < end && matches(line));
 }
 
@@ -511,7 +563,8 @@ export function resolveAgentLiveOutput(kind, output, { allowTail = false } = {})
   const rows = cleanScreenRows(output);
   const busyRow = markerRow(rows, markers.busy);
   const backgroundRow = markerRow(rows, markers.background);
-  let end = busyRow >= 0 ? busyRow : backgroundRow;
+  const anchorRow = busyRow >= 0 ? busyRow : backgroundRow;
+  let end = kind === 'agy' && busyRow >= 0 ? agyChecklistEnd(rows, busyRow) : anchorRow;
   if (end < 0) {
     if (!allowTail) return '';
     end = rows.findLastIndex((line) => line.trim());
@@ -528,17 +581,18 @@ export function resolveAgentLiveOutput(kind, output, { allowTail = false } = {})
     if (allowTail) return qoderIdleOutput(rows);
   }
 
-  const searchStart = Math.max(0, end - 18);
+  const searchEnd = anchorRow >= 0 ? anchorRow : end;
+  const searchStart = Math.max(0, searchEnd - 18);
   let start = -1;
-  for (let index = end - 1; index >= searchStart; index -= 1) {
+  for (let index = searchEnd - 1; index >= searchStart; index -= 1) {
     if (/^[•●]\s/.test(rows[index].trimStart())) {
       start = index;
       break;
     }
   }
   if (start < 0) {
-    const separator = rows.slice(searchStart, end).findLastIndex((line) => SCREEN_SEPARATOR.test(line.trim()));
-    start = separator >= 0 ? searchStart + separator + 1 : Math.max(searchStart, end - 4);
+    const separator = rows.slice(searchStart, searchEnd).findLastIndex((line) => SCREEN_SEPARATOR.test(line.trim()));
+    start = separator >= 0 ? searchStart + separator + 1 : Math.max(searchStart, searchEnd - 4);
   }
   return compactLiveOutput(rows.slice(start, end + 1)).join('\n');
 }
@@ -1927,7 +1981,7 @@ function interactWithAgyMenu(target, { command, menuText, option, input, dismiss
         if (!screen.trim()) continue;
         const next = agyCommandMenu(screen);
         if (next && next.text !== menu.text) return next;
-        if (!next && /^>[^\n]*\n─{4,}\n(?:(?:[ \t]*●\s+[^\n]+\n)+─{4,}\n)?(?:\s*\n)*[^\n]*(?:for shortcuts|esc to (?:cancel|interrupt)|\b(?:low|medium|high|xhigh|max)\s*·\s*\d+\s+(?:task|subagent)\(s\))[^\n]*\s*$/mu.test(screen)) return null;
+        if (!next && /^>[^\n]*\n─{4,}\n(?:(?:[ \t]*●\s+[^\n]+\n)+─{4,}\n)?(?:\s*\n)*[^\n]*(?:for shortcuts|esc to (?:cancel|interrupt)|Press up to edit queued messages|\b(?:low|medium|high|xhigh|max)\s*·\s*\d+\s+(?:task|subagent)\(s\))[^\n]*\s*$/mu.test(screen)) return null;
       }
       const remaining = await read();
       if (!remaining) throw new Error('菜单操作已发送，终端尚未显示结果，请检查后再操作');

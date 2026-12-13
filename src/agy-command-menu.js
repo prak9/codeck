@@ -58,7 +58,7 @@ function findComposerEnd(lines) {
 
 function isStatusFooter(last, prev) {
   if (!last) return false;
-  if (/^(?:\? for shortcuts|esc to cancel)(?:\s|$)/iu.test(last)) return true;
+  if (/^(?:\? for shortcuts|esc to cancel|Press up to edit queued messages)(?:\s|$)/iu.test(last.trim())) return true;
   if (/(?:[↑↓←→]|\b(?:esc|enter|tab|ctrl\+)\b)/iu.test(last)) return false;
   if (/^\s{2,}\S/u.test(last) && (prev === '' || /\s·\s(?:\w+|\/\w+|\d+\s+(?:task|subagent)\(s\))$/u.test(last))) {
     return true;
@@ -75,7 +75,7 @@ export function agyCommandMenu(screen) {
   if (!framed && !titles.some(([, pattern]) => pattern.test(rows.find(line => line.trim())?.trim() || ''))) return null;
   while (rows.length && !rows[0].trim()) rows.shift();
   const heading = rows[0]?.trim();
-  if (!heading || /^(?:[>/?]|esc to cancel\b)/iu.test(heading)) return null;
+  if (!heading || /^(?:[>/?]|esc to cancel\b|Press up to edit queued messages\b)/iu.test(heading)) return null;
   // Everything after the shortcut legend must belong to that legend, an active
   // background task strip, or the bottom status bar. Old menus above a composer are not live.
   if (isStatusFooter(rows.at(-1), rows.at(-2))) rows.pop();

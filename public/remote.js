@@ -2026,7 +2026,9 @@ function itemNode(item, turn) {
     for (const ref of item.codeckImages || []) node.append(imageRenderer().figure(ref));
     if (['accepted', 'received', 'unknown'].includes(item.delivery?.status)) {
       node.append(element('small', 'message-delivery-status', item.delivery.status === 'received'
-        ? 'Agent 已接收'
+        ? (state.provider === 'agy' && state.thread?.tmux?.status === 'working'
+          ? 'Agent 已接收，等待当前轮完成后处理'
+          : 'Agent 已接收')
         : item.delivery.status === 'unknown'
         ? '送达状态未知，可再次发送'
         : item.delivery.submissionStatus === 'unconfirmed'
@@ -2610,9 +2612,13 @@ function renderThread() {
   const existingTurnNodes = new Map([...turnContainer.children]
     .filter((node) => node.dataset.turnId)
     .map((node) => [node.dataset.turnId, node]));
+  const agyWorking = state.provider === 'agy' && state.thread?.tmux?.status === 'working';
   const nodes = (state.thread?.turns || []).map((turn) => {
     const node = existingTurnNodes.get(turn.id);
-    return node?._codeckTurn === turn ? node : renderTurn(turn);
+    if (node?._codeckTurn === turn && (!turn.deliveryOnly || node._codeckAgyWorking === agyWorking)) return node;
+    const rendered = renderTurn(turn);
+    rendered._codeckAgyWorking = agyWorking;
+    return rendered;
   });
   // 首帧只带尾部若干轮 (打开 1.2MB 的会话原本要 73ms), 更早的按需再取。
   // 用显式按钮而不是滚动到顶自动加载: 后者要处理滚动位置补偿, 出错的方式更隐蔽。

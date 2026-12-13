@@ -2075,3 +2075,79 @@ test('AGY resolves queued user messages coalesced into a single newline-joined s
   coldSocket.close();
   socket.close();
 });
+
+test('AGY V2 delta stream pushes full snapshot with deliveryConfirmations when queued receipts resolve', async () => {
+  const agy = new FakeBackend('agy');
+  const threadFeed = new FakeSnapshotFeed();
+  const hub = new AgentHub(new AgentRegistry({ agy }, { sendTmuxMessage: async () => ({ inputReceived: true }) }), { threadFeed });
+  const socket = new FakeSocket();
+  hub.handleConnection(socket, { streamVersion: 2 });
+  const target = { provider: 'agy', threadId: '345c2746-42b4-4def-968a-a984886b24d0', tmuxSession: 'research-h2' };
+
+  agy.turns = [{
+    id: '1611',
+    items: [{ id: 'agy-step-1611', type: 'userMessage', content: [{ type: 'text', text: '启动深度rsi' }] }],
+  }];
+
+  send(socket, { id: 1, type: 'openThread', ...target, readOnly: true });
+  await waitFor(() => socket.sent.some(message => message.id === 1));
+  threadFeed.publish(target, {
+    kind: 'snapshot', epoch: 'e1', sequence: 1,
+    snapshot: { thread: { id: target.threadId, turns: structuredClone(agy.turns) } },
+  });
+  await waitFor(() => socket.sent.some(message => message.type === 'threadSnapshot' && message.stream?.sequence === 1));
+
+  // Client is now in deltaBaseSafe=true mode. Record two queued AGY sends while .db is still unchanged.
+  const base = { baselineVersion: 2, baselineTurnId: '1611', baselineUserMessageId: 'agy-step-1611', baselineMatchingTextCount: 0 };
+  send(socket, { id: 2, type: 'sendSessionMessage', ...target, commandId: 'cmd-progress', text: '汇报进度', ...base });
+  send(socket, { id: 3, type: 'sendSessionMessage', ...target, commandId: 'cmd-followup', text: '继续执行', ...base });
+  await waitFor(() => socket.sent.some(message => message.id === 3));
+
+  // Even an unchanged-db synchronized tick must flush a full snapshot carrying the pending receipts.
+  threadFeed.publish(target, {
+    kind: 'synchronized', epoch: 'e1', sequence: 2,
+    snapshot: { thread: { id: target.threadId, turns: structuredClone(agy.turns) } },
+  });
+  await waitFor(() => socket.sent.some(message => message.type === 'threadSnapshot' && message.stream?.sequence === 2));
+  const pendingSnap = socket.sent.find(message => message.type === 'threadSnapshot' && message.stream?.sequence === 2);
+  assert.deepEqual(
+    pendingSnap.thread.turns.flatMap(turn => turn.items).filter(item => item.delivery).map(item => item.delivery.commandId),
+    ['cmd-progress', 'cmd-followup'],
+  );
+
+  // Now AGY finishes Turn 1611 and dequeues both queued messages into one coalesced step_type=14 turn.
+  // threadFeed emits a delta frame whose raw patch lacks deliveryConfirmations; hub MUST send a full threadSnapshot.
+  agy.turns[0].items.push({ id: 'agy-step-1740', type: 'agentMessage', text: '已完成预诊断' });
+  agy.turns.push({
+    id: '1741',
+    items: [{ id: 'agy-step-1741', type: 'userMessage', content: [{ type: 'text', text: '汇报进度\n继续执行' }] }],
+  });
+  threadFeed.publish(target, {
+    kind: 'delta', epoch: 'e1', baseSequence: 2, sequence: 3,
+    patch: [{ op: 'replace', path: ['thread', 'turns'], value: structuredClone(agy.turns) }],
+    snapshot: { thread: { id: target.threadId, turns: structuredClone(agy.turns) } },
+  });
+  await waitFor(() => socket.sent.some(message => (message.type === 'threadSnapshot' || message.type === 'threadPatch') && message.stream?.sequence === 3));
+  const resolvedFrame = socket.sent.find(message => message.stream?.sequence === 3);
+  assert.equal(resolvedFrame.type, 'threadSnapshot', 'resolution frame must not drop deliveryConfirmations via raw threadPatch');
+  assert.deepEqual(
+    resolvedFrame.thread.turns.flatMap(turn => turn.items).filter(item => item.delivery),
+    [],
+  );
+  assert.deepEqual(resolvedFrame.thread.deliveryConfirmations, [
+    { commandId: 'cmd-progress', itemId: 'agy-step-1741' },
+    { commandId: 'cmd-followup', itemId: 'agy-step-1741' },
+  ]);
+
+  // Subsequent frames with no pending receipts resume delta streaming cleanly.
+  agy.turns[1].items.push({ id: 'agy-step-1745', type: 'agentMessage', text: '核实汇报如下' });
+  threadFeed.publish(target, {
+    kind: 'delta', epoch: 'e1', baseSequence: 3, sequence: 4,
+    patch: [{ op: 'add', path: ['thread', 'turns', 1, 'items', 1], value: agy.turns[1].items[1] }],
+    snapshot: { thread: { id: target.threadId, turns: structuredClone(agy.turns) } },
+  });
+  await waitFor(() => socket.sent.some(message => message.stream?.sequence === 4));
+  assert.equal(socket.sent.find(message => message.stream?.sequence === 4).type, 'threadPatch');
+
+  socket.close();
+});

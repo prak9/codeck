@@ -307,4 +307,8 @@ test('AGY /model during a running turn or background task opens cleanly, blocks 
     provider: 'agy', sessionName: 'agy', threadId: 'thread-busy', command: '/model',
   }, io);
   assert.equal(dismissed.dismissed, true);
+
+  const queuedFooter = '  Press up to edit queued messages    Gemini 4 Neon · xhigh · 1 task(s) · /tasks';
+  assert.equal(agyCommandMenu(['⣟  2/6 steps · Reading file...', '▸ 进度如何 (alt+m to send immediately)', rule, '>', rule, task, rule, queuedFooter].join('\n')), null);
+  assert.equal(agyCommandMenu(['⣟  2/6 steps · Reading file...', '▸ 进度如何 (alt+m to send immediately)', rule, '>', rule, task, rule, agyMenu(), queuedFooter].join('\n'))?.command, '/model');
 });

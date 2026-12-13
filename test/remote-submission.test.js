@@ -197,6 +197,24 @@ for (const result of [{ submissionStatus: 'submitted' }, {}, { inputReceived: tr
   });
 }
 
+test('AGY received delivery badge clarifies queued turn wait while session is actively working', async () => {
+  const f = fixture({ inputReceived: true });
+  f.state.provider = 'agy';
+  f.state.thread.provider = 'agy';
+  f.state.thread.tmux.status = 'working';
+  await f.context.submitComposer();
+  const item = f.state.thread.turns.at(-1).items[0];
+  assert.equal(
+    f.context.itemNode(item, f.state.thread.turns.at(-1)).children.at(-1)?.textContent,
+    'Agent 已接收，等待当前轮完成后处理',
+  );
+  f.state.thread.tmux.status = 'done';
+  assert.equal(
+    f.context.itemNode(item, f.state.thread.turns.at(-1)).children.at(-1)?.textContent,
+    'Agent 已接收',
+  );
+});
+
 for (const command of ['/status', '/model', '/usage']) {
   test(`${command} output is available to its dialog while the Agent keeps working`, async () => {
     const output = command === '/model' ? 'Select Model and Effort' : 'Model: gpt-6-astra';
