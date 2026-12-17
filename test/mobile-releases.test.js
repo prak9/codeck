@@ -72,11 +72,17 @@ test('mobile release service merges GitHub and local releases and serves AltStor
   assert.match(rel.sidestoreAddUrl, /^sidestore:\/\/source\?url=/);
   assert.equal(rel.altstoreSourceUrl, 'https://github.com/prak9/codeck/releases/latest/download/altstore-source.json');
 
-  // Public AltStore source JSON is valid and contains the app version
+  // Public AltStore/SideStore source JSON is valid and contains required v1+v2 fields
   const srcRes = await fetch(`${base}/ios/source.json`);
   assert.equal(srcRes.status, 200);
   const src = await srcRes.json();
+  assert.equal(src.identifier, 'com.codeck.ios.source');
+  assert.equal(src.sourceURL, `${base}/ios/source.json`);
   assert.equal(src.apps[0].bundleIdentifier, 'com.codeck.ios');
+  assert.equal(src.apps[0].version, '1.1.0');
+  assert.equal(src.apps[0].size, 4_200_000);
+  assert.ok(Array.isArray(src.apps[0].screenshotURLs));
+  assert.ok(src.apps[0].appPermissions?.privacy);
   assert.equal(src.apps[0].versions[0].version, '1.1.0');
   assert.equal(src.apps[0].versions[0].size, 4_200_000);
 

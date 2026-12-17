@@ -149,23 +149,44 @@ jobs:
               pass
 
           icon_url = f"https://raw.githubusercontent.com/{repo}/main/public/app-icon.png"
+          source_url = f"https://github.com/{repo}/releases/latest/download/altstore-source.json"
           source = {
               "name": "Codeck iOS",
+              "identifier": "com.codeck.ios.source",
+              "sourceURL": source_url,
               "subtitle": "Server Agent Desktop for iOS",
               "description": "Native SwiftUI client for Codeck — Unified Inbox, Remote Agent Chat, Approvals, and Workstation.",
               "iconURL": icon_url,
               "tintColor": "#FF6B35",
               "website": f"https://github.com/{repo}",
+              "userinfo": {},
               "apps": [
                   {
                       "name": "Codeck",
                       "bundleIdentifier": "com.codeck.ios",
+                      "appID": "com.codeck.ios",
                       "developerName": "Codeck",
                       "subtitle": "远程管理你的 Agent 会话与收件箱",
                       "localizedDescription": "Codeck 原生 SwiftUI iOS 客户端：随时在手机上查看统一收件箱（Inbox）、一键批准派工、与 Codex / Claude Code / Qoder / AGY 对话、处理审批与查看发布页面。",
                       "iconURL": icon_url,
                       "tintColor": "#FF6B35",
                       "category": "developer",
+                      "screenshotURLs": [],
+                      "version": current_entry["version"],
+                      "versionDate": current_entry["date"],
+                      "versionDescription": current_entry["localizedDescription"],
+                      "downloadURL": current_entry["downloadURL"],
+                      "size": current_entry["size"],
+                      "appPermissions": {
+                          "entitlements": [],
+                          "privacy": {
+                              "NSFaceIDUsageDescription": "使用面容 ID 保护你的 Codeck 服务器访问令牌与会话。",
+                              "NSLocalNetworkUsageDescription": "连接到同一局域网或内网中的 Codeck 服务器。",
+                              "NSMicrophoneUsageDescription": "用于语音输入，将口述内容转写为 Agent 对话指令。",
+                              "NSPhotoLibraryUsageDescription": "用于选择截图或照片上传到 Codeck 会话。",
+                              "NSSpeechRecognitionUsageDescription": "用于实时语音识别，将你的语音转为文字草稿。",
+                          },
+                      },
                       "versions": versions[:15],
                   }
               ],
