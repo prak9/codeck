@@ -8,6 +8,7 @@ struct ShellRootView: View {
     @State private var webError: String?
     @State private var showSettings = false
     @State private var showAddServer = false
+    @State private var editingServer: ServerProfile?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -116,6 +117,9 @@ struct ShellRootView: View {
         .sheet(isPresented: $showAddServer) {
             ServerEditorSheet(editing: nil, switchImmediately: true)
         }
+        .sheet(item: $editingServer) { srv in
+            ServerEditorSheet(editing: srv, switchImmediately: srv.id == store.activeProfileId)
+        }
         .sheet(item: $store.pendingCertChallenge) { challenge in
             CertificateTrustSheet(cert: challenge.cert) {
                 store.trustPendingCertificate(challenge)
@@ -149,13 +153,20 @@ struct ShellRootView: View {
                         }
                     }
                 }
-                if let vpn = store.profile?.activeVPNConfig {
+                if let active = store.profile {
                     Divider()
+                    if let vpn = active.activeVPNConfig {
+                        Button {
+                            webError = nil
+                            store.triggerManualVPNSwitch()
+                        } label: {
+                            Label("立即切换 \(vpn.displayLabel)", systemImage: "network.badge.shield.half.filled")
+                        }
+                    }
                     Button {
-                        webError = nil
-                        store.triggerManualVPNSwitch()
+                        editingServer = active
                     } label: {
-                        Label("立即切换 \(vpn.displayLabel)", systemImage: "network.badge.shield.half.filled")
+                        Label("编辑当前服务器 / 设置 VPN", systemImage: "slider.horizontal.3")
                     }
                 }
                 Divider()

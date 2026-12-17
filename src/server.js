@@ -557,6 +557,11 @@ app.use('/vendor/webgl', express.static(path.join(dirname, '../node_modules/@xte
 app.use('/vendor/web-links', express.static(path.join(dirname, '../node_modules/@xterm/addon-web-links/lib')));
 app.use('/fonts/inter', express.static(path.join(dirname, '../node_modules/@fontsource-variable/inter')));
 app.use('/fonts/noto-sans-sc', express.static(path.join(dirname, '../node_modules/@fontsource-variable/noto-sans-sc')));
+app.get('/remote', (req, res) => {
+  const queryIndex = req.url.indexOf('?');
+  const suffix = queryIndex >= 0 ? req.url.slice(queryIndex) : '';
+  res.redirect(302, `/remote.html${suffix}`);
+});
 app.use(express.static(publicDir));
 app.use((error, _req, res, _next) => {
   const status = error.type === 'entity.too.large' || error.status === 413

@@ -17,6 +17,7 @@ struct SettingsSheetView: View {
         NavigationStack {
             List {
                 serversSection
+                vpnQuickSection
                 preferencesSection
                 shellSection
                 accountSection
@@ -58,6 +59,8 @@ struct SettingsSheetView: View {
                         if !isActive {
                             store.switchServer(to: srv.id)
                             dismiss()
+                        } else {
+                            editingServer = srv
                         }
                     } label: {
                         HStack(spacing: 12) {
@@ -94,13 +97,15 @@ struct SettingsSheetView: View {
                     Button {
                         editingServer = srv
                     } label: {
-                        Image(systemName: "pencil")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .padding(6)
+                        Text("编辑/VPN")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(CodeckTheme.accentColor(scheme))
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 5)
+                            .background(CodeckTheme.accentSoft(scheme), in: Capsule())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("编辑 \(srv.displayName)")
+                    .accessibilityLabel("编辑 \(srv.displayName) 与 VPN 设置")
                 }
                 .padding(.vertical, 2)
                 .swipeActions(edge: .trailing, allowsFullSwipe: false) {
@@ -140,6 +145,59 @@ struct SettingsSheetView: View {
             Text("服务器源（多台切换）")
         } footer: {
             Text("界面与功能全部由你连接的 Codeck 服务端实时下发，服务端升级后点左上角刷新即可秒同步，无需频繁重装 App。")
+        }
+    }
+
+    // MARK: - Current Server VPN Quick Access
+
+    @ViewBuilder
+    private var vpnQuickSection: some View {
+        if let active = store.profile {
+            Section {
+                Button {
+                    editingServer = active
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "network.badge.shield.half.filled")
+                            .font(.title3)
+                            .foregroundStyle(active.activeVPNConfig != nil ? Color.blue : CodeckTheme.accentColor(scheme))
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("配置「\(active.displayName)」的 VPN")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.primary)
+                            if let vpn = active.activeVPNConfig {
+                                Text("已开启 \(vpn.displayLabel) · \(vpn.trimmedConnectURL)")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            } else {
+                                Text("未开启 · 点此一键配置阿里 VPN（alilang://vpn/intranet）")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+                .buttonStyle(.plain)
+
+                if let vpn = active.activeVPNConfig {
+                    Button {
+                        dismiss()
+                        store.triggerManualVPNSwitch(for: active)
+                    } label: {
+                        Label("立即切换 \(vpn.displayLabel)", systemImage: "arrow.triangle.2.circlepath.circle")
+                            .foregroundStyle(CodeckTheme.accentColor(scheme))
+                    }
+                }
+            } header: {
+                Text("VPN 自动切换（按服务器配置）")
+            } footer: {
+                Text("点击任意服务器右侧的「编辑/VPN」也可单独设置；切换至需 VPN 的服务器不可达时，会自动先关旧 VPN 再跳转阿里 VPN。")
+            }
         }
     }
 

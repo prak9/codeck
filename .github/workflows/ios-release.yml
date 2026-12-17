@@ -117,11 +117,10 @@ jobs:
           now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
           notes = custom_notes or (
-              f"Codeck iOS v{version} (Build {build}) · 超轻量原生壳 + 按服务器自动切换 VPN\n"
-              "- 新增按服务器配置指定 VPN（内置「阿里 VPN（先关小火箭）」与「仅阿里 VPN」一键预设，支持自定义 alilang://vpn/intranet、shadowrocket://close 及快捷指令）\n"
-              "- 切换至需 VPN 的服务器时自动快速检测连通性：已连内网/VPN 则直进不打扰；未连通时若检测到当前开着其他 VPN 会先触发关闭，随后自动跳转 alilang://vpn/intranet，连好返回 Codeck 自动重连\n"
-              "- 新增离线保存 VPN 服务器配置、首次连通后自动弹出自签证书指纹信任，以及顶部菜单与断网页一键切换 VPN\n"
-              "- 延续超轻量常青壳架构：主界面 100% 实时同步服务端 Remote / 终端模式，服务端迭代无需重装 IPA"
+              f"Codeck iOS v{version} (Build {build}) · 修复 Remote 路径 + 显式 VPN 配置入口\n"
+              "- 修复 Remote 模式加载路径为 /remote.html（彻底解决 Cannot GET /remote）\n"
+              "- 顶部服务器菜单与壳设置页直接展示「编辑/VPN」与「VPN 自动切换」独立入口，一键配置阿里 VPN（alilang://vpn/intranet + 先关 Shadowrocket）\n"
+              "- 切换至需 VPN 服务器自动探测连通性，未连时先关旧 VPN 再跳转阿里郎，连好返回自动重连"
           )
 
           current_entry = {

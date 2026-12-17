@@ -8,7 +8,7 @@ enum ShellMode: String, CaseIterable, Identifiable {
     case terminal
 
     var id: String { rawValue }
-    var path: String { self == .remote ? "/remote" : "/" }
+    var path: String { self == .remote ? "/remote.html" : "/" }
     var label: String { self == .remote ? "Remote" : "终端" }
 }
 
@@ -223,8 +223,10 @@ final class ShellStore: NSObject, ObservableObject {
             trimmed = "https://" + trimmed
         }
         while trimmed.hasSuffix("/") { trimmed.removeLast() }
-        // Strip accidental /remote suffix so baseURL stays clean
-        if trimmed.lowercased().hasSuffix("/remote") {
+        // Strip accidental /remote.html or /remote suffix so baseURL stays clean
+        if trimmed.lowercased().hasSuffix("/remote.html") {
+            trimmed = String(trimmed.dropLast("/remote.html".count))
+        } else if trimmed.lowercased().hasSuffix("/remote") {
             trimmed = String(trimmed.dropLast("/remote".count))
         }
         return trimmed
