@@ -1,9 +1,12 @@
 import SwiftUI
 import UIKit
+import WebKit
 
-struct SettingsView: View {
-    @EnvironmentObject private var store: CodeckStore
+struct SettingsSheetView: View {
+    @EnvironmentObject private var store: ShellStore
+    @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
+    @Environment(\.colorScheme) private var scheme
 
     @State private var checkingUpdate = false
     @State private var showAddServer = false
@@ -14,12 +17,18 @@ struct SettingsView: View {
         NavigationStack {
             List {
                 serversSection
-                updateSection
                 preferencesSection
+                shellSection
                 accountSection
             }
             .listStyle(.insetGrouped)
-            .navigationTitle("设置")
+            .navigationTitle("Codeck 壳设置")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("完成") { dismiss() }
+                }
+            }
             .sheet(isPresented: $showAddServer) {
                 ServerEditorSheet(editing: nil, switchImmediately: true)
             }
@@ -30,6 +39,7 @@ struct SettingsView: View {
                 Button("取消", role: .cancel) {}
                 Button("清除全部令牌", role: .destructive) {
                     store.signOutAllServers()
+                    dismiss()
                 }
             } message: {
                 Text("将清除本机钥匙串中保存的所有服务器与访问令牌，不会影响服务器上的任何会话。")
@@ -47,24 +57,24 @@ struct SettingsView: View {
                     Button {
                         if !isActive {
                             store.switchServer(to: srv.id)
+                            dismiss()
                         }
                     } label: {
                         HStack(spacing: 12) {
                             Image(systemName: isActive ? "checkmark.circle.fill" : "circle")
-                                .foregroundStyle(isActive ? CodeckTheme.accent : .secondary)
-                                .font(.body)
+                                .foregroundStyle(isActive ? CodeckTheme.accentColor(scheme) : .secondary)
                             VStack(alignment: .leading, spacing: 3) {
                                 HStack(spacing: 6) {
                                     Text(srv.displayName)
                                         .font(.subheadline.weight(.semibold))
                                         .foregroundStyle(.primary)
                                     if isActive {
-                                        PillBadge(text: "当前", color: CodeckTheme.accent)
+                                        PillBadge(text: "当前", color: CodeckTheme.accentColor(scheme))
                                     }
                                     if let sha = srv.pinnedCertSHA256, !sha.isEmpty {
                                         Image(systemName: "lock.shield.fill")
                                             .font(.caption2)
-                                            .foregroundStyle(CodeckTheme.success)
+                                            .foregroundStyle(CodeckTheme.successColor(scheme))
                                     }
                                 }
                                 Text(srv.baseURL)
@@ -101,7 +111,7 @@ struct SettingsView: View {
                     } label: {
                         Label("编辑", systemImage: "pencil")
                     }
-                    .tint(CodeckTheme.accent)
+                    .tint(CodeckTheme.accentColor(scheme))
                 }
             }
 
@@ -109,41 +119,56 @@ struct SettingsView: View {
                 showAddServer = true
             } label: {
                 Label("添加服务器源", systemImage: "plus.circle.fill")
-                    .foregroundStyle(CodeckTheme.accent)
+                    .foregroundStyle(CodeckTheme.accentColor(scheme))
             }
 
             if let profile = store.profile, let sha = profile.pinnedCertSHA256, !sha.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
                     Label("当前服务器自签证书指纹", systemImage: "lock.shield.fill")
                         .font(.caption.weight(.semibold))
-                        .foregroundStyle(CodeckTheme.success)
+                        .foregroundStyle(CodeckTheme.successColor(scheme))
                     Text(CodeckTLSDelegate.formatFingerprint(sha))
                         .font(.system(size: 10, design: .monospaced))
                         .foregroundStyle(.secondary)
                         .textSelection(.enabled)
                 }
             }
-
-            Button {
-                Task { await store.refreshAll() }
-                store.showNotice("已重新同步会话与收件箱。")
-            } label: {
-                Label("重新同步当前服务器状态", systemImage: "arrow.clockwise")
-            }
         } header: {
-            Text("服务器源（支持多台切换）")
+            Text("服务器源（多台切换）")
         } footer: {
-            Text("点击任意服务器即可一键切换，也可在首页「会话」左上角随时切换服务器。")
+            Text("界面与功能全部由你连接的 Codeck 服务端实时下发，服务端升级后点左上角刷新即可秒同步，无需频繁重装 App。")
         }
     }
 
-    // MARK: - Online Update Center
+    // MARK: - Security & Experience
 
-    private var updateSection: some View {
-        Section {
+    private var preferencesSection: some View {
+        Section("安全与体验") {
+            Picker("外观主题", selection: $store.appearance) {
+                ForEach(AppAppearance.allCases) { mode in
+                    Text(mode.label).tag(mode)
+                }
+            }
+            Toggle("面容 ID / 设备密码锁", isOn: $store.biometricLockEnabled)
+            Toggle("Inbox 待办系统提醒", isOn: Binding(
+                get: { store.localNotificationsEnabled },
+                set: { enabled in Task { await store.setNotificationsEnabled(enabled) } }
+            ))
+            Button {
+                clearWebCache()
+            } label: {
+                Label("清理网页缓存并重载", systemImage: "arrow.triangle.2.circlepath")
+            }
+        }
+    }
+
+    // MARK: - Shell Version & Optional Update
+
+    private var shellSection: some View {
+        Section("外壳版本") {
             HStack {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("当前版本")
+                    Text("Codeck Shell")
                         .font(.subheadline)
                     Text("v\(store.appVersion)（Build \(store.appBuild)）")
                         .font(.caption)
@@ -151,9 +176,9 @@ struct SettingsView: View {
                 }
                 Spacer()
                 if store.hasAvailableUpdate, let v = store.releaseInfo?.version {
-                    PillBadge(text: "可升级 v\(v)", color: CodeckTheme.accent)
+                    PillBadge(text: "有新壳 v\(v)", color: CodeckTheme.accentColor(scheme))
                 } else {
-                    PillBadge(text: "已是最新", color: CodeckTheme.success)
+                    PillBadge(text: "已是最新", color: CodeckTheme.successColor(scheme))
                 }
             }
 
@@ -163,84 +188,24 @@ struct SettingsView: View {
                     await store.checkForUpdates(force: true)
                     checkingUpdate = false
                     if !store.hasAvailableUpdate {
-                        store.showNotice("当前已是最新版本 v\(store.appVersion)。")
+                        store.showNotice("当前外壳已是最新版本 v\(store.appVersion)。")
                     }
                 }
             } label: {
                 HStack {
-                    Label("检查在线更新", systemImage: "arrow.triangle.2.circlepath")
+                    Label("检查外壳更新", systemImage: "sparkles")
                     Spacer()
                     if checkingUpdate { ProgressView().controlSize(.small) }
                 }
             }
 
-            if let rel = store.releaseInfo {
-                if let notes = rel.changelog, !notes.isEmpty {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("最新发布说明（v\(rel.version ?? store.appVersion)）")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                        Text(notes)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(6)
-                    }
-                    .padding(.vertical, 2)
-                }
-
-                if let sidestore = rel.sidestoreAddUrl, let url = URL(string: sidestore) {
-                    Button {
-                        openURL(url)
-                    } label: {
-                        Label("通过 SideStore 在线升级", systemImage: "arrow.down.app.fill")
-                            .foregroundStyle(CodeckTheme.accent)
-                    }
-                }
-
-                if let altstore = rel.altstoreAddUrl, let url = URL(string: altstore) {
-                    Button {
-                        openURL(url)
-                    } label: {
-                        Label("通过 AltStore 更新源升级", systemImage: "arrow.down.circle")
-                    }
-                }
-
-                if let download = rel.downloadUrl, let url = URL(string: download) {
-                    Button {
-                        openURL(url)
-                    } label: {
-                        Label("直接下载 .ipa（iloader / TrollStore）", systemImage: "safari")
-                    }
-                }
-
-                if let sourceURL = rel.altstoreSourceUrl {
-                    Button {
-                        UIPasteboard.general.string = sourceURL
-                        store.showNotice("已复制在线更新源地址。")
-                    } label: {
-                        Label("复制更新源地址", systemImage: "doc.on.doc")
-                    }
+            if let download = store.releaseInfo?.downloadUrl, let url = URL(string: download) {
+                Button {
+                    openURL(url)
+                } label: {
+                    Label("下载最新 .ipa", systemImage: "arrow.down.circle")
                 }
             }
-        } header: {
-            Text("在线升级")
-        }
-    }
-
-    // MARK: - Preferences
-
-    private var preferencesSection: some View {
-        Section("安全与体验") {
-            Picker("外观模式", selection: $store.appearance) {
-                ForEach(AppAppearance.allCases) { mode in
-                    Text(mode.label).tag(mode)
-                }
-            }
-            Toggle("面容 ID / 设备密码锁", isOn: $store.biometricLockEnabled)
-            Toggle("待办本地提醒", isOn: Binding(
-                get: { store.localNotificationsEnabled },
-                set: { enabled in Task { await store.setNotificationsEnabled(enabled) } }
-            ))
         }
     }
 
@@ -249,7 +214,18 @@ struct SettingsView: View {
             Button(role: .destructive) {
                 showSignOutAllConfirm = true
             } label: {
-                Label("断开并清除全部服务器令牌", systemImage: "rectangle.portrait.and.arrow.right")
+                Label("清除全部服务器与令牌", systemImage: "rectangle.portrait.and.arrow.right")
+            }
+        }
+    }
+
+    private func clearWebCache() {
+        let types: Set<String> = [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache]
+        WKWebsiteDataStore.default().removeData(ofTypes: types, modifiedSince: .distantPast) {
+            DispatchQueue.main.async {
+                store.showNotice("已清理网页缓存，正在加载最新服务端界面。")
+                store.reloadWebView()
+                dismiss()
             }
         }
     }

@@ -197,6 +197,16 @@
 }
 .ws-recent-info { display: grid; gap: 2px; min-width: 0; flex: 1; }
 .ws-recent-info strong { font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+.ws-inbox-collapsible > summary.ws-inbox-section-head {
+  list-style: none; cursor: pointer; user-select: none;
+  padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--raised);
+}
+.ws-inbox-collapsible > summary.ws-inbox-section-head::-webkit-details-marker { display: none; }
+.ws-inbox-collapsible > summary.ws-inbox-section-head h3::before {
+  content: '▸ '; display: inline-block; margin-right: 4px; color: var(--muted); transition: transform 140ms ease;
+}
+.ws-inbox-collapsible[open] > summary.ws-inbox-section-head h3::before { content: '▾ '; }
+.ws-inbox-body { display: grid; gap: 10px; margin-top: 10px; }
 
 @media (max-width: 760px) {
   .station-panel .ws-filter-btn { min-height: 36px; padding: 4px 12px; }

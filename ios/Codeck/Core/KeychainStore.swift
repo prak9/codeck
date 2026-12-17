@@ -68,29 +68,6 @@ struct ServerVault: Codable, Equatable {
     }
 }
 
-struct SessionOrganizationPrefs: Codable, Equatable {
-    var folderPrefixes: [String] = []
-    var hiddenPrefixes: [String] = []
-    var expandedFolders: [String] = []
-
-    static func normalize(_ raw: [String]) -> [String] {
-        var result: [String] = []
-        var seen = Set<String>()
-        for value in raw {
-            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty, !seen.contains(trimmed) else { continue }
-            seen.insert(trimmed)
-            result.append(trimmed)
-            if result.count >= 100 { break }
-        }
-        return result
-    }
-
-    static func parseMultiline(_ text: String) -> [String] {
-        normalize(text.components(separatedBy: .newlines))
-    }
-}
-
 final class KeychainStore {
     static let shared = KeychainStore()
     private let service = "com.codeck.ios.credentials"
@@ -109,7 +86,6 @@ final class KeychainStore {
            let vault = try? JSONDecoder().decode(ServerVault.self, from: data) {
             return vault
         }
-        // Seamless upgrade from v1.0.0 single-profile Keychain item.
         if let legacyData = readData(account: legacyProfileAccount),
            let legacy = try? JSONDecoder().decode(ServerProfile.self, from: legacyData) {
             let migrated = ServerVault(profiles: [legacy], activeId: legacy.id)
@@ -122,22 +98,6 @@ final class KeychainStore {
     func clearAll() {
         deleteData(account: vaultAccount)
         deleteData(account: legacyProfileAccount)
-    }
-
-    func loadSessionPrefs(for serverId: UUID) -> SessionOrganizationPrefs {
-        let key = "codeck.sessionPrefs.\(serverId.uuidString)"
-        guard let data = UserDefaults.standard.data(forKey: key),
-              let prefs = try? JSONDecoder().decode(SessionOrganizationPrefs.self, from: data) else {
-            return SessionOrganizationPrefs()
-        }
-        return prefs
-    }
-
-    func saveSessionPrefs(_ prefs: SessionOrganizationPrefs, for serverId: UUID) {
-        let key = "codeck.sessionPrefs.\(serverId.uuidString)"
-        if let data = try? JSONEncoder().encode(prefs) {
-            UserDefaults.standard.set(data, forKey: key)
-        }
     }
 
     private func writeData(_ data: Data, account: String) {

@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct OnboardingView: View {
-    @EnvironmentObject private var store: CodeckStore
+    @EnvironmentObject private var store: ShellStore
     @Environment(\.colorScheme) private var scheme
 
     @State private var serverName = ""
@@ -124,7 +124,7 @@ struct OnboardingView: View {
         )
         do {
             try await store.saveAndConnectServer(profile, switchToIt: true)
-        } catch CodeckAPIError.untrustedCertificate(let cert) {
+        } catch ShellAPIError.untrustedCertificate(let cert) {
             pendingCert = cert
         } catch {
             errorMessage = error.localizedDescription
@@ -133,7 +133,7 @@ struct OnboardingView: View {
 }
 
 struct ServerEditorSheet: View {
-    @EnvironmentObject private var store: CodeckStore
+    @EnvironmentObject private var store: ShellStore
     @Environment(\.dismiss) private var dismiss
 
     let editing: ServerProfile?
@@ -214,7 +214,7 @@ struct ServerEditorSheet: View {
         do {
             try await store.saveAndConnectServer(candidate, switchToIt: switchImmediately)
             dismiss()
-        } catch CodeckAPIError.untrustedCertificate(let cert) {
+        } catch ShellAPIError.untrustedCertificate(let cert) {
             pendingCert = cert
         } catch {
             errorMessage = error.localizedDescription

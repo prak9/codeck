@@ -2,50 +2,59 @@ import SwiftUI
 
 @main
 struct CodeckApp: App {
-    @StateObject private var store = CodeckStore()
+    @StateObject private var store = ShellStore()
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
         WindowGroup {
-            ZStack(alignment: .top) {
-                Group {
-                    if store.profile == nil {
-                        OnboardingView()
-                    } else if store.isLocked {
-                        BiometricLockView()
-                    } else {
-                        RootTabView()
-                    }
-                }
+            ShellContentContainer()
                 .environmentObject(store)
-
-                if let error = store.bannerError {
-                    ToastBanner(text: error, isError: true) {
-                        store.bannerError = nil
-                    }
-                    .transition(.move(edge: .top).combined(with: .opacity))
-                    .zIndex(10)
-                } else if let notice = store.bannerNotice {
-                    ToastBanner(text: notice, isError: false) {
-                        store.bannerNotice = nil
-                    }
-                    .transition(.move(edge: .top).combined(with: .opacity))
-                    .zIndex(10)
+                .preferredColorScheme(store.colorSchemeOverride)
+                .onChange(of: scenePhase) { _, newPhase in
+                    store.handleScenePhase(newPhase)
                 }
-            }
-            .animation(.spring(response: 0.3, dampingFraction: 0.85), value: store.bannerError)
-            .animation(.spring(response: 0.3, dampingFraction: 0.85), value: store.bannerNotice)
-            .preferredColorScheme(store.colorSchemeOverride)
-            .tint(CodeckTheme.accent)
-            .onChange(of: scenePhase) { _, newPhase in
-                store.handleScenePhase(newPhase)
-            }
         }
     }
 }
 
+private struct ShellContentContainer: View {
+    @EnvironmentObject private var store: ShellStore
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            Group {
+                if store.profile == nil {
+                    OnboardingView()
+                } else if store.isLocked {
+                    BiometricLockView()
+                } else {
+                    ShellRootView()
+                }
+            }
+
+            if let error = store.bannerError {
+                ToastBanner(text: error, isError: true) {
+                    store.bannerError = nil
+                }
+                .transition(.move(edge: .top).combined(with: .opacity))
+                .zIndex(10)
+            } else if let notice = store.bannerNotice {
+                ToastBanner(text: notice, isError: false) {
+                    store.bannerNotice = nil
+                }
+                .transition(.move(edge: .top).combined(with: .opacity))
+                .zIndex(10)
+            }
+        }
+        .animation(.spring(response: 0.3, dampingFraction: 0.85), value: store.bannerError)
+        .animation(.spring(response: 0.3, dampingFraction: 0.85), value: store.bannerNotice)
+        .tint(CodeckTheme.accentColor(scheme))
+    }
+}
+
 private struct BiometricLockView: View {
-    @EnvironmentObject private var store: CodeckStore
+    @EnvironmentObject private var store: ShellStore
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
@@ -82,11 +91,13 @@ private struct ToastBanner: View {
     let text: String
     let isError: Bool
     let dismiss: () -> Void
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
+        let tone = isError ? CodeckTheme.dangerColor(scheme) : CodeckTheme.successColor(scheme)
         HStack(spacing: 10) {
             Image(systemName: isError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
-                .foregroundStyle(isError ? CodeckTheme.danger : CodeckTheme.success)
+                .foregroundStyle(tone)
             Text(text)
                 .font(.footnote.weight(.medium))
                 .lineLimit(3)
@@ -102,7 +113,7 @@ private struct ToastBanner: View {
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .stroke((isError ? CodeckTheme.danger : CodeckTheme.success).opacity(0.35), lineWidth: 1)
+                .stroke(tone.opacity(0.35), lineWidth: 1)
         )
         .shadow(color: .black.opacity(0.18), radius: 14, y: 6)
         .padding(.horizontal, 16)

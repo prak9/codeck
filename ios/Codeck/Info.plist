@@ -36,6 +36,8 @@
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
+	<key>NSCameraUsageDescription</key>
+	<string>用于拍摄照片直接上传到 Codeck 会话。</string>
 	<key>NSFaceIDUsageDescription</key>
 	<string>使用面容 ID 保护你的 Codeck 服务器访问令牌与会话。</string>
 	<key>NSLocalNetworkUsageDescription</key>

@@ -89,6 +89,8 @@ export async function renderInbox(host, { token, jump, jumpByName, openTask, onC
   let generation = 0;
   let updateFilter = 'all';
   let latestData = null;
+  let todosOpen = false;
+  let updatesOpen = false;
 
   function showNotice(message, isError = true) {
     notice.hidden = !message;
@@ -541,59 +543,78 @@ export async function renderInbox(host, { token, jump, jumpByName, openTask, onC
 
     content.replaceChildren();
 
-    // 1. To do's section
-    const todoSection = el('section', null, 'ws-inbox-section');
-    const todoHead = el('div', null, 'ws-inbox-section-head');
+    // 1. To do's section (collapsed by default)
+    const todoSection = el('details', null, 'ws-inbox-section ws-inbox-collapsible');
+    todoSection.open = todosOpen;
+    todoSection.addEventListener('toggle', () => { todosOpen = todoSection.open; });
+    const todoHead = el('summary', null, 'ws-inbox-section-head');
     todoHead.append(el('h3', `待处理（${data.counts.todos}）`));
     const dismissibleCount = data.counts.proposals + data.counts.nightlyReviews + data.counts.approvals;
     if (dismissibleCount > 0) {
-      todoHead.append(actionButton('全部忽略', async () => {
+      const dismissAllBtn = actionButton('全部忽略', async () => {
         if (!window.confirm(`确认忽略当前全部 ${dismissibleCount} 项待处理提议、复盘与审批？`)) return;
         const result = await request('/api/workstation/inbox/dismiss-all', 'POST', {});
         showNotice(`已忽略 ${result.total ?? dismissibleCount} 项待处理事项。`, false);
         await load();
-      }));
+      });
+      dismissAllBtn.addEventListener('click', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+      });
+      todoHead.append(dismissAllBtn);
     }
     todoSection.append(todoHead);
 
+    const todoBody = el('div', null, 'ws-inbox-body');
     const hasTodos = data.counts.todos > 0;
     if (!hasTodos) {
-      todoSection.append(el('p', '当前没有需要你批准、回答或决定的事项。', 'station-empty'));
+      todoBody.append(el('p', '当前没有需要你批准、回答或决定的事项。', 'station-empty'));
     } else {
-      for (const item of data.todos.interactions) todoSection.append(renderInteractionCard(item));
-      for (const item of data.todos.approvals) todoSection.append(renderApprovalCard(item));
-      for (const item of data.todos.proposals) todoSection.append(renderProposalCard(item));
-      for (const item of data.todos.nightlyReviews) todoSection.append(renderNightlyCard(item));
+      for (const item of data.todos.interactions) todoBody.append(renderInteractionCard(item));
+      for (const item of data.todos.approvals) todoBody.append(renderApprovalCard(item));
+      for (const item of data.todos.proposals) todoBody.append(renderProposalCard(item));
+      for (const item of data.todos.nightlyReviews) todoBody.append(renderNightlyCard(item));
     }
+    todoSection.append(todoBody);
     content.append(todoSection);
 
-    // 2. Updates section
-    const updatesSection = el('section', null, 'ws-inbox-section');
-    const updatesHead = el('div', null, 'ws-inbox-section-head');
+    // 2. Updates section (collapsed by default)
+    const updatesSection = el('details', null, 'ws-inbox-section ws-inbox-collapsible');
+    updatesSection.open = updatesOpen;
+    updatesSection.addEventListener('toggle', () => { updatesOpen = updatesSection.open; });
+    const updatesHead = el('summary', null, 'ws-inbox-section-head');
     updatesHead.append(el('h3', `后台动态（${data.updates.length}）`));
     const filters = el('div', null, 'ws-inbox-filters');
     for (const [key, label] of [['all', '全部'], ['active', '进行中'], ['attention', '待关注']]) {
       const btn = el('button', label, 'ws-filter-btn' + (updateFilter === key ? ' active' : ''));
       btn.type = 'button';
       btn.setAttribute('aria-pressed', String(updateFilter === key));
-      btn.addEventListener('click', () => { updateFilter = key; paintData(latestData); });
+      btn.addEventListener('click', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        updateFilter = key;
+        updatesOpen = true;
+        paintData(latestData);
+      });
       filters.append(btn);
     }
     updatesHead.append(filters);
     updatesSection.append(updatesHead);
 
+    const updatesBody = el('div', null, 'ws-inbox-body');
     const filteredUpdates = data.updates.filter(u => {
       if (updateFilter === 'active') return u.executionState === 'working' || u.executionState === 'background';
       if (updateFilter === 'attention') return Boolean(u.needsUser || u.attentionKind);
       return true;
     });
     if (!filteredUpdates.length) {
-      updatesSection.append(el('p', data.updates.length ? '当前筛选下没有匹配的会话。' : '暂无运行中的会话。', 'station-empty'));
+      updatesBody.append(el('p', data.updates.length ? '当前筛选下没有匹配的会话。' : '暂无运行中的会话。', 'station-empty'));
     } else {
       const list = el('div', null, 'ws-updates-list');
       for (const update of filteredUpdates) list.append(renderUpdateRow(update));
-      updatesSection.append(list);
+      updatesBody.append(list);
     }
+    updatesSection.append(updatesBody);
     content.append(updatesSection);
 
     // 3. Recent decided proposals

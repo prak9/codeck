@@ -117,11 +117,10 @@ jobs:
           now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
           notes = custom_notes or (
-              f"Codeck iOS v{version} (Build {build})\n"
-              "- 整体视觉与字体体系高度还原 Web Remote 模式（public/remote.css）：\n"
-              "  · 浅色模式采用纯白画布 #FFFFFF + 极简浅灰气泡 #F4F4F4 + 陶红强调色 #C2410C；深色模式采用经典终端灰 #2E3436 + 暖橙渐变气泡 #FF6B35\n"
-              "  · 精准还原 Courier New 等宽字体（用户输入/代码/图标/终端输出）与 14pt 紧凑正文 + 层次化 Markdown 标题/引用/无重影表格\n"
-              "  · 还原 Remote 悬浮圆角输入框、顶部双行会话/Provider 标题栏、圆形线框 `?` 与 `✓` 按钮，以及平铺侧栏风格的会话与前缀折叠目录"
+              f"Codeck iOS v{version} (Build {build}) · 超轻量原生壳（Thin Native Shell）\n"
+              "- 极简常青架构：App 仅保留多服务器源切换、钥匙串安全令牌与免登、自签 TLS 证书指纹信任、Face ID 锁与 Inbox 本地提醒\n"
+              "- 主界面 100% 原汁原味全屏承载服务端 Remote / 终端模式（完全一致的字体、样式、Markdown、表格、前缀折叠目录、? / ✓ 快捷栏与 Inbox）\n"
+              "- 服务端任意迭代、修样式或上新功能后，手机端无需重新安装 IPA，刷新即刻拥有最新版本"
           )
 
           current_entry = {
