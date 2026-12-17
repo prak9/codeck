@@ -117,10 +117,10 @@ jobs:
           now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
           notes = custom_notes or (
-              f"Codeck iOS v{version} (Build {build}) · 支持按服务器允许未知/自签名 TLS 证书\n"
-              "- 新增按服务器「允许未知 / 自签名证书（忽略 TLS 错误）」开关，URLSession 与 WKWebView 同步放行企业内网 / VPN / 内部 CA / IP 证书\n"
-              "- 阿里 VPN 快捷预设自动勾选允许未知证书，且断网页与证书弹窗均支持一键「允许未知证书并重试」\n"
-              "- 修复 WKWebView 遇到未固定证书时未弹出信任提示的问题，保存并切换服务器时自动收起设置面板避免弹窗被遮挡"
+              f"Codeck iOS v{version} (Build {build}) · 允许未知 TLS 证书 + 阿里 VPN 精准防重连检测\n"
+              "- 新增按服务器「允许未知 / 自签名证书（忽略 TLS 错误）」开关（阿里 VPN 预设默认勾选），URLSession 与 WKWebView 同步放行，断网页与证书弹窗均可一键放行\n"
+              "- 优化阿里 VPN 连通预检：每次使用独立无缓存会话发轻量 HEAD / 探测（5s 超时），任何 HTTP 响应或 TLS 握手触达均直接判定 VPN 已连上、绝不重复拉起 Shadowrocket / 阿里郎\n"
+              "- 手动点击「立即切换 阿里 VPN」也会先检测，已连上则提示并直接进入；同时支持可选填写自定义 VPN 连通检测地址"
           )
 
           current_entry = {

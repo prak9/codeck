@@ -21,6 +21,7 @@ struct ServerVPNConfig: Codable, Equatable {
     var label: String = "阿里 VPN"
     var disconnectURL: String = ""
     var connectURL: String = "alilang://vpn/intranet"
+    var probeURL: String = ""
     var autoSwitchOnUnreachable: Bool = true
 
     var displayLabel: String {
@@ -36,8 +37,38 @@ struct ServerVPNConfig: Codable, Equatable {
         connectURL.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    var trimmedProbeURL: String {
+        probeURL.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     var isConfigured: Bool {
         enabled && !trimmedConnectURL.isEmpty
+    }
+
+    init(
+        enabled: Bool = false,
+        label: String = "阿里 VPN",
+        disconnectURL: String = "",
+        connectURL: String = "alilang://vpn/intranet",
+        probeURL: String = "",
+        autoSwitchOnUnreachable: Bool = true
+    ) {
+        self.enabled = enabled
+        self.label = label
+        self.disconnectURL = disconnectURL
+        self.connectURL = connectURL
+        self.probeURL = probeURL
+        self.autoSwitchOnUnreachable = autoSwitchOnUnreachable
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.enabled = (try? container.decodeIfPresent(Bool.self, forKey: .enabled)) ?? false
+        self.label = (try? container.decodeIfPresent(String.self, forKey: .label)) ?? "阿里 VPN"
+        self.disconnectURL = (try? container.decodeIfPresent(String.self, forKey: .disconnectURL)) ?? ""
+        self.connectURL = (try? container.decodeIfPresent(String.self, forKey: .connectURL)) ?? "alilang://vpn/intranet"
+        self.probeURL = (try? container.decodeIfPresent(String.self, forKey: .probeURL)) ?? ""
+        self.autoSwitchOnUnreachable = (try? container.decodeIfPresent(Bool.self, forKey: .autoSwitchOnUnreachable)) ?? true
     }
 
     static let alilangAfterShadowrocket = ServerVPNConfig(
@@ -45,6 +76,7 @@ struct ServerVPNConfig: Codable, Equatable {
         label: "阿里 VPN",
         disconnectURL: "shadowrocket://close?autoclose=true",
         connectURL: "alilang://vpn/intranet",
+        probeURL: "",
         autoSwitchOnUnreachable: true
     )
 
@@ -53,6 +85,7 @@ struct ServerVPNConfig: Codable, Equatable {
         label: "阿里 VPN",
         disconnectURL: "",
         connectURL: "alilang://vpn/intranet",
+        probeURL: "",
         autoSwitchOnUnreachable: true
     )
 }

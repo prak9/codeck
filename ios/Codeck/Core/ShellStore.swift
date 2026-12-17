@@ -84,6 +84,7 @@ struct PendingCertChallenge: Identifiable {
 private enum ProbeResult {
     case reachable
     case untrustedCertificate(ServerCertificateInfo)
+    case tlsError(String)
     case unreachable(String)
 }
 
@@ -132,14 +133,6 @@ final class ShellStore: NSObject, ObservableObject {
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = 20
         config.timeoutIntervalForResource = 60
-        config.waitsForConnectivity = false
-        return URLSession(configuration: config, delegate: tlsDelegate, delegateQueue: nil)
-    }()
-
-    private lazy var probeSession: URLSession = {
-        let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 3.5
-        config.timeoutIntervalForResource = 4.5
         config.waitsForConnectivity = false
         return URLSession(configuration: config, delegate: tlsDelegate, delegateQueue: nil)
     }()
@@ -297,6 +290,7 @@ final class ShellStore: NSObject, ObservableObject {
             vpn.label = vpn.label.trimmingCharacters(in: .whitespacesAndNewlines)
             vpn.disconnectURL = vpn.disconnectURL.trimmingCharacters(in: .whitespacesAndNewlines)
             vpn.connectURL = vpn.connectURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            vpn.probeURL = vpn.probeURL.trimmingCharacters(in: .whitespacesAndNewlines)
             cleanedVPN = vpn
         }
         return ServerProfile(
@@ -488,8 +482,14 @@ final class ShellStore: NSObject, ObservableObject {
                 case .reachable:
                     serverReachable = true
                 case .untrustedCertificate(let cert):
+                    // TCP reached the server -> VPN is already connected! Do NOT jump to VPN; prompt for cert trust.
                     serverReachable = true
                     pendingCertChallenge = PendingCertChallenge(profileId: active.id, cert: cert)
+                    return
+                case .tlsError(let reason):
+                    // TLS handshake failed after TCP connected -> VPN is already connected! Offer allow-unknown-cert.
+                    serverReachable = true
+                    unreachableError = "已连通内网（\(vpn.displayLabel) 无需重连），但 TLS 证书校验失败：\(reason)"
                     return
                 case .unreachable(let reason):
                     serverReachable = false
@@ -527,7 +527,29 @@ final class ShellStore: NSObject, ObservableObject {
         guard let target = targetProfile ?? profile,
               let vpn = target.activeVPNConfig else { return }
         Task {
-            await launchVPNFlow(for: target, config: vpn, isAutomatic: false)
+            // Always verify first: if the VPN/intranet server is already reachable, skip jumping!
+            connectionStatusText = "正在检测 \(vpn.displayLabel) 是否已连接…"
+            unreachableError = nil
+            let probe = await probeReachability(for: target)
+            guard target.id == activeProfileId else { return }
+            switch probe {
+            case .reachable:
+                serverReachable = true
+                showNotice("检测到 \(vpn.displayLabel) 已连接，无需重复跳转")
+                activateCurrentServer(allowAutoVPN: false)
+                return
+            case .untrustedCertificate(let cert):
+                serverReachable = true
+                showNotice("检测到 \(vpn.displayLabel) 已连接，请先允许未知证书")
+                pendingCertChallenge = PendingCertChallenge(profileId: target.id, cert: cert)
+                return
+            case .tlsError(let reason):
+                serverReachable = true
+                unreachableError = "检测到 \(vpn.displayLabel) 已连接，无需重连；但 TLS 证书校验失败：\(reason)"
+                return
+            case .unreachable:
+                await launchVPNFlow(for: target, config: vpn, isAutomatic: false)
+            }
         }
     }
 
@@ -546,19 +568,36 @@ final class ShellStore: NSObject, ObservableObject {
     }
 
     private func probeReachability(for targetProfile: ServerProfile) async -> ProbeResult {
-        let base = Self.normalizeBaseURL(targetProfile.baseURL)
-        guard let url = URL(string: base + "/api/sessions") else {
+        let customProbe = targetProfile.activeVPNConfig?.trimmedProbeURL ?? ""
+        let targetURLString: String
+        if !customProbe.isEmpty {
+            targetURLString = customProbe
+        } else {
+            // Use lightweight HEAD / so busy tmux/SQLite servers respond in <50ms (200 or 401 both prove reachability).
+            targetURLString = Self.normalizeBaseURL(targetProfile.baseURL) + "/"
+        }
+        guard let url = URL(string: targetURLString) else {
             return .unreachable("服务器地址无效")
         }
         configureTLS(for: targetProfile)
+        _ = tlsDelegate.consumeUntrustedCertificate()
+
+        // Create a fresh ephemeral URLSession per probe so stale pre-VPN DNS/socket caches never cause false negatives.
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 5.0
+        config.timeoutIntervalForResource = 6.0
+        config.waitsForConnectivity = false
+        let session = URLSession(configuration: config, delegate: tlsDelegate, delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
+
         var req = URLRequest(url: url)
-        req.httpMethod = "GET"
+        req.httpMethod = "HEAD"
         req.cachePolicy = .reloadIgnoringLocalCacheData
-        req.timeoutInterval = 3.5
+        req.timeoutInterval = 5.0
         req.setValue("Bearer \(targetProfile.token)", forHTTPHeaderField: "Authorization")
 
         do {
-            let (_, response) = try await probeSession.data(for: req)
+            let (_, response) = try await session.data(for: req)
             if response is HTTPURLResponse {
                 return .reachable
             }
@@ -566,6 +605,10 @@ final class ShellStore: NSObject, ObservableObject {
         } catch {
             if let cert = tlsDelegate.consumeUntrustedCertificate() {
                 return .untrustedCertificate(cert)
+            }
+            let ns = error as NSError
+            if ns.domain == NSURLErrorDomain && (-1206 ... -1200).contains(ns.code) {
+                return .tlsError(error.localizedDescription)
             }
             return .unreachable(error.localizedDescription)
         }

@@ -12,6 +12,7 @@ struct OnboardingView: View {
     @State private var vpnLabel = "阿里 VPN"
     @State private var vpnDisconnectURL = "shadowrocket://close?autoclose=true"
     @State private var vpnConnectURL = "alilang://vpn/intranet"
+    @State private var vpnProbeURL = ""
     @State private var vpnAutoSwitch = true
     @State private var isConnecting = false
     @State private var errorMessage: String?
@@ -209,6 +210,7 @@ struct OnboardingView: View {
                 label: vpnLabel,
                 disconnectURL: vpnDisconnectURL,
                 connectURL: vpnConnectURL,
+                probeURL: vpnProbeURL,
                 autoSwitchOnUnreachable: vpnAutoSwitch
             )
             : nil
@@ -254,6 +256,7 @@ struct ServerEditorSheet: View {
     @State private var vpnLabel = "阿里 VPN"
     @State private var vpnDisconnectURL = "shadowrocket://close?autoclose=true"
     @State private var vpnConnectURL = "alilang://vpn/intranet"
+    @State private var vpnProbeURL = ""
     @State private var vpnAutoSwitch = true
     @State private var isSaving = false
     @State private var errorMessage: String?
@@ -331,6 +334,11 @@ struct ServerEditorSheet: View {
                             .autocorrectionDisabled()
                             .keyboardType(.URL)
 
+                        TextField("VPN 连通检测地址（留空默认探测本服务器）", text: $vpnProbeURL)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .keyboardType(.URL)
+
                         Toggle("切到该服务器不可达时自动跳转", isOn: $vpnAutoSwitch)
                     }
                 } header: {
@@ -392,6 +400,7 @@ struct ServerEditorSheet: View {
                         vpnLabel = vpn.label.isEmpty ? "阿里 VPN" : vpn.label
                         vpnDisconnectURL = vpn.disconnectURL
                         vpnConnectURL = vpn.connectURL.isEmpty ? "alilang://vpn/intranet" : vpn.connectURL
+                        vpnProbeURL = vpn.probeURL
                         vpnAutoSwitch = vpn.autoSwitchOnUnreachable
                     }
                 }
@@ -424,6 +433,7 @@ struct ServerEditorSheet: View {
                 label: vpnLabel,
                 disconnectURL: vpnDisconnectURL,
                 connectURL: vpnConnectURL,
+                probeURL: vpnProbeURL,
                 autoSwitchOnUnreachable: vpnAutoSwitch
             )
             : nil
