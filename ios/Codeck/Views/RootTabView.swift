@@ -2,6 +2,7 @@ import SwiftUI
 
 struct RootTabView: View {
     @EnvironmentObject private var store: CodeckStore
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         TabView(selection: $store.selectedTab) {
@@ -31,5 +32,6 @@ struct RootTabView: View {
                 .badge(store.hasAvailableUpdate ? "新" : nil)
                 .tag(RootTab.settings)
         }
+        .tint(CodeckTheme.accentColor(scheme))
     }
 }

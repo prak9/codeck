@@ -10,75 +10,76 @@ struct MarkdownMessageView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 9) {
             ForEach(blocks) { block in
                 switch block.kind {
                 case .heading(let level, let content):
                     headingView(level: level, content: content)
                 case .paragraph(let content):
-                    InlineMarkdownText(text: content)
+                    InlineMarkdownText(text: content, font: CodeckTheme.ui(14), lineSpacing: 5)
                 case .codeBlock(let language, let code):
                     CodeBlockCard(language: language, code: code)
                 case .bullet(let indent, let content):
-                    HStack(alignment: .top, spacing: 7) {
+                    HStack(alignment: .top, spacing: 8) {
                         Text(indent == 0 ? "•" : (indent == 1 ? "◦" : "▪"))
-                            .font(.callout.weight(.bold))
-                            .foregroundStyle(indent == 0 ? CodeckTheme.accent : .secondary)
-                            .frame(width: 12, alignment: .center)
-                        InlineMarkdownText(text: content)
+                            .font(CodeckTheme.ui(14, weight: .medium))
+                            .foregroundStyle(CodeckTheme.muted(scheme))
+                            .frame(width: 10, alignment: .center)
+                        InlineMarkdownText(text: content, font: CodeckTheme.ui(14), lineSpacing: 5)
                     }
-                    .padding(.leading, CGFloat(min(indent, 3)) * 14)
+                    .padding(.leading, 8 + CGFloat(min(indent, 3)) * 16)
                 case .numbered(let indent, let marker, let content):
                     HStack(alignment: .top, spacing: 6) {
                         Text(marker)
-                            .font(.callout.weight(.semibold).monospacedDigit())
-                            .foregroundStyle(CodeckTheme.accent)
+                            .font(CodeckTheme.ui(14, weight: .medium).monospacedDigit())
+                            .foregroundStyle(CodeckTheme.muted(scheme))
                             .fixedSize()
-                        InlineMarkdownText(text: content)
+                        InlineMarkdownText(text: content, font: CodeckTheme.ui(14), lineSpacing: 5)
                     }
-                    .padding(.leading, CGFloat(min(indent, 3)) * 14)
+                    .padding(.leading, 6 + CGFloat(min(indent, 3)) * 16)
                 case .blockquote(let content):
-                    HStack(alignment: .top, spacing: 10) {
-                        RoundedRectangle(cornerRadius: 2)
-                            .fill(CodeckTheme.accent.opacity(0.65))
-                            .frame(width: 3)
-                        InlineMarkdownText(text: content)
-                            .foregroundStyle(.secondary)
+                    HStack(alignment: .top, spacing: 11) {
+                        Rectangle()
+                            .fill(CodeckTheme.borderStrong(scheme))
+                            .frame(width: 2)
+                        InlineMarkdownText(text: content, font: CodeckTheme.ui(14), lineSpacing: 5)
+                            .foregroundStyle(CodeckTheme.muted(scheme))
                     }
-                    .padding(.vertical, 6)
-                    .padding(.horizontal, 10)
+                    .padding(.vertical, 2)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(CodeckTheme.elevated(scheme).opacity(0.65), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 case .table(let headers, let rows):
                     MarkdownTableView(headers: headers, rows: rows)
                 case .divider:
-                    Divider()
-                        .padding(.vertical, 4)
+                    Rectangle()
+                        .fill(CodeckTheme.border(scheme))
+                        .frame(height: 1)
+                        .padding(.vertical, 5)
                 }
             }
         }
+        .foregroundStyle(CodeckTheme.assistantInk(scheme))
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     @ViewBuilder
     private func headingView(level: Int, content: String) -> some View {
-        let font: Font = {
+        // Matches .formatted-reply h1 (1.4em), h2 (1.25em), h3-h6 (1.08em) at 14px base
+        let size: CGFloat = {
             switch level {
-            case 1: return .title3.bold()
-            case 2: return .headline.bold()
-            case 3: return .subheadline.weight(.bold)
-            default: return .callout.weight(.semibold)
+            case 1: return 19.5
+            case 2: return 17.5
+            default: return 15.0
             }
         }()
-        InlineMarkdownText(text: content, font: font)
-            .padding(.top, level <= 2 ? 6 : 3)
+        InlineMarkdownText(text: content, font: CodeckTheme.ui(size, weight: .semibold), lineSpacing: 4)
+            .padding(.top, level <= 2 ? 8 : 5)
     }
 }
 
 private struct InlineMarkdownText: View {
     let text: String
-    var font: Font = .system(size: 14.5)
-    var lineSpacing: CGFloat = 4.5
+    var font: Font = CodeckTheme.ui(14)
+    var lineSpacing: CGFloat = 5
     var expandWidth: Bool = true
     @Environment(\.colorScheme) private var scheme
 
@@ -87,12 +88,10 @@ private struct InlineMarkdownText: View {
             markdown: text,
             options: AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
         ) else { return nil }
-        let codeBg = scheme == .dark
-            ? Color(red: 0.20, green: 0.20, blue: 0.22)
-            : Color(uiColor: .secondarySystemFill)
+        let codeBg = CodeckTheme.elevated(scheme)
         for run in attr.runs {
             if run.inlinePresentationIntent?.contains(.code) == true {
-                attr[run.range].font = .system(size: 13.0, design: .monospaced)
+                attr[run.range].font = .system(size: 13, design: .monospaced)
                 attr[run.range].backgroundColor = codeBg
             }
         }
@@ -125,9 +124,11 @@ private struct CodeBlockCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
-                Text((language?.isEmpty == false ? language! : "code").lowercased())
-                    .font(.caption2.weight(.semibold).monospaced())
-                    .foregroundStyle(.secondary)
+                if let lang = language, !lang.isEmpty {
+                    Text(lang.lowercased())
+                        .font(CodeckTheme.courier(11))
+                        .foregroundStyle(CodeckTheme.subtle(scheme))
+                }
                 Spacer()
                 Button {
                     UIPasteboard.general.string = code
@@ -138,29 +139,31 @@ private struct CodeBlockCard: View {
                     }
                 } label: {
                     Label(copied ? "已复制" : "复制", systemImage: copied ? "checkmark" : "doc.on.doc")
-                        .font(.caption2.weight(.medium))
-                        .foregroundStyle(copied ? CodeckTheme.success : .secondary)
+                        .font(CodeckTheme.ui(11, weight: .medium))
+                        .foregroundStyle(copied ? CodeckTheme.successColor(scheme) : CodeckTheme.muted(scheme))
                 }
                 .buttonStyle(.plain)
             }
             .padding(.horizontal, 12)
-            .padding(.vertical, 7)
-            .background(CodeckTheme.elevated(scheme))
-
-            Divider()
+            .padding(.top, 8)
+            .padding(.bottom, 4)
 
             ScrollView(.horizontal, showsIndicators: true) {
                 Text(code)
-                    .font(.system(size: 12, design: .monospaced))
-                    .foregroundStyle(.primary)
+                    .font(CodeckTheme.courier(12.5))
+                    .lineSpacing(3.5)
+                    .foregroundStyle(CodeckTheme.assistantInk(scheme))
                     .textSelection(.enabled)
-                    .padding(12)
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 10)
             }
         }
-        .background(CodeckTheme.card(scheme), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .background(
+            scheme == .dark ? Color.white.opacity(0.06) : CodeckTheme.elevated(scheme),
+            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+        )
         .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .stroke(CodeckTheme.border(scheme), lineWidth: 1)
         )
     }
@@ -175,8 +178,7 @@ private struct MarkdownTableView: View {
         max(headers.count, rows.map(\.count).max() ?? 0)
     }
 
-    /// Precompute concrete fixed column widths so multi-line cells inside horizontal
-    /// ScrollView always calculate exact wrapped row heights with zero vertical overlap.
+    /// Concrete fixed column widths prevent horizontal ScrollView multi-line height overlap.
     private var columnWidths: [CGFloat] {
         guard columnCount > 0 else { return [] }
         return (0..<columnCount).map { col in
@@ -187,9 +189,9 @@ private struct MarkdownTableView: View {
             for row in rows where col < row.count {
                 maxUnits = max(maxUnits, Self.visualUnits(row[col]))
             }
-            let estimated = CGFloat(maxUnits * 7.6 + 26.0)
-            let minW: CGFloat = col == 0 ? 104 : 96
-            let maxW: CGFloat = col == 0 ? 168 : 236
+            let estimated = CGFloat(maxUnits * 7.4 + 24.0)
+            let minW: CGFloat = col == 0 ? 100 : 94
+            let maxW: CGFloat = col == 0 ? 164 : 232
             return min(maxW, max(minW, estimated))
         }
     }
@@ -214,41 +216,40 @@ private struct MarkdownTableView: View {
                 HStack(alignment: .top, spacing: 0) {
                     ForEach(0..<columnCount, id: \.self) { col in
                         let cell = col < headers.count ? headers[col] : ""
-                        InlineMarkdownText(text: cell, font: .caption.weight(.semibold), lineSpacing: 3, expandWidth: false)
-                            .frame(width: widths[col] - 20, alignment: .leading)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 9)
+                        InlineMarkdownText(text: cell, font: CodeckTheme.ui(13, weight: .semibold), lineSpacing: 3, expandWidth: false)
+                            .frame(width: widths[col] - 18, alignment: .leading)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 8)
                             .frame(width: widths[col], alignment: .topLeading)
                     }
                 }
                 .frame(width: fullW, alignment: .leading)
                 .background(CodeckTheme.elevated(scheme))
 
-                ForEach(Array(rows.enumerated()), id: \.offset) { rowIdx, row in
-                    Divider()
-                        .frame(width: fullW)
+                ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                    Rectangle()
+                        .fill(CodeckTheme.border(scheme))
+                        .frame(width: fullW, height: 1)
                     HStack(alignment: .top, spacing: 0) {
                         ForEach(0..<columnCount, id: \.self) { col in
                             let cell = col < row.count ? row[col] : ""
-                            InlineMarkdownText(text: cell, font: .caption.monospacedDigit(), lineSpacing: 3, expandWidth: false)
-                                .frame(width: widths[col] - 20, alignment: .leading)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 9)
+                            InlineMarkdownText(text: cell, font: CodeckTheme.ui(13).monospacedDigit(), lineSpacing: 3, expandWidth: false)
+                                .frame(width: widths[col] - 18, alignment: .leading)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 8)
                                 .frame(width: widths[col], alignment: .topLeading)
                         }
                     }
                     .frame(width: fullW, alignment: .leading)
-                    .background(rowIdx % 2 == 1 ? CodeckTheme.elevated(scheme).opacity(0.32) : Color.clear)
                 }
+
+                Rectangle()
+                    .fill(CodeckTheme.border(scheme))
+                    .frame(width: fullW, height: 1)
             }
             .frame(width: fullW, alignment: .leading)
         }
-        .background(CodeckTheme.card(scheme), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(CodeckTheme.border(scheme), lineWidth: 1)
-        )
+        .padding(.vertical, 2)
     }
 }
 
@@ -294,7 +295,6 @@ private enum MarkdownBlockParser {
                 continue
             }
 
-            // Fenced code block ``` or ~~~
             if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
                 let fenceChar = trimmed.first!
                 let fencePrefix = String(repeating: fenceChar, count: 3)
@@ -314,21 +314,18 @@ private enum MarkdownBlockParser {
                 continue
             }
 
-            // Horizontal rule --- / *** / ___
             if isHorizontalRule(trimmed) {
                 emit(.divider)
                 idx += 1
                 continue
             }
 
-            // ATX Heading # .. ######
             if let (level, title) = parseHeading(trimmed) {
                 emit(.heading(level, title))
                 idx += 1
                 continue
             }
 
-            // Markdown Table: header line with | followed by separator line | --- | --- |
             if idx + 1 < lines.count,
                line.contains("|"),
                isTableSeparator(lines[idx + 1]) {
@@ -346,7 +343,6 @@ private enum MarkdownBlockParser {
                 continue
             }
 
-            // Blockquote > ...
             if trimmed.hasPrefix(">") {
                 var quoteLines: [String] = []
                 while idx < lines.count {
@@ -361,21 +357,18 @@ private enum MarkdownBlockParser {
                 continue
             }
 
-            // Unordered list item (- / * / +)
             if let (indent, content) = parseBullet(line) {
                 emit(.bullet(indent, content))
                 idx += 1
                 continue
             }
 
-            // Ordered list item (1. / 2) ...)
             if let (indent, marker, content) = parseNumbered(line) {
                 emit(.numbered(indent, marker, content))
                 idx += 1
                 continue
             }
 
-            // Paragraph: collect contiguous normal text lines
             var paraLines: [String] = [line]
             idx += 1
             while idx < lines.count {

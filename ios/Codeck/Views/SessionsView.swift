@@ -2,6 +2,7 @@ import SwiftUI
 
 struct SessionsView: View {
     @EnvironmentObject private var store: CodeckStore
+    @Environment(\.colorScheme) private var scheme
 
     @State private var searchText = ""
     @State private var showNewSession = false
@@ -38,79 +39,113 @@ struct SessionsView: View {
             Group {
                 if store.sessions.isEmpty && store.isRefreshingSessions {
                     ProgressView("正在读取会话…")
+                        .font(CodeckTheme.ui(13))
+                        .foregroundStyle(CodeckTheme.muted(scheme))
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(CodeckTheme.drawerSurface(scheme))
                 } else if filteredSessions.isEmpty {
-                    ContentUnavailableView(
-                        searchText.isEmpty ? "还没有运行中的会话" : "没有匹配的会话",
-                        systemImage: "terminal",
-                        description: Text(searchText.isEmpty ? "点击右上角 ＋ 创建新的 Codex / Claude / AGY 会话。" : "请更换搜索关键词。")
-                    )
+                    VStack(spacing: 12) {
+                        Text("$_")
+                            .font(CodeckTheme.courier(26, bold: true))
+                            .foregroundStyle(CodeckTheme.subtle(scheme))
+                        Text(searchText.isEmpty ? "还没有运行中的会话" : "没有匹配的会话")
+                            .font(CodeckTheme.ui(14, weight: .semibold))
+                            .foregroundStyle(CodeckTheme.ink(scheme))
+                        Text(searchText.isEmpty ? "点击右上角 ＋ 创建新的 Codex / Claude / AGY 会话。" : "请更换搜索关键词。")
+                            .font(CodeckTheme.ui(12))
+                            .foregroundStyle(CodeckTheme.muted(scheme))
+                            .multilineTextAlignment(.center)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .padding(.horizontal, 28)
+                    .background(CodeckTheme.drawerSurface(scheme))
                 } else {
                     List {
                         if store.hasAvailableUpdate, let rel = store.releaseInfo, let v = rel.version {
-                            Section {
+                            Button {
+                                store.selectedTab = .settings
+                            } label: {
+                                HStack(spacing: 10) {
+                                    Image(systemName: "arrow.down.circle.fill")
+                                        .font(.system(size: 18))
+                                        .foregroundStyle(CodeckTheme.accentColor(scheme))
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("发现新版本 v\(v)")
+                                            .font(CodeckTheme.ui(13, weight: .semibold))
+                                            .foregroundStyle(CodeckTheme.ink(scheme))
+                                        Text("前往「设置 → 在线升级」获取新版 IPA")
+                                            .font(CodeckTheme.ui(11.5))
+                                            .foregroundStyle(CodeckTheme.muted(scheme))
+                                    }
+                                    Spacer()
+                                    Image(systemName: "chevron.right")
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundStyle(CodeckTheme.subtle(scheme))
+                                }
+                                .padding(.vertical, 6)
+                                .padding(.horizontal, 12)
+                                .background(CodeckTheme.accentSoft(scheme), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(CodeckTheme.accentColor(scheme).opacity(0.25), lineWidth: 1))
+                            }
+                            .buttonStyle(.plain)
+                            .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
+                            .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden)
+                        }
+
+                        ForEach(groupedEntries) { entry in
+                            switch entry {
+                            case .folder(let prefix, let folderSessions):
+                                let isExpanded = store.isFolderExpanded(prefix)
                                 Button {
-                                    store.selectedTab = .settings
+                                    withAnimation(.easeInOut(duration: 0.16)) {
+                                        store.toggleFolderExpanded(prefix)
+                                    }
                                 } label: {
-                                    HStack(spacing: 10) {
-                                        Image(systemName: "arrow.down.circle.fill")
-                                            .font(.title3)
-                                            .foregroundStyle(CodeckTheme.accent)
-                                        VStack(alignment: .leading, spacing: 2) {
-                                            Text("发现新版本 v\(v)")
-                                                .font(.subheadline.weight(.semibold))
-                                                .foregroundStyle(.primary)
-                                            Text("点击前往「设置 → 在线升级」更新")
-                                                .font(.caption)
-                                                .foregroundStyle(.secondary)
-                                        }
-                                        Spacer()
-                                        Image(systemName: "chevron.right")
-                                            .font(.caption.weight(.semibold))
-                                            .foregroundStyle(.secondary)
+                                    SessionFolderRowView(
+                                        prefix: prefix,
+                                        sessions: folderSessions,
+                                        isExpanded: isExpanded
+                                    )
+                                }
+                                .buttonStyle(.plain)
+                                .listRowInsets(EdgeInsets(top: 3, leading: 10, bottom: 3, trailing: 10))
+                                .listRowBackground(Color.clear)
+                                .listRowSeparator(.hidden)
+
+                                if isExpanded {
+                                    ForEach(Array(folderSessions.enumerated()), id: \.element.id) { idx, session in
+                                        sessionRowLink(session, indented: true, index: idx + 1)
                                     }
                                 }
+
+                            case .session(let session):
+                                sessionRowLink(session, indented: false, index: nil)
                             }
                         }
 
-                        Section {
-                            ForEach(groupedEntries) { entry in
-                                switch entry {
-                                case .folder(let prefix, let folderSessions):
-                                    let isExpanded = store.isFolderExpanded(prefix)
-                                    Button {
-                                        withAnimation(.easeInOut(duration: 0.18)) {
-                                            store.toggleFolderExpanded(prefix)
-                                        }
-                                    } label: {
-                                        SessionFolderRowView(
-                                            prefix: prefix,
-                                            sessions: folderSessions,
-                                            isExpanded: isExpanded
-                                        )
-                                    }
-                                    .buttonStyle(.plain)
-
-                                    if isExpanded {
-                                        ForEach(folderSessions) { session in
-                                            sessionRowLink(session, indented: true)
-                                        }
-                                    }
-
-                                case .session(let session):
-                                    sessionRowLink(session, indented: false)
-                                }
+                        if visibilityResult.hiddenCount > 0 {
+                            Button {
+                                showFoldersSheet = true
+                            } label: {
+                                Text("已按前缀隐藏 \(visibilityResult.hiddenCount) 个会话 · 点此调整规则")
+                                    .font(CodeckTheme.ui(11.5))
+                                    .foregroundStyle(CodeckTheme.subtle(scheme))
+                                    .frame(maxWidth: .infinity, alignment: .center)
+                                    .padding(.vertical, 10)
                             }
-                        } footer: {
-                            if visibilityResult.hiddenCount > 0 {
-                                Text("已按前缀隐藏 \(visibilityResult.hiddenCount) 个会话 · 点击右上角目录按钮可调整规则。")
-                            }
+                            .buttonStyle(.plain)
+                            .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden)
                         }
                     }
-                    .listStyle(.insetGrouped)
+                    .listStyle(.plain)
+                    .scrollContentBackground(.hidden)
+                    .background(CodeckTheme.drawerSurface(scheme))
                 }
             }
-            .navigationTitle("会话")
+            .navigationTitle("运行中的会话")
+            .navigationBarTitleDisplayMode(.inline)
             .searchable(text: $searchText, prompt: "搜索会话名称")
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -119,12 +154,15 @@ struct SessionsView: View {
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     Button { showFoldersSheet = true } label: {
                         Image(systemName: store.sessionPrefs.folderPrefixes.isEmpty ? "folder" : "folder.fill")
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundStyle(store.sessionPrefs.folderPrefixes.isEmpty ? CodeckTheme.muted(scheme) : CodeckTheme.accentColor(scheme))
                     }
                     .accessibilityLabel("前缀目录分组与隐藏")
 
                     Button { showNewSession = true } label: {
-                        Image(systemName: "plus.circle.fill")
-                            .font(.title3)
+                        Image(systemName: "plus")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(CodeckTheme.ink(scheme))
                     }
                     .accessibilityLabel("新建会话")
                 }
@@ -182,11 +220,22 @@ struct SessionsView: View {
     }
 
     @ViewBuilder
-    private func sessionRowLink(_ session: CodeckSession, indented: Bool) -> some View {
+    private func sessionRowLink(_ session: CodeckSession, indented: Bool, index: Int?) -> some View {
         NavigationLink(value: session.name) {
-            SessionRowView(session: session)
-                .padding(.leading, indented ? 18 : 0)
+            HStack(spacing: 0) {
+                if indented {
+                    Rectangle()
+                        .fill(CodeckTheme.border(scheme))
+                        .frame(width: 1)
+                        .padding(.leading, 16)
+                        .padding(.trailing, 8)
+                }
+                SessionRowView(session: session, indexNumber: index)
+            }
         }
+        .listRowInsets(EdgeInsets(top: 2, leading: 10, bottom: 2, trailing: 14))
+        .listRowBackground(Color.clear)
+        .listRowSeparator(.hidden)
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
             Button(role: .destructive) {
                 sessionToClose = session
@@ -198,7 +247,7 @@ struct SessionsView: View {
             } label: {
                 Label("交接重置", systemImage: "arrow.triangle.2.circlepath")
             }
-            .tint(CodeckTheme.accent)
+            .tint(CodeckTheme.accentColor(scheme))
         }
     }
 
@@ -230,30 +279,29 @@ struct SessionsView: View {
                 Label("管理服务器", systemImage: "server.rack")
             }
         } label: {
-            HStack(spacing: 5) {
-                Circle()
-                    .fill(connectionDotColor)
-                    .frame(width: 8, height: 8)
+            HStack(spacing: 6) {
+                PresenceDot(color: connectionDotColor, size: 6.5)
                 Text(store.profile?.displayName ?? connectionLabel)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.primary)
+                    .font(CodeckTheme.ui(12, weight: .semibold))
+                    .foregroundStyle(CodeckTheme.ink(scheme))
                     .lineLimit(1)
-                    .frame(maxWidth: 135, alignment: .leading)
+                    .frame(maxWidth: 112, alignment: .leading)
                 Image(systemName: "chevron.down")
-                    .font(.system(size: 9, weight: .bold))
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 8.5, weight: .bold))
+                    .foregroundStyle(CodeckTheme.subtle(scheme))
             }
             .padding(.horizontal, 9)
             .padding(.vertical, 5)
-            .background(Color.secondary.opacity(0.14), in: Capsule())
+            .background(CodeckTheme.elevated(scheme), in: Capsule())
+            .overlay(Capsule().stroke(CodeckTheme.border(scheme), lineWidth: 1))
         }
     }
 
     private var connectionDotColor: Color {
         switch store.connectionState {
-        case .connected: return CodeckTheme.success
-        case .connecting: return CodeckTheme.warning
-        case .disconnected, .error: return CodeckTheme.danger
+        case .connected: return CodeckTheme.successColor(scheme)
+        case .connecting: return CodeckTheme.warningColor(scheme)
+        case .disconnected, .error: return CodeckTheme.dangerColor(scheme)
         }
     }
 
@@ -292,6 +340,7 @@ private struct SessionFolderRowView: View {
     let prefix: String
     let sessions: [CodeckSession]
     let isExpanded: Bool
+    @Environment(\.colorScheme) private var scheme
 
     private var workingCount: Int {
         sessions.filter { $0.effectiveExecutionState == "working" || $0.effectiveExecutionState == "background" }.count
@@ -306,54 +355,53 @@ private struct SessionFolderRowView: View {
     }
 
     private var folderDotColor: Color? {
-        if attentionCount > 0 { return CodeckTheme.danger }
-        if workingCount > 0 { return CodeckTheme.warning }
+        if attentionCount > 0 { return CodeckTheme.dangerColor(scheme) }
+        if workingCount > 0 { return CodeckTheme.warningColor(scheme) }
         return nil
     }
 
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
             Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-                .font(.caption.weight(.bold))
-                .foregroundStyle(.secondary)
-                .frame(width: 14)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(CodeckTheme.subtle(scheme))
+                .frame(width: 12)
 
             Image(systemName: isExpanded ? "folder.fill" : "folder")
-                .font(.body)
-                .foregroundStyle(CodeckTheme.accent)
+                .font(.system(size: 15, weight: .regular))
+                .foregroundStyle(isExpanded ? CodeckTheme.accentText(scheme) : CodeckTheme.muted(scheme))
+                .frame(width: 21)
 
-            VStack(alignment: .leading, spacing: 2) {
-                Text(prefix)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.primary)
-                if workingCount > 0 || attentionCount > 0 {
-                    let meta = [
-                        attentionCount > 0 ? "\(attentionCount) 待关注" : nil,
-                        workingCount > 0 ? "\(workingCount) 运行中" : nil,
-                    ].compactMap { $0 }.joined(separator: " · ")
-                    Text(meta)
-                        .font(.caption2)
-                        .foregroundStyle(attentionCount > 0 ? CodeckTheme.danger : CodeckTheme.warning)
-                }
-            }
+            Text(prefix)
+                .font(CodeckTheme.ui(13, weight: .semibold))
+                .foregroundStyle(isExpanded ? CodeckTheme.accentText(scheme) : CodeckTheme.ink(scheme))
+                .lineLimit(1)
 
-            Spacer()
+            Spacer(minLength: 4)
 
             if let dot = folderDotColor {
-                Circle()
-                    .fill(dot)
-                    .frame(width: 8, height: 8)
+                PresenceDot(color: dot, size: 6.5)
+                    .padding(.trailing, 2)
             }
 
-            PillBadge(text: "\(sessions.count)", color: .secondary)
+            Text("\(sessions.count)")
+                .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                .foregroundStyle(CodeckTheme.subtle(scheme))
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+                .background(CodeckTheme.elevated(scheme), in: Capsule())
+                .overlay(Capsule().stroke(CodeckTheme.border(scheme), lineWidth: 1))
         }
-        .padding(.vertical, 4)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 9)
+        .background(isExpanded ? CodeckTheme.elevated(scheme).opacity(0.6) : Color.clear, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
         .contentShape(Rectangle())
     }
 }
 
 private struct SessionRowView: View {
     let session: CodeckSession
+    let indexNumber: Int?
     @Environment(\.colorScheme) private var scheme
 
     private var needsAttention: Bool {
@@ -363,59 +411,84 @@ private struct SessionRowView: View {
     }
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 9) {
+            if let indexNumber {
+                Text("\(indexNumber)")
+                    .font(CodeckTheme.courier(10))
+                    .foregroundStyle(CodeckTheme.subtle(scheme))
+                    .frame(width: 16, alignment: .trailing)
+            }
+
             ZStack {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(CodeckTheme.elevated(scheme))
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(scheme == .dark ? Color.white.opacity(0.05) : Color.black.opacity(0.035))
                     .overlay(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .stroke(CodeckTheme.border(scheme), lineWidth: 1)
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .stroke(CodeckTheme.borderStrong(scheme), lineWidth: 1)
                     )
                 Text(CodeckTheme.providerGlyph(session.agent?.kind))
-                    .font(.system(size: 13, weight: .bold, design: .monospaced))
-                    .foregroundStyle(session.agent != nil ? CodeckTheme.accent : .secondary)
+                    .font(CodeckTheme.courier(11.5, bold: true))
+                    .foregroundStyle(scheme == .dark ? Color(red: 0.851, green: 0.851, blue: 0.863) : Color(red: 0.188, green: 0.188, blue: 0.200))
             }
-            .frame(width: 38, height: 38)
+            .frame(width: 30, height: 30)
 
             VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    Text(session.displayTitle)
-                        .font(.subheadline.weight(.semibold))
-                        .lineLimit(1)
-                    Spacer()
-                    Circle()
-                        .fill(CodeckTheme.statusColor(executionState: session.effectiveExecutionState, needsAttention: needsAttention))
-                        .frame(width: 8, height: 8)
-                }
+                Text(session.displayTitle)
+                    .font(CodeckTheme.ui(13.5, weight: .semibold))
+                    .foregroundStyle(CodeckTheme.ink(scheme))
+                    .lineLimit(1)
 
                 let subtitle = [
                     session.displayTitle != session.name ? session.name : CodeckTheme.providerName(session.agent?.kind),
-                    CodeckTheme.relativeTime(fromMs: session.activityAt ?? session.createdAt),
+                    statusSummaryText,
                 ].filter { !$0.isEmpty }.joined(separator: " · ")
 
                 Text(subtitle)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .font(CodeckTheme.ui(11.5))
+                    .foregroundStyle(CodeckTheme.muted(scheme))
                     .lineLimit(1)
 
                 if let cp = session.checkpoint, cp.stale != true {
                     let note = cp.progress?.needsUser?.isEmpty == false ? "等你回答：\(cp.progress!.needsUser!)" : (cp.progress?.current ?? cp.text ?? "")
                     if !note.isEmpty {
                         Text(note)
-                            .font(.caption2)
-                            .foregroundStyle(cp.progress?.needsUser?.isEmpty == false ? CodeckTheme.warning : .secondary)
+                            .font(CodeckTheme.ui(11))
+                            .foregroundStyle(cp.progress?.needsUser?.isEmpty == false ? CodeckTheme.warningColor(scheme) : CodeckTheme.subtle(scheme))
                             .lineLimit(1)
                     }
                 }
             }
+
+            Spacer(minLength: 4)
+
+            PresenceDot(
+                color: CodeckTheme.statusColor(
+                    executionState: session.effectiveExecutionState,
+                    needsAttention: needsAttention,
+                    scheme: scheme
+                ),
+                size: 7
+            )
         }
-        .padding(.vertical, 3)
+        .padding(.horizontal, 9)
+        .padding(.vertical, 8)
+    }
+
+    private var statusSummaryText: String {
+        switch session.effectiveExecutionState {
+        case "working": return "运行中"
+        case "background": return "后台运行"
+        default:
+            let rel = CodeckTheme.relativeTime(fromMs: session.activityAt ?? session.createdAt)
+            return rel.isEmpty ? "就绪" : rel
+        }
     }
 }
 
 private struct SessionFoldersSheet: View {
     @EnvironmentObject private var store: CodeckStore
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var scheme
 
     @State private var folderText = ""
     @State private var hiddenText = ""
@@ -441,12 +514,12 @@ private struct SessionFoldersSheet: View {
                                             Image(systemName: active ? "checkmark.circle.fill" : "plus.circle")
                                                 .font(.caption)
                                             Text("\(item.prefix) (\(item.count))")
-                                                .font(.caption.weight(.semibold))
+                                                .font(CodeckTheme.ui(12, weight: .semibold))
                                         }
-                                        .foregroundStyle(active ? .white : .primary)
+                                        .foregroundStyle(active ? .white : CodeckTheme.ink(scheme))
                                         .padding(.horizontal, 10)
                                         .padding(.vertical, 6)
-                                        .background(active ? CodeckTheme.accent : Color.secondary.opacity(0.15), in: Capsule())
+                                        .background(active ? CodeckTheme.accentColor(scheme) : CodeckTheme.elevated(scheme), in: Capsule())
                                     }
                                     .buttonStyle(.plain)
                                 }
@@ -460,7 +533,7 @@ private struct SessionFoldersSheet: View {
 
                 Section {
                     TextEditor(text: $folderText)
-                        .font(.system(.callout, design: .monospaced))
+                        .font(CodeckTheme.courier(14))
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .frame(minHeight: 88)
@@ -472,7 +545,7 @@ private struct SessionFoldersSheet: View {
 
                 Section {
                     TextEditor(text: $hiddenText)
-                        .font(.system(.callout, design: .monospaced))
+                        .font(CodeckTheme.courier(14))
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .frame(minHeight: 68)

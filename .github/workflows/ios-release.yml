@@ -118,8 +118,10 @@ jobs:
 
           notes = custom_notes or (
               f"Codeck iOS v{version} (Build {build})\n"
-              "- 修复 Markdown 表格在多行折行时出现的行高重叠/重影与表头缝隙问题，新增按内容自适应固定列宽与交替行底色\n"
-              "- 包含 v1.0.1 全部特性：多服务器源切换、按前缀折叠会话目录、Remote 对话排版、底部 `?`/`确认` 快捷栏、长会话防白屏与 Inbox 默认折叠/全部忽略"
+              "- 整体视觉与字体体系高度还原 Web Remote 模式（public/remote.css）：\n"
+              "  · 浅色模式采用纯白画布 #FFFFFF + 极简浅灰气泡 #F4F4F4 + 陶红强调色 #C2410C；深色模式采用经典终端灰 #2E3436 + 暖橙渐变气泡 #FF6B35\n"
+              "  · 精准还原 Courier New 等宽字体（用户输入/代码/图标/终端输出）与 14pt 紧凑正文 + 层次化 Markdown 标题/引用/无重影表格\n"
+              "  · 还原 Remote 悬浮圆角输入框、顶部双行会话/Provider 标题栏、圆形线框 `?` 与 `✓` 按钮，以及平铺侧栏风格的会话与前缀折叠目录"
           )
 
           current_entry = {
