@@ -109,6 +109,10 @@ test('documented CLI journey uses authenticated HTTPS/AgentHub and publishes a s
   assert.equal((await cli('session', 'checkpoint', 'research', '--record', record)).progress.sourceTurnId, 't1');
   await assert.rejects(cli('session', 'send', 'research', '--file', prompt));
   assert.equal(sends.length, 1);
+  await cli('session', 'send', 'research', '--file', prompt, '--allow-agy');
+  assert.equal(sends.length, 2);
+  assert.equal(sends[1].provider, 'agy');
+  assert.equal(sends[1].text, 'only this task\n$() is text');
   const taskFile = path.join(directory, 'task.json');
   await fs.writeFile(taskFile, JSON.stringify({ session: 'fixture', everyMinutes: 30, cwd: directory, check: ['/bin/true'], prompt: 'analyze' }));
   await cli('task', 'put', 'watch', '--file', taskFile);

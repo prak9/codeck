@@ -524,6 +524,34 @@ test('daily report proposals preserve page url via CLI and API while rejecting u
   );
   assert.equal(calls[0].body.url, '/pages/p17');
   assert.equal(calls[0].body.source, 'daily_report');
+
+  const invRes = await f.req('/proposals', 'POST', {
+    title: '2026-12-18 · NVIDIA 重要动态',
+    kind: 'finding',
+    source: 'invest_monitor',
+    sourceSession: 'invest-nvda',
+    summary: '触发信号与分析结论',
+  });
+  assert.equal(invRes.status, 201);
+  const inv = await invRes.json();
+  assert.equal(inv.dispatchConfig.sourceSession, 'invest-nvda');
+  const acceptedInv = await (await f.req(`/proposals/${inv.id}/accept`, 'POST', {})).json();
+  assert.equal(acceptedInv.proposal.dispatchConfig.sourceSession, 'invest-nvda');
+
+  const badSession = await f.req('/proposals', 'POST', {
+    title: '坏会话名',
+    kind: 'finding',
+    sourceSession: '../bad',
+  });
+  assert.equal(badSession.status, 400);
+
+  await runCodeck(
+    ['inbox', 'propose', 'NVDA 监控', '--kind', 'finding', '--source', 'invest_monitor', '--source-session', 'invest-nvda'],
+    {},
+    { request: async (_conn, endpoint, method, body) => { calls.push({ endpoint, method, body }); return { id: 'prop-nvda' }; } },
+  );
+  assert.equal(calls[1].body.sourceSession, 'invest-nvda');
+  assert.equal(calls[1].body.source, 'invest_monitor');
 });
 
 test('dismiss-all clears pending proposals, approvals, and nightly reviews without resurrecting older dates', async (t) => {

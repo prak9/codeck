@@ -40,7 +40,7 @@ export const CLI_HELP = `Codeck：复用现有服务、授权和会话
   codeck workfiles list NAME
   codeck workfiles add NAME --record FILE.json
   codeck session read NAME
-  codeck session send NAME --file PROMPT.txt
+  codeck session send NAME --file PROMPT.txt [--allow-agy]
   codeck session create NAME --provider codex --cwd /project [--worktree /path/to/new-worktree]
   codeck session handoff NAME [--to NEW_NAME] [--provider agy] [--cwd /project] [--note TEXT]
   codeck telegram list
@@ -74,7 +74,7 @@ export const CLI_HELP = `Codeck：复用现有服务、授权和会话
   codeck proposal accept ID
   codeck proposal reject ID
   codeck inbox list
-  codeck inbox propose TITLE [--kind task|finding] [--summary TEXT] [--prompt TEXT | --file PROMPT.txt] [--evidence TEXT] [--url URL] [--source SOURCE] [--provider codex|claude|qodercli] [--cwd /project] [--session NAME] [--bot NAME_OR_ID] [--dedupe-key KEY]
+  codeck inbox propose TITLE [--kind task|finding] [--summary TEXT] [--prompt TEXT | --file PROMPT.txt] [--evidence TEXT] [--url URL] [--source SOURCE] [--source-session NAME] [--provider codex|claude|qodercli] [--cwd /project] [--session NAME] [--bot NAME_OR_ID] [--dedupe-key KEY]
   codeck inbox accept ID [--note TEXT] [--provider codex|claude|qodercli] [--cwd /project] [--session NAME] [--prompt TEXT]
   codeck inbox dismiss ID [--note TEXT]
   codeck page list [--folder NAME|/]
@@ -122,17 +122,21 @@ export function clientRequest(connection, endpoint, method = 'GET', body) {
 export async function runCodeck(argv, connection, { request = clientRequest, rpc = sessionRpc } = {}) {
   const [area, action, ...args] = argv.filter(a => a !== '--json');
   const positional = [], options = {};
-  const allowed = new Set(['layout', 'folder', 'file', 'record', 'repo', 'commit', 'evidence', 'provider', 'worktree', 'cwd', 'title', 'id', 'source-key', 'session', 'purpose', 'telegram', 'revision', 'in', 'at', 'reason', 'to', 'note', 'ttl', 'out', 'kind', 'summary', 'prompt', 'bot', 'dedupe-key', 'url', 'source']);
+  const allowed = new Set(['layout', 'folder', 'file', 'record', 'repo', 'commit', 'evidence', 'provider', 'worktree', 'cwd', 'title', 'id', 'source-key', 'session', 'purpose', 'telegram', 'revision', 'in', 'at', 'reason', 'to', 'note', 'ttl', 'out', 'kind', 'summary', 'prompt', 'bot', 'dedupe-key', 'url', 'source', 'source-session', 'allow-agy']);
+  const booleanFlags = new Set(['allow-agy']);
   for (let i = 0; i < args.length; i++) {
     if (!args[i].startsWith('--')) { positional.push(args[i]); continue; }
-    const key = args[i].slice(2), value = args[++i];
-    if (!allowed.has(key) || !value || value.startsWith('--') || Object.hasOwn(options, key)) throw new Error('无效或重复的命令参数');
+    const key = args[i].slice(2);
+    if (!allowed.has(key) || Object.hasOwn(options, key)) throw new Error('无效或重复的命令参数');
+    if (booleanFlags.has(key)) { options[key] = true; continue; }
+    const value = args[++i];
+    if (!value || value.startsWith('--')) throw new Error('无效或重复的命令参数');
     options[key] = value;
   }
   const commandOptions = {
     'telegram:list': [], 'bot:list': [], 'bot:create': ['session', 'purpose'], 'bot:show': [],
     'bot:bind-telegram': ['telegram'], 'bot:unbind-telegram': ['telegram'],
-    'session:checkpoint': ['file', 'record'], 'session:list': [], 'session:read': [], 'session:send': ['file'], 'session:create': ['provider', 'cwd', 'worktree'], 'session:handoff': ['to', 'provider', 'cwd', 'note'],
+    'session:checkpoint': ['file', 'record'], 'session:list': [], 'session:read': [], 'session:send': ['file', 'allow-agy'], 'session:create': ['provider', 'cwd', 'worktree'], 'session:handoff': ['to', 'provider', 'cwd', 'note'],
     'workfiles:list': [], 'workfiles:add': ['record'],
     'history:search': ['provider'], 'history:context': [], 'history:link': ['repo', 'commit', 'provider'],
     'task:list': [], 'task:put': ['file'], 'task:remove': [],
@@ -142,7 +146,7 @@ export async function runCodeck(argv, connection, { request = clientRequest, rpc
     'entity:timeline': [],
     'proposal:list': [], 'proposal:accept': [], 'proposal:reject': [],
     'inbox:list': [],
-    'inbox:propose': ['kind', 'summary', 'prompt', 'file', 'evidence', 'url', 'source', 'provider', 'cwd', 'session', 'bot', 'dedupe-key'],
+    'inbox:propose': ['kind', 'summary', 'prompt', 'file', 'evidence', 'url', 'source', 'source-session', 'provider', 'cwd', 'session', 'bot', 'dedupe-key'],
     'inbox:accept': ['note', 'provider', 'cwd', 'session', 'prompt'],
     'inbox:dismiss': ['note'],
     'review:list': [], 'review:run': [], 'review:show': [], 'review:approve': ['id'], 'review:reject': ['id'],
@@ -178,7 +182,7 @@ export async function runCodeck(argv, connection, { request = clientRequest, rpc
       });
     }
     if (!['read', 'send', 'checkpoint'].includes(action)) throw new Error('未知 session 命令');
-    const target = sessionTarget((await call('/api/sessions')).sessions, name, { allowAgy: action !== 'send' });
+    const target = sessionTarget((await call('/api/sessions')).sessions, name, { allowAgy: action !== 'send' || Boolean(options['allow-agy']) });
     if (action === 'checkpoint') {
       if (Boolean(options.file) === Boolean(options.record)) throw new Error('进度需指定 --file NOTE.txt 或 --record NOTE.json');
       const value = options.record ? JSON.parse(await fs.readFile(options.record, 'utf8')) : { text: await fs.readFile(options.file, 'utf8') };
@@ -279,6 +283,7 @@ export async function runCodeck(argv, connection, { request = clientRequest, rpc
         source: options.source || 'cli',
         dispatchMode,
         ...(options.url ? { url: options.url } : {}),
+        ...(options['source-session'] ? { sourceSession: options['source-session'] } : {}),
         ...(options.bot ? { bot: options.bot } : {}),
         ...(options['dedupe-key'] ? { dedupeKey: options['dedupe-key'] } : {}),
         ...(hasProject ? { project: { provider: options.provider || 'codex', cwd: options.cwd || process.cwd() } } : {}),

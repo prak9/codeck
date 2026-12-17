@@ -150,6 +150,11 @@ export function createWorkstationInbox({
     }
     const linkUrl = normalizeOptionalLink(input.url ?? input.pageUrl);
     if (linkUrl) dispatchConfig = { ...dispatchConfig, url: linkUrl };
+    if (input.sourceSession != null && input.sourceSession !== '') {
+      const sourceSession = String(input.sourceSession).trim();
+      if (!validateSessionName(sourceSession)) throw workstationError(400, '关联会话名格式无效');
+      dispatchConfig = { ...dispatchConfig, sourceSession };
+    }
 
     const botId = resolveBotId(input.botId ?? input.bot);
     return workstation.createProposal({
@@ -186,6 +191,7 @@ export function createWorkstationInbox({
     let prompt = overrides.prompt !== undefined ? String(overrides.prompt).trim() : claimed.prompt;
     let dispatchConfig = claimed.dispatchConfig || {};
     const preservedUrl = claimed.dispatchConfig?.url || null;
+    const preservedSourceSession = claimed.dispatchConfig?.sourceSession || null;
     const decisionNote = overrides.note !== undefined ? overrides.note : null;
 
     let liveSessions = null;
@@ -216,6 +222,7 @@ export function createWorkstationInbox({
         dispatchConfig = {};
       }
       if (preservedUrl) dispatchConfig = { ...dispatchConfig, url: preservedUrl };
+      if (preservedSourceSession) dispatchConfig = { ...dispatchConfig, sourceSession: preservedSourceSession };
     } catch (error) {
       rollback(error);
     }
