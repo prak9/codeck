@@ -710,14 +710,17 @@ def extract_turn_reply(thread: dict) -> str:
         i for i in (last.get('items') or [])
         if i.get('type') == 'agentMessage' and isinstance(i.get('text'), str) and i.get('text').strip()
     ]
-    finals = [i for i in items if i.get('phase') == 'final_answer']
-    text = '\n\n'.join(i['text'].strip() for i in (finals or items)).strip()
-    if not text:
+    if not items:
         return ''
-    marker = re.search(r'【Inbox摘要】[：:\s]*(.+)', text, re.DOTALL)
+    finals = [i for i in items if i.get('phase') == 'final_answer']
+    # AGY threads often emit intermediate status messages before the final answer without a phase field;
+    # prefer explicit 【Inbox摘要】 anywhere in the turn, else take the final agentMessage.
+    combined = '\n\n'.join(i['text'].strip() for i in (finals or items)).strip()
+    marker = re.search(r'【Inbox摘要】[：:\s]*(.+)', combined, re.DOTALL)
     if marker:
         return marker.group(1).strip()[:1200]
-    return text[:1200]
+    chosen = (finals or items)[-1]['text'].strip()
+    return chosen[:1200]
 
 
 def dispatch_and_wait(session_name: str, live: dict, prompt: str, wait_seconds: int) -> tuple[str, str]:
@@ -752,25 +755,39 @@ def dispatch_and_wait(session_name: str, live: dict, prompt: str, wait_seconds: 
         return ('sent', '已发送至对应会话后台分析，点击下方按钮进入会话查看完整结果。')
 
     deadline = time.monotonic() + wait_seconds
-    time.sleep(8)
+    idle_stable = 0
+    last_reply = ''
+    time.sleep(10)
     while time.monotonic() < deadline:
         try:
             sessions_res = run_codeck(['session', 'list'], timeout=25)
             cur = next((s for s in (sessions_res.get('sessions') or []) if s['name'] == session_name), None)
             state = (cur or {}).get('executionState')
+            busy = state in ('working', 'background') or bool((cur or {}).get('hasRunningProcess'))
             read_res = run_codeck(['session', 'read', session_name], timeout=30)
             thread = read_res.get('thread') or {}
             turns = thread.get('turns') or []
             if len(turns) > before_turns:
+                reply = extract_turn_reply(thread)
+                if reply:
+                    last_reply = reply
                 last_status = str((turns[-1] or {}).get('status') or '')
-                if last_status in ('completed', 'failed', 'errored', 'interrupted') or state not in ('working', 'background'):
-                    reply = extract_turn_reply(thread)
-                    if reply:
+                if not busy and reply:
+                    if last_status in ('completed', 'failed', 'errored', 'interrupted') or '【Inbox摘要】' in '\n'.join(
+                        i.get('text', '') for i in (turns[-1].get('items') or []) if isinstance(i.get('text'), str)
+                    ):
                         return ('analyzed', reply)
+                    idle_stable += 1
+                    if idle_stable >= 2:
+                        return ('analyzed', reply)
+                else:
+                    idle_stable = 0
         except Exception:
             pass
         time.sleep(10)
 
+    if last_reply:
+        return ('analyzed', last_reply)
     return ('timeout', '已发送至对应会话分析（仍在推理中），点击「打开会话」查看完整分析结果。')
 
 
