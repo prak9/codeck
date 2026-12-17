@@ -545,6 +545,15 @@ export async function renderInbox(host, { token, jump, jumpByName, openTask, onC
     const todoSection = el('section', null, 'ws-inbox-section');
     const todoHead = el('div', null, 'ws-inbox-section-head');
     todoHead.append(el('h3', `待处理（${data.counts.todos}）`));
+    const dismissibleCount = data.counts.proposals + data.counts.nightlyReviews + data.counts.approvals;
+    if (dismissibleCount > 0) {
+      todoHead.append(actionButton('全部忽略', async () => {
+        if (!window.confirm(`确认忽略当前全部 ${dismissibleCount} 项待处理提议、复盘与审批？`)) return;
+        const result = await request('/api/workstation/inbox/dismiss-all', 'POST', {});
+        showNotice(`已忽略 ${result.total ?? dismissibleCount} 项待处理事项。`, false);
+        await load();
+      }));
+    }
     todoSection.append(todoHead);
 
     const hasTodos = data.counts.todos > 0;

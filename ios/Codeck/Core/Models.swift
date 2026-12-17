@@ -225,6 +225,13 @@ struct ProposalAcceptResponse: Codable {
     let proposal: WorkstationProposal
 }
 
+struct InboxDismissAllResponse: Codable {
+    let dismissedProposals: Int?
+    let dismissedApprovals: Int?
+    let dismissedNightlyReviews: Int?
+    let total: Int?
+}
+
 struct NightlyReviewProposal: Codable, Identifiable {
     var id: String { "\(date)#\(proposalId)" }
     let date: String

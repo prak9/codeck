@@ -75,6 +75,9 @@ export function mountWorkstationActions(app, { ownerOnly, interactions, automati
     route('get', '/inbox', async (_req, res) => {
       res.json(await inbox.snapshot());
     });
+    route('post', '/inbox/dismiss-all', async (req, res) => {
+      res.json(await inbox.dismissAll(req.body || {}));
+    });
     route('get', '/proposals', (req, res) => {
       res.json({
         proposals: inbox.listProposals({

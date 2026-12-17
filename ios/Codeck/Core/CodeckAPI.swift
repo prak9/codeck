@@ -176,6 +176,10 @@ final class CodeckAPI {
         try await request(InboxSnapshot.self, path: "/api/workstation/inbox")
     }
 
+    func dismissAllInbox() async throws -> InboxDismissAllResponse {
+        try await request(InboxDismissAllResponse.self, path: "/api/workstation/inbox/dismiss-all", method: "POST", jsonBody: [:])
+    }
+
     func createProposal(body: [String: Any]) async throws -> WorkstationProposal {
         try await request(WorkstationProposal.self, path: "/api/workstation/proposals", method: "POST", jsonBody: body)
     }

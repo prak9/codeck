@@ -358,6 +358,58 @@ export function createWorkstationInbox({
     return workstation.dismissProposal(id, { note, now: now() });
   }
 
+  async function dismissAll({ note = 'Inbox 全部忽略' } = {}) {
+    const cleanNote = typeof note === 'string' && note.trim() ? note.trim().slice(0, 500) : 'Inbox 全部忽略';
+    const ts = now();
+    let dismissedProposals = 0;
+    const pendingProposals = workstation.listProposals({ statuses: ['pending', 'failed'], limit: 200 });
+    for (const item of pendingProposals) {
+      try {
+        workstation.dismissProposal(item.id, { note: cleanNote, now: ts });
+        dismissedProposals += 1;
+      } catch {}
+    }
+
+    let dismissedApprovals = 0;
+    if (alwaysOnStore) {
+      const pendingApprovals = alwaysOnStore.listApprovals({ status: 'pending', limit: 200 });
+      for (const apr of pendingApprovals) {
+        try {
+          const resolved = alwaysOnStore.resolveApproval(apr.id, { status: 'rejected', decisionNote: cleanNote, now: ts });
+          if (resolved) dismissedApprovals += 1;
+        } catch {}
+      }
+    }
+
+    let dismissedNightlyReviews = 0;
+    if (nightlyReviewStore) {
+      try {
+        const summaries = await nightlyReviewStore.list();
+        for (const entry of summaries) {
+          if (!entry?.pendingCount) continue;
+          if (typeof nightlyReviewStore.decideAll === 'function') {
+            const res = await nightlyReviewStore.decideAll(entry.date, 'rejected');
+            dismissedNightlyReviews += Number(res?.updated || 0);
+          } else if (typeof nightlyReviewStore.decide === 'function') {
+            const report = await nightlyReviewStore.get(entry.date);
+            for (const item of (report?.proposals || [])) {
+              if (item.status !== 'pending') continue;
+              await nightlyReviewStore.decide(entry.date, item.id, 'rejected');
+              dismissedNightlyReviews += 1;
+            }
+          }
+        }
+      } catch {}
+    }
+
+    return {
+      dismissedProposals,
+      dismissedApprovals,
+      dismissedNightlyReviews,
+      total: dismissedProposals + dismissedApprovals + dismissedNightlyReviews,
+    };
+  }
+
   function recoverInterruptedProposals() {
     const stuck = workstation.listProposals({ status: 'dispatching', limit: 200 });
     for (const item of stuck) {
@@ -378,8 +430,10 @@ export function createWorkstationInbox({
     if (!nightlyReviewStore) return [];
     try {
       const summaries = await nightlyReviewStore.list();
-      const latest = summaries.find(entry => entry.pendingCount > 0);
-      if (!latest) return [];
+      // Only surface pending items from the most recent nightly review so
+      // dismissing today's items never resurrects older historical dates.
+      const latest = summaries[0];
+      if (!latest || !latest.pendingCount) return [];
       const report = await nightlyReviewStore.get(latest.date);
       if (!report?.proposals?.length) return [];
       return report.proposals
@@ -500,6 +554,7 @@ export function createWorkstationInbox({
     createProposal,
     acceptProposal,
     dismissProposal,
+    dismissAll,
     recoverInterruptedProposals,
   };
 }

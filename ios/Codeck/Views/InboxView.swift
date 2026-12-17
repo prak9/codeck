@@ -5,6 +5,10 @@ struct InboxView: View {
     @Environment(\.colorScheme) private var scheme
 
     @State private var updateFilter: UpdateFilter = .all
+    @State private var todosExpanded = false
+    @State private var updatesExpanded = false
+    @State private var showDismissAllConfirm = false
+    @State private var isDismissingAll = false
     @State private var showNewProposal = false
     @State private var prefillProposal: ProposalDraft?
     @State private var adjustingProposal: WorkstationProposal?
@@ -79,6 +83,14 @@ struct InboxView: View {
                     }
                 }
             }
+            .alert("忽略全部待处理事项？", isPresented: $showDismissAllConfirm) {
+                Button("取消", role: .cancel) {}
+                Button("全部忽略", role: .destructive) {
+                    Task { await dismissAllPending() }
+                }
+            } message: {
+                Text("将忽略当前所有待处理提议、夜间复盘提案与风控审批（含历史未处理复盘），不会影响正在运行的会话。")
+            }
         }
     }
 
@@ -110,88 +122,158 @@ struct InboxView: View {
         }
     }
 
-    // MARK: - To-dos
+    // MARK: - To-dos (collapsed by default)
+
+    private func dismissibleCount(_ inbox: InboxSnapshot) -> Int {
+        inbox.counts.proposals + inbox.counts.nightlyReviews + inbox.counts.approvals
+    }
+
+    private func todoCollapsedSummary(_ inbox: InboxSnapshot) -> String {
+        if inbox.counts.todos == 0 { return "当前没有需要处理的事项" }
+        var parts: [String] = []
+        if inbox.counts.pending > 0 { parts.append("待回答 \(inbox.counts.pending)") }
+        if inbox.counts.approvals > 0 { parts.append("审批 \(inbox.counts.approvals)") }
+        if inbox.counts.proposals > 0 { parts.append("提议 \(inbox.counts.proposals)") }
+        if inbox.counts.nightlyReviews > 0 { parts.append("复盘 \(inbox.counts.nightlyReviews)") }
+        return parts.joined(separator: " · ")
+    }
 
     @ViewBuilder
     private func todosSection(_ inbox: InboxSnapshot) -> some View {
+        let canDismissAll = dismissibleCount(inbox) > 0
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("待处理")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                if inbox.counts.todos > 0 {
-                    PillBadge(text: "\(inbox.counts.todos)", color: CodeckTheme.accent)
-                }
-                Spacer()
-            }
-
-            if inbox.counts.todos == 0 {
-                HStack(spacing: 12) {
-                    Image(systemName: "checkmark.seal.fill")
-                        .font(.title2)
-                        .foregroundStyle(CodeckTheme.success)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("待办已清空")
-                            .font(.subheadline.weight(.semibold))
-                        Text("目前没有需要你批准、回答或决定的事项。")
-                            .font(.caption)
+            HStack(spacing: 8) {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        todosExpanded.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: todosExpanded ? "chevron.down" : "chevron.right")
+                            .font(.caption.weight(.semibold))
                             .foregroundStyle(.secondary)
+                            .frame(width: 14)
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 6) {
+                                Text("待处理")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(.primary)
+                                PillBadge(
+                                    text: "\(inbox.counts.todos)",
+                                    color: inbox.counts.todos > 0 ? CodeckTheme.accent : CodeckTheme.success
+                                )
+                            }
+                            if !todosExpanded {
+                                Text(todoCollapsedSummary(inbox))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                        Spacer(minLength: 4)
                     }
-                    Spacer()
+                    .contentShape(Rectangle())
                 }
-                .codeckCard()
-            } else {
-                ForEach(inbox.todos.interactions) { item in
-                    InteractionTodoCard(item: item, busy: busyId == item.id) { decision, answer in
-                        Task { await resolveInteraction(item, decision: decision, answer: answer) }
-                    } onOpenSession: {
-                        store.openSessionInChat(name: item.target.session)
+                .buttonStyle(.plain)
+
+                if canDismissAll {
+                    Button {
+                        showDismissAllConfirm = true
+                    } label: {
+                        if isDismissingAll {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Text("全部忽略")
+                                .font(.caption.weight(.semibold))
+                        }
                     }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(isDismissingAll)
                 }
+            }
+            .codeckCard()
 
-                ForEach(inbox.todos.approvals) { apr in
-                    ApprovalTodoCard(approval: apr, busy: busyId == apr.id) { decision in
-                        Task { await resolveRiskApproval(apr, decision: decision) }
+            if todosExpanded {
+                if inbox.counts.todos == 0 {
+                    HStack(spacing: 12) {
+                        Image(systemName: "checkmark.seal.fill")
+                            .font(.title2)
+                            .foregroundStyle(CodeckTheme.success)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("待办已清空")
+                                .font(.subheadline.weight(.semibold))
+                            Text("目前没有需要你批准、回答或决定的事项。")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
                     }
-                }
+                    .codeckCard()
+                } else {
+                    ForEach(inbox.todos.interactions) { item in
+                        InteractionTodoCard(item: item, busy: busyId == item.id) { decision, answer in
+                            Task { await resolveInteraction(item, decision: decision, answer: answer) }
+                        } onOpenSession: {
+                            store.openSessionInChat(name: item.target.session)
+                        }
+                    }
 
-                ForEach(inbox.todos.proposals) { prop in
-                    ProposalTodoCard(
-                        proposal: prop,
-                        busy: busyId == prop.id,
-                        onAccept: { Task { await acceptProposal(prop) } },
-                        onAdjust: { adjustingProposal = prop },
-                        onDismiss: { Task { await dismissProposal(prop) } }
-                    )
-                }
+                    ForEach(inbox.todos.approvals) { apr in
+                        ApprovalTodoCard(approval: apr, busy: busyId == apr.id) { decision in
+                            Task { await resolveRiskApproval(apr, decision: decision) }
+                        }
+                    }
 
-                ForEach(inbox.todos.nightlyReviews) { item in
-                    NightlyReviewTodoCard(
-                        item: item,
-                        busy: busyId == item.id,
-                        onConvert: {
-                            prefillProposal = ProposalDraft(
-                                title: "落实复盘 \(item.proposalId)：\(item.displayTarget)",
-                                kind: "task",
-                                summary: item.displaySuggestion,
-                                prompt: "根据夜间复盘提案（\(item.date) \(item.proposalId)）：\n- 建议落点：\(item.displayTarget)\n- 证据：\(item.displayEvidence)\n- 建议：\(item.displaySuggestion)\n请核对目标文件并实施最小、可验证的改进。",
-                                evidence: "\(item.date) · \(item.displayEvidence)",
-                                source: "nightly_review",
-                                dedupeKey: "nightly:\(item.date):\(item.proposalId)",
-                                nightlyDate: item.date,
-                                nightlyId: item.proposalId
-                            )
-                            showNewProposal = true
-                        },
-                        onApprove: { Task { await decideNightly(item, status: "approved") } },
-                        onReject: { Task { await decideNightly(item, status: "rejected") } }
-                    )
+                    ForEach(inbox.todos.proposals) { prop in
+                        ProposalTodoCard(
+                            proposal: prop,
+                            busy: busyId == prop.id,
+                            onAccept: { Task { await acceptProposal(prop) } },
+                            onAdjust: { adjustingProposal = prop },
+                            onDismiss: { Task { await dismissProposal(prop) } }
+                        )
+                    }
+
+                    ForEach(inbox.todos.nightlyReviews) { item in
+                        NightlyReviewTodoCard(
+                            item: item,
+                            busy: busyId == item.id,
+                            onConvert: {
+                                prefillProposal = ProposalDraft(
+                                    title: "落实复盘 \(item.proposalId)：\(item.displayTarget)",
+                                    kind: "task",
+                                    summary: item.displaySuggestion,
+                                    prompt: "根据夜间复盘提案（\(item.date) \(item.proposalId)）：\n- 建议落点：\(item.displayTarget)\n- 证据：\(item.displayEvidence)\n- 建议：\(item.displaySuggestion)\n请核对目标文件并实施最小、可验证的改进。",
+                                    evidence: "\(item.date) · \(item.displayEvidence)",
+                                    source: "nightly_review",
+                                    dedupeKey: "nightly:\(item.date):\(item.proposalId)",
+                                    nightlyDate: item.date,
+                                    nightlyId: item.proposalId
+                                )
+                                showNewProposal = true
+                            },
+                            onApprove: { Task { await decideNightly(item, status: "approved") } },
+                            onReject: { Task { await decideNightly(item, status: "rejected") } }
+                        )
+                    }
                 }
             }
         }
     }
 
-    // MARK: - Updates
+    // MARK: - Updates (collapsed by default)
+
+    private func updatesCollapsedSummary(_ inbox: InboxSnapshot) -> String {
+        if inbox.updates.isEmpty { return "暂无运行中的会话" }
+        let working = inbox.updates.filter { $0.executionState == "working" || $0.executionState == "background" }.count
+        let attention = inbox.updates.filter { !$0.needsUser.isEmpty || $0.attentionKind != nil }.count
+        var parts: [String] = []
+        if working > 0 { parts.append("进行中 \(working)") }
+        if attention > 0 { parts.append("待关注 \(attention)") }
+        parts.append("共 \(inbox.updates.count) 个会话")
+        return parts.joined(separator: " · ")
+    }
 
     @ViewBuilder
     private func updatesSection(_ inbox: InboxSnapshot) -> some View {
@@ -204,48 +286,74 @@ struct InboxView: View {
         }
 
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("后台动态")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                Spacer()
+            Button {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    updatesExpanded.toggle()
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: updatesExpanded ? "chevron.down" : "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 14)
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Text("后台动态")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.primary)
+                            PillBadge(text: "\(inbox.updates.count)", color: .secondary)
+                        }
+                        if !updatesExpanded {
+                            Text(updatesCollapsedSummary(inbox))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+                    Spacer()
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .codeckCard()
+
+            if updatesExpanded {
                 Picker("筛选", selection: $updateFilter) {
                     ForEach(UpdateFilter.allCases) { f in
                         Text(f.rawValue).tag(f)
                     }
                 }
                 .pickerStyle(.segmented)
-                .frame(maxWidth: 210)
-            }
 
-            if filtered.isEmpty {
-                Text(inbox.updates.isEmpty ? "暂无运行中的会话。" : "当前筛选下没有匹配的会话。")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .center)
-                    .padding(.vertical, 20)
-                    .codeckCard()
-            } else {
-                VStack(spacing: 0) {
-                    ForEach(Array(filtered.enumerated()), id: \.element.id) { index, update in
-                        Button {
-                            store.openSessionInChat(name: update.session)
-                        } label: {
-                            SessionUpdateRow(update: update)
-                        }
-                        .buttonStyle(.plain)
-                        if index < filtered.count - 1 {
-                            Divider().padding(.leading, 28)
+                if filtered.isEmpty {
+                    Text(inbox.updates.isEmpty ? "暂无运行中的会话。" : "当前筛选下没有匹配的会话。")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .center)
+                        .padding(.vertical, 20)
+                        .codeckCard()
+                } else {
+                    VStack(spacing: 0) {
+                        ForEach(Array(filtered.enumerated()), id: \.element.id) { index, update in
+                            Button {
+                                store.openSessionInChat(name: update.session)
+                            } label: {
+                                SessionUpdateRow(update: update)
+                            }
+                            .buttonStyle(.plain)
+                            if index < filtered.count - 1 {
+                                Divider().padding(.leading, 28)
+                            }
                         }
                     }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 6)
+                    .background(CodeckTheme.card(scheme), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .stroke(CodeckTheme.border(scheme), lineWidth: 1)
+                    )
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 6)
-                .background(CodeckTheme.card(scheme), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .stroke(CodeckTheme.border(scheme), lineWidth: 1)
-                )
             }
         }
     }
@@ -355,6 +463,19 @@ struct InboxView: View {
         defer { busyId = nil }
         do {
             try await store.api.decideNightlyReview(date: item.date, proposalId: item.proposalId, status: status)
+            await store.refreshInbox()
+        } catch {
+            store.bannerError = error.localizedDescription
+        }
+    }
+
+    private func dismissAllPending() async {
+        isDismissingAll = true
+        defer { isDismissingAll = false }
+        do {
+            let res = try await store.api.dismissAllInbox()
+            let total = res.total ?? 0
+            store.showNotice(total > 0 ? "已全部忽略 \(total) 项待处理事项。" : "没有可忽略的待处理事项。")
             await store.refreshInbox()
         } catch {
             store.bannerError = error.localizedDescription

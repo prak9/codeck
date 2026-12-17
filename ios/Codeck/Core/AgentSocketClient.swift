@@ -16,13 +16,15 @@ final class AgentSocketClient {
     private var generation = 0
     private var nextRequestId = 1
     private var pendingRequests: [Int: CheckedContinuation<[String: Any], Error>] = [:]
+    private var readyFlag = false
+    private var readyWaiters: [UUID: CheckedContinuation<Bool, Never>] = [:]
     private var heartbeatTask: Task<Void, Never>?
     private var reconnectTask: Task<Void, Never>?
     private var isStopped = true
 
     var onStateChange: (@MainActor (ConnectionState) -> Void)?
     var onSessionsSnapshot: (@MainActor ([CodeckSession]) -> Void)?
-    var onThreadSnapshot: (@MainActor (ThreadPayload) -> Void)?
+    var onThreadSnapshot: (@MainActor (ThreadPayload, String?) -> Void)?
     var onLiveEvent: (@MainActor (String, String, [String: Any]) -> Void)?
 
     init(tlsDelegate: CodeckTLSDelegate) {
@@ -39,12 +41,70 @@ final class AgentSocketClient {
     func disconnect() {
         isStopped = true
         generation += 1
+        setReady(false)
         reconnectTask?.cancel()
         heartbeatTask?.cancel()
         task?.cancel(with: .normalClosure, reason: nil)
         task = nil
         failAllPending(message: "连接已关闭")
+        resolveReadyWaiters(false)
         Task { @MainActor in onStateChange?(.disconnected) }
+    }
+
+    func waitUntilReady(timeoutSeconds: Double = 6.0) async -> Bool {
+        if isSocketReady() { return true }
+        if !isStopped, task == nil, profile != nil {
+            openSocket()
+        }
+        let waiterId = UUID()
+        return await withCheckedContinuation { continuation in
+            lock.lock()
+            if readyFlag {
+                lock.unlock()
+                continuation.resume(returning: true)
+                return
+            }
+            readyWaiters[waiterId] = continuation
+            lock.unlock()
+
+            Task { [weak self] in
+                try? await Task.sleep(nanoseconds: UInt64(max(0.2, timeoutSeconds) * 1_000_000_000))
+                self?.finishWaiter(id: waiterId, result: false)
+            }
+        }
+    }
+
+    private func isSocketReady() -> Bool {
+        lock.lock()
+        let ok = readyFlag && task != nil
+        lock.unlock()
+        return ok
+    }
+
+    private func setReady(_ value: Bool) {
+        lock.lock()
+        readyFlag = value
+        lock.unlock()
+        if value {
+            resolveReadyWaiters(true)
+        }
+    }
+
+    private func finishWaiter(id: UUID, result: Bool) {
+        lock.lock()
+        let waiter = readyWaiters.removeValue(forKey: id)
+        lock.unlock()
+        waiter?.resume(returning: result)
+    }
+
+    private func resolveReadyWaiters(_ result: Bool) {
+        lock.lock()
+        let copy = readyWaiters
+        readyWaiters.removeAll()
+        lock.unlock()
+        for (_, cont) in copy {
+            cont.resume(returning: result)
+        }
     }
 
     private func base64UrlToken(_ token: String) -> String {
@@ -58,6 +118,7 @@ final class AgentSocketClient {
         guard !isStopped, let profile else { return }
         generation += 1
         let currentGen = generation
+        setReady(false)
         heartbeatTask?.cancel()
         task?.cancel(with: .goingAway, reason: nil)
 
@@ -86,6 +147,7 @@ final class AgentSocketClient {
         Task { @MainActor in onStateChange?(.connecting) }
         let subprotocol = "codeck.\(base64UrlToken(profile.token))"
         let wsTask = urlSession!.webSocketTask(with: url, protocols: [subprotocol])
+        wsTask.maximumMessageSize = 16 * 1024 * 1024
         self.task = wsTask
         wsTask.resume()
         receiveLoop(task: wsTask, generation: currentGen)
@@ -123,7 +185,8 @@ final class AgentSocketClient {
                 }
                 self.receiveLoop(task: task, generation: generation)
             case .failure(let error):
-                self.failAllPending(message: "Agent 连接中断")
+                self.setReady(false)
+                self.failAllPending(message: "Agent 连接中断，正在重连…")
                 let desc = error.localizedDescription
                 Task { @MainActor in self.onStateChange?(.error(desc)) }
                 self.scheduleReconnect(generation: generation)
@@ -135,7 +198,7 @@ final class AgentSocketClient {
         guard !isStopped, self.generation == generation else { return }
         reconnectTask?.cancel()
         reconnectTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
             guard let self, !self.isStopped, self.generation == generation else { return }
             self.openSocket()
         }
@@ -159,6 +222,7 @@ final class AgentSocketClient {
         guard let type = json["type"] as? String else { return }
         if type == "pong" { return }
         if type == "ready" {
+            setReady(true)
             Task { @MainActor in self.onStateChange?(.connected) }
             return
         }
@@ -166,13 +230,19 @@ final class AgentSocketClient {
            let sessionsObj = snapshot["sessions"],
            let sessionsData = try? JSONSerialization.data(withJSONObject: sessionsObj),
            let decoded = try? JSONDecoder().decode([CodeckSession].self, from: sessionsData) {
+            if !isSocketReady() {
+                setReady(true)
+                Task { @MainActor in self.onStateChange?(.connected) }
+            }
             Task { @MainActor in self.onSessionsSnapshot?(decoded) }
             return
         }
         if type == "threadSnapshot", let threadDict = json["thread"] as? [String: Any] {
-            let targetProvider = ((json["target"] as? [String: Any])?["provider"] as? String) ?? "codex"
+            let targetDict = json["target"] as? [String: Any]
+            let targetProvider = (targetDict?["provider"] as? String) ?? "codex"
+            let targetSession = targetDict?["tmuxSession"] as? String
             let payload = ThreadParser.parseThread(threadDict, fallbackProvider: targetProvider)
-            Task { @MainActor in self.onThreadSnapshot?(payload) }
+            Task { @MainActor in self.onThreadSnapshot?(payload, targetSession) }
             return
         }
         if type == "event",
@@ -184,6 +254,12 @@ final class AgentSocketClient {
     }
 
     func sendRPC(type: String, payload: [String: Any]) async throws -> [String: Any] {
+        if !isSocketReady() {
+            let ready = await waitUntilReady(timeoutSeconds: 6.0)
+            guard ready else {
+                throw CodeckAPIError.transport("Agent 实时通道尚未就绪，请稍后重试")
+            }
+        }
         guard let task else { throw CodeckAPIError.transport("Agent 尚未连接") }
         let id = allocateRequestId()
         var body = payload

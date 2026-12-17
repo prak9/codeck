@@ -5,18 +5,18 @@ struct RootTabView: View {
 
     var body: some View {
         TabView(selection: $store.selectedTab) {
+            SessionsView()
+                .tabItem {
+                    Label("会话", systemImage: "bubble.left.and.bubble.right.fill")
+                }
+                .tag(RootTab.sessions)
+
             InboxView()
                 .tabItem {
                     Label("Inbox", systemImage: "tray.full.fill")
                 }
                 .badge(store.inbox?.counts.todos ?? 0)
                 .tag(RootTab.inbox)
-
-            SessionsView()
-                .tabItem {
-                    Label("会话", systemImage: "bubble.left.and.bubble.right.fill")
-                }
-                .tag(RootTab.sessions)
 
             WorkstationView()
                 .tabItem {

@@ -152,6 +152,7 @@ test('Unified Inbox aggregates todos, approvals, proposals, nightly reviews, and
     ['GET', '/inbox'],
     ['GET', '/proposals'],
     ['POST', '/proposals', { title: 'Sneaky', prompt: 'hi' }],
+    ['POST', '/inbox/dismiss-all', {}],
     ['POST', '/proposals/prop-x/accept', {}],
     ['POST', '/proposals/prop-x/dismiss', {}],
   ]) {
@@ -421,4 +422,74 @@ test('both terminal and remote views wire Inbox navigation and owner-only defaul
   assert.match(inboxJs, /\/api\/workstation\/proposals/);
   assert.match(workstationCss, /\.ws-inbox\s*\{/);
   assert.match(workstationCss, /\.ws-update-row\s*\{/);
+});
+
+test('dismiss-all clears pending proposals, approvals, and nightly reviews without resurrecting older dates', async (t) => {
+  const f = await createInboxFixture(t);
+  f.alwaysOnStore.createApproval({
+    scopeKey: 'butler',
+    sessionName: 'research',
+    summary: '公开分享页面',
+    action: { kind: 'page_share' },
+    risk: 'defer',
+  });
+  await f.nightlyReviewStore.run({ date: '2026-12-16', force: true });
+  await f.req('/proposals', 'POST', { title: '待处理任务 1', prompt: '执行', dispatchMode: 'none' });
+  await f.req('/proposals', 'POST', { title: '待处理发现 2', kind: 'finding', dispatchMode: 'none' });
+
+  const before = await (await f.req('/inbox')).json();
+  assert.equal(before.counts.proposals, 2);
+  assert.equal(before.counts.approvals, 1);
+  assert.ok(before.counts.nightlyReviews >= 1);
+
+  const dismissRes = await f.req('/inbox/dismiss-all', 'POST', {});
+  assert.equal(dismissRes.status, 200);
+  const dismissed = await dismissRes.json();
+  assert.equal(dismissed.dismissedProposals, 2);
+  assert.equal(dismissed.dismissedApprovals, 1);
+  assert.equal(dismissed.dismissedNightlyReviews, before.counts.nightlyReviews);
+  assert.equal(dismissed.total, 3 + before.counts.nightlyReviews);
+
+  const after = await (await f.req('/inbox')).json();
+  assert.equal(after.counts.proposals, 0);
+  assert.equal(after.counts.approvals, 0);
+  assert.equal(after.counts.nightlyReviews, 0);
+
+  // Verify clearing latest nightly review never digs up older dates
+  const multiReports = {
+    '2026-12-16': { date: '2026-12-16', generatedAt: '2026-12-16T15:00:00Z', proposals: [{ id: 'P1', status: 'pending', target: 'a', evidence: 'e', suggestion: 's' }] },
+    '2026-12-15': { date: '2026-12-15', generatedAt: '2026-12-15T15:00:00Z', proposals: [{ id: 'P1', status: 'pending', target: 'b', evidence: 'e', suggestion: 's' }] },
+  };
+  const multiDateInbox = createWorkstationInbox({
+    workstation: f.workstation,
+    interactions: { list: async () => [], pending: async () => [] },
+    nightlyReviewStore: {
+      async list() {
+        return Object.values(multiReports)
+          .sort((a, b) => b.date.localeCompare(a.date))
+          .map(r => ({ date: r.date, pendingCount: r.proposals.filter(p => p.status === 'pending').length }));
+      },
+      async get(date) { return multiReports[date] || null; },
+      async decideAll(date, status) {
+        let updated = 0;
+        for (const p of multiReports[date].proposals) {
+          if (p.status === 'pending') { p.status = status; updated += 1; }
+        }
+        return { date, updated };
+      },
+    },
+    send: async () => ({}),
+    create: async () => ({}),
+  });
+
+  assert.equal((await multiDateInbox.snapshot()).counts.nightlyReviews, 1);
+  // Reject only the latest date (2026-12-16): older date (2026-12-15) must NOT resurface
+  multiReports['2026-12-16'].proposals[0].status = 'rejected';
+  assert.equal((await multiDateInbox.snapshot()).counts.nightlyReviews, 0);
+
+  // Re-open 2026-12-16 and verify dismissAll clears both dates
+  multiReports['2026-12-16'].proposals[0].status = 'pending';
+  const resAll = await multiDateInbox.dismissAll();
+  assert.equal(resAll.dismissedNightlyReviews, 2);
+  assert.equal((await multiDateInbox.snapshot()).counts.nightlyReviews, 0);
 });

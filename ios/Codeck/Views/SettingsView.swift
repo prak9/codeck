@@ -6,26 +6,134 @@ struct SettingsView: View {
     @Environment(\.openURL) private var openURL
 
     @State private var checkingUpdate = false
-    @State private var showSignOutConfirm = false
+    @State private var showAddServer = false
+    @State private var editingServer: ServerProfile?
+    @State private var showSignOutAllConfirm = false
 
     var body: some View {
         NavigationStack {
             List {
+                serversSection
                 updateSection
-                connectionSection
                 preferencesSection
                 accountSection
             }
             .listStyle(.insetGrouped)
             .navigationTitle("设置")
-            .alert("退出当前服务器？", isPresented: $showSignOutConfirm) {
+            .sheet(isPresented: $showAddServer) {
+                ServerEditorSheet(editing: nil, switchImmediately: true)
+            }
+            .sheet(item: $editingServer) { srv in
+                ServerEditorSheet(editing: srv, switchImmediately: srv.id == store.activeProfileId)
+            }
+            .alert("清除全部服务器？", isPresented: $showSignOutAllConfirm) {
                 Button("取消", role: .cancel) {}
-                Button("退出并清除令牌", role: .destructive) {
-                    store.signOut()
+                Button("清除全部令牌", role: .destructive) {
+                    store.signOutAllServers()
                 }
             } message: {
-                Text("将清除本机钥匙串中的访问令牌与证书信任记录，不会影响服务器上的任何会话。")
+                Text("将清除本机钥匙串中保存的所有服务器与访问令牌，不会影响服务器上的任何会话。")
             }
+        }
+    }
+
+    // MARK: - Multi-Server Management
+
+    private var serversSection: some View {
+        Section {
+            ForEach(store.profiles) { srv in
+                let isActive = srv.id == store.activeProfileId
+                HStack(spacing: 12) {
+                    Button {
+                        if !isActive {
+                            store.switchServer(to: srv.id)
+                        }
+                    } label: {
+                        HStack(spacing: 12) {
+                            Image(systemName: isActive ? "checkmark.circle.fill" : "circle")
+                                .foregroundStyle(isActive ? CodeckTheme.accent : .secondary)
+                                .font(.body)
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(spacing: 6) {
+                                    Text(srv.displayName)
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(.primary)
+                                    if isActive {
+                                        PillBadge(text: "当前", color: CodeckTheme.accent)
+                                    }
+                                    if let sha = srv.pinnedCertSHA256, !sha.isEmpty {
+                                        Image(systemName: "lock.shield.fill")
+                                            .font(.caption2)
+                                            .foregroundStyle(CodeckTheme.success)
+                                    }
+                                }
+                                Text(srv.baseURL)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                            Spacer()
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        editingServer = srv
+                    } label: {
+                        Image(systemName: "pencil")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .padding(6)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("编辑 \(srv.displayName)")
+                }
+                .padding(.vertical, 2)
+                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                    Button(role: .destructive) {
+                        store.removeServer(id: srv.id)
+                    } label: {
+                        Label("删除", systemImage: "trash")
+                    }
+                    Button {
+                        editingServer = srv
+                    } label: {
+                        Label("编辑", systemImage: "pencil")
+                    }
+                    .tint(CodeckTheme.accent)
+                }
+            }
+
+            Button {
+                showAddServer = true
+            } label: {
+                Label("添加服务器源", systemImage: "plus.circle.fill")
+                    .foregroundStyle(CodeckTheme.accent)
+            }
+
+            if let profile = store.profile, let sha = profile.pinnedCertSHA256, !sha.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Label("当前服务器自签证书指纹", systemImage: "lock.shield.fill")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(CodeckTheme.success)
+                    Text(CodeckTLSDelegate.formatFingerprint(sha))
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                }
+            }
+
+            Button {
+                Task { await store.refreshAll() }
+                store.showNotice("已重新同步会话与收件箱。")
+            } label: {
+                Label("重新同步当前服务器状态", systemImage: "arrow.clockwise")
+            }
+        } header: {
+            Text("服务器源（支持多台切换）")
+        } footer: {
+            Text("点击任意服务器即可一键切换，也可在首页「会话」左上角随时切换服务器。")
         }
     }
 
@@ -84,7 +192,7 @@ struct SettingsView: View {
                     Button {
                         openURL(url)
                     } label: {
-                        Label("通过 SideStore 在线升级（推荐）", systemImage: "arrow.down.app.fill")
+                        Label("通过 SideStore 在线升级", systemImage: "arrow.down.app.fill")
                             .foregroundStyle(CodeckTheme.accent)
                     }
                 }
@@ -101,7 +209,7 @@ struct SettingsView: View {
                     Button {
                         openURL(url)
                     } label: {
-                        Label("直接下载 .ipa（TrollStore / 自签）", systemImage: "safari")
+                        Label("直接下载 .ipa（iloader / TrollStore）", systemImage: "safari")
                     }
                 }
 
@@ -116,40 +224,6 @@ struct SettingsView: View {
             }
         } header: {
             Text("在线升级")
-        } footer: {
-            Text("在 SideStore 添加 Codeck 更新源后，每次发版均可在手机端一键在线更新，并在 Wi-Fi 下自动续签。")
-        }
-    }
-
-    // MARK: - Server Connection
-
-    private var connectionSection: some View {
-        Section("服务器连接") {
-            if let profile = store.profile {
-                LabeledContent("地址") {
-                    Text(profile.baseURL)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-                if let sha = profile.pinnedCertSHA256, !sha.isEmpty {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Label("已绑定自签证书指纹", systemImage: "lock.shield.fill")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(CodeckTheme.success)
-                        Text(CodeckTLSDelegate.formatFingerprint(sha))
-                            .font(.system(size: 10, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                            .textSelection(.enabled)
-                    }
-                }
-            }
-            Button {
-                Task { await store.refreshAll() }
-                store.showNotice("已重新同步会话与收件箱。")
-            } label: {
-                Label("重新同步全部状态", systemImage: "arrow.clockwise")
-            }
         }
     }
 
@@ -173,9 +247,9 @@ struct SettingsView: View {
     private var accountSection: some View {
         Section {
             Button(role: .destructive) {
-                showSignOutConfirm = true
+                showSignOutAllConfirm = true
             } label: {
-                Label("断开并清除本机令牌", systemImage: "rectangle.portrait.and.arrow.right")
+                Label("断开并清除全部服务器令牌", systemImage: "rectangle.portrait.and.arrow.right")
             }
         }
     }

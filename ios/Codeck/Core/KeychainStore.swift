@@ -16,25 +16,135 @@ enum AppAppearance: String, CaseIterable, Identifiable, Codable {
     }
 }
 
-struct ServerProfile: Codable, Equatable {
+struct ServerProfile: Codable, Equatable, Identifiable {
+    let id: UUID
+    var name: String
     var baseURL: String
     var token: String
     var pinnedCertSHA256: String?
+
+    init(
+        id: UUID = UUID(),
+        name: String = "",
+        baseURL: String,
+        token: String,
+        pinnedCertSHA256: String? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.baseURL = baseURL
+        self.token = token
+        self.pinnedCertSHA256 = pinnedCertSHA256
+    }
+
+    var displayName: String {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty { return trimmed }
+        if let url = URL(string: baseURL), let host = url.host, !host.isEmpty {
+            return host
+        }
+        return baseURL
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = (try? container.decode(UUID.self, forKey: .id)) ?? UUID()
+        self.name = (try? container.decode(String.self, forKey: .name)) ?? ""
+        self.baseURL = try container.decode(String.self, forKey: .baseURL)
+        self.token = try container.decode(String.self, forKey: .token)
+        self.pinnedCertSHA256 = try? container.decodeIfPresent(String.self, forKey: .pinnedCertSHA256)
+    }
+}
+
+struct ServerVault: Codable, Equatable {
+    var profiles: [ServerProfile]
+    var activeId: UUID?
+
+    var activeProfile: ServerProfile? {
+        if let activeId, let match = profiles.first(where: { $0.id == activeId }) {
+            return match
+        }
+        return profiles.first
+    }
+}
+
+struct SessionOrganizationPrefs: Codable, Equatable {
+    var folderPrefixes: [String] = []
+    var hiddenPrefixes: [String] = []
+    var expandedFolders: [String] = []
+
+    static func normalize(_ raw: [String]) -> [String] {
+        var result: [String] = []
+        var seen = Set<String>()
+        for value in raw {
+            let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, !seen.contains(trimmed) else { continue }
+            seen.insert(trimmed)
+            result.append(trimmed)
+            if result.count >= 100 { break }
+        }
+        return result
+    }
+
+    static func parseMultiline(_ text: String) -> [String] {
+        normalize(text.components(separatedBy: .newlines))
+    }
 }
 
 final class KeychainStore {
     static let shared = KeychainStore()
     private let service = "com.codeck.ios.credentials"
-    private let profileAccount = "server-profile-v1"
+    private let legacyProfileAccount = "server-profile-v1"
+    private let vaultAccount = "server-vault-v2"
 
     private init() {}
 
-    func saveProfile(_ profile: ServerProfile) {
-        guard let data = try? JSONEncoder().encode(profile) else { return }
+    func saveVault(_ vault: ServerVault) {
+        guard let data = try? JSONEncoder().encode(vault) else { return }
+        writeData(data, account: vaultAccount)
+    }
+
+    func loadVault() -> ServerVault {
+        if let data = readData(account: vaultAccount),
+           let vault = try? JSONDecoder().decode(ServerVault.self, from: data) {
+            return vault
+        }
+        // Seamless upgrade from v1.0.0 single-profile Keychain item.
+        if let legacyData = readData(account: legacyProfileAccount),
+           let legacy = try? JSONDecoder().decode(ServerProfile.self, from: legacyData) {
+            let migrated = ServerVault(profiles: [legacy], activeId: legacy.id)
+            saveVault(migrated)
+            return migrated
+        }
+        return ServerVault(profiles: [], activeId: nil)
+    }
+
+    func clearAll() {
+        deleteData(account: vaultAccount)
+        deleteData(account: legacyProfileAccount)
+    }
+
+    func loadSessionPrefs(for serverId: UUID) -> SessionOrganizationPrefs {
+        let key = "codeck.sessionPrefs.\(serverId.uuidString)"
+        guard let data = UserDefaults.standard.data(forKey: key),
+              let prefs = try? JSONDecoder().decode(SessionOrganizationPrefs.self, from: data) else {
+            return SessionOrganizationPrefs()
+        }
+        return prefs
+    }
+
+    func saveSessionPrefs(_ prefs: SessionOrganizationPrefs, for serverId: UUID) {
+        let key = "codeck.sessionPrefs.\(serverId.uuidString)"
+        if let data = try? JSONEncoder().encode(prefs) {
+            UserDefaults.standard.set(data, forKey: key)
+        }
+    }
+
+    private func writeData(_ data: Data, account: String) {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
-            kSecAttrAccount as String: profileAccount,
+            kSecAttrAccount as String: account,
         ]
         SecItemDelete(query as CFDictionary)
         var attributes = query
@@ -43,25 +153,25 @@ final class KeychainStore {
         SecItemAdd(attributes as CFDictionary, nil)
     }
 
-    func loadProfile() -> ServerProfile? {
+    private func readData(account: String) -> Data? {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
-            kSecAttrAccount as String: profileAccount,
+            kSecAttrAccount as String: account,
             kSecReturnData as String: true,
             kSecMatchLimit as String: kSecMatchLimitOne,
         ]
         var result: AnyObject?
         let status = SecItemCopyMatching(query as CFDictionary, &result)
         guard status == errSecSuccess, let data = result as? Data else { return nil }
-        return try? JSONDecoder().decode(ServerProfile.self, from: data)
+        return data
     }
 
-    func clearProfile() {
+    private func deleteData(account: String) {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
-            kSecAttrAccount as String: profileAccount,
+            kSecAttrAccount as String: account,
         ]
         SecItemDelete(query as CFDictionary)
     }

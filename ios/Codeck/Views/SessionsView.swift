@@ -5,17 +5,32 @@ struct SessionsView: View {
 
     @State private var searchText = ""
     @State private var showNewSession = false
+    @State private var showFoldersSheet = false
+    @State private var showAddServerSheet = false
     @State private var navigationPath: [String] = []
     @State private var sessionToClose: CodeckSession?
 
+    private var visibilityResult: (visible: [CodeckSession], hiddenCount: Int) {
+        store.visibleAndHiddenSessions(from: store.sessions)
+    }
+
     private var filteredSessions: [CodeckSession] {
+        let base = visibilityResult.visible
         let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty else { return store.sessions }
-        return store.sessions.filter { s in
+        guard !q.isEmpty else { return base }
+        return base.filter { s in
             s.name.lowercased().contains(q)
             || s.displayTitle.lowercased().contains(q)
             || (s.agent?.kind.lowercased().contains(q) ?? false)
         }
+    }
+
+    private var groupedEntries: [SessionListEntry] {
+        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !q.isEmpty {
+            return filteredSessions.map { .session($0) }
+        }
+        return store.groupedSessions(from: filteredSessions)
     }
 
     var body: some View {
@@ -32,22 +47,63 @@ struct SessionsView: View {
                     )
                 } else {
                     List {
-                        ForEach(filteredSessions) { session in
-                            NavigationLink(value: session.name) {
-                                SessionRowView(session: session)
-                            }
-                            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                                Button(role: .destructive) {
-                                    sessionToClose = session
-                                } label: {
-                                    Label("关闭", systemImage: "xmark.circle")
-                                }
+                        if store.hasAvailableUpdate, let rel = store.releaseInfo, let v = rel.version {
+                            Section {
                                 Button {
-                                    Task { await handoff(session) }
+                                    store.selectedTab = .settings
                                 } label: {
-                                    Label("交接重置", systemImage: "arrow.triangle.2.circlepath")
+                                    HStack(spacing: 10) {
+                                        Image(systemName: "arrow.down.circle.fill")
+                                            .font(.title3)
+                                            .foregroundStyle(CodeckTheme.accent)
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text("发现新版本 v\(v)")
+                                                .font(.subheadline.weight(.semibold))
+                                                .foregroundStyle(.primary)
+                                            Text("点击前往「设置 → 在线升级」更新")
+                                                .font(.caption)
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        Spacer()
+                                        Image(systemName: "chevron.right")
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(.secondary)
+                                    }
                                 }
-                                .tint(CodeckTheme.accent)
+                            }
+                        }
+
+                        Section {
+                            ForEach(groupedEntries) { entry in
+                                switch entry {
+                                case .folder(let prefix, let folderSessions):
+                                    let isExpanded = store.isFolderExpanded(prefix)
+                                    Button {
+                                        withAnimation(.easeInOut(duration: 0.18)) {
+                                            store.toggleFolderExpanded(prefix)
+                                        }
+                                    } label: {
+                                        SessionFolderRowView(
+                                            prefix: prefix,
+                                            sessions: folderSessions,
+                                            isExpanded: isExpanded
+                                        )
+                                    }
+                                    .buttonStyle(.plain)
+
+                                    if isExpanded {
+                                        ForEach(folderSessions) { session in
+                                            sessionRowLink(session, indented: true)
+                                        }
+                                    }
+
+                                case .session(let session):
+                                    sessionRowLink(session, indented: false)
+                                }
+                            }
+                        } footer: {
+                            if visibilityResult.hiddenCount > 0 {
+                                Text("已按前缀隐藏 \(visibilityResult.hiddenCount) 个会话 · 点击右上角目录按钮可调整规则。")
                             }
                         }
                     }
@@ -57,7 +113,15 @@ struct SessionsView: View {
             .navigationTitle("会话")
             .searchable(text: $searchText, prompt: "搜索会话名称")
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItem(placement: .topBarLeading) {
+                    serverSwitcherMenu
+                }
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button { showFoldersSheet = true } label: {
+                        Image(systemName: store.sessionPrefs.folderPrefixes.isEmpty ? "folder" : "folder.fill")
+                    }
+                    .accessibilityLabel("前缀目录分组与隐藏")
+
                     Button { showNewSession = true } label: {
                         Image(systemName: "plus.circle.fill")
                             .font(.title3)
@@ -80,6 +144,12 @@ struct SessionsView: View {
                     }
                 }
             }
+            .sheet(isPresented: $showFoldersSheet) {
+                SessionFoldersSheet()
+            }
+            .sheet(isPresented: $showAddServerSheet) {
+                ServerEditorSheet(editing: nil, switchImmediately: true)
+            }
             .alert("关闭会话？", isPresented: Binding(
                 get: { sessionToClose != nil },
                 set: { if !$0 { sessionToClose = nil } }
@@ -99,12 +169,100 @@ struct SessionsView: View {
                 navigationPath = [newName]
                 store.activeSessionName = nil
             }
+            .onChange(of: store.activeProfileId) { _, _ in
+                navigationPath = []
+            }
             .onAppear {
                 if let pending = store.activeSessionName, !pending.isEmpty {
                     navigationPath = [pending]
                     store.activeSessionName = nil
                 }
             }
+        }
+    }
+
+    @ViewBuilder
+    private func sessionRowLink(_ session: CodeckSession, indented: Bool) -> some View {
+        NavigationLink(value: session.name) {
+            SessionRowView(session: session)
+                .padding(.leading, indented ? 18 : 0)
+        }
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            Button(role: .destructive) {
+                sessionToClose = session
+            } label: {
+                Label("关闭", systemImage: "xmark.circle")
+            }
+            Button {
+                Task { await handoff(session) }
+            } label: {
+                Label("交接重置", systemImage: "arrow.triangle.2.circlepath")
+            }
+            .tint(CodeckTheme.accent)
+        }
+    }
+
+    private var serverSwitcherMenu: some View {
+        Menu {
+            Section("切换服务器") {
+                ForEach(store.profiles) { srv in
+                    Button {
+                        store.switchServer(to: srv.id)
+                    } label: {
+                        HStack {
+                            Text(srv.displayName)
+                            if srv.id == store.activeProfileId {
+                                Image(systemName: "checkmark")
+                            }
+                        }
+                    }
+                }
+            }
+            Divider()
+            Button {
+                showAddServerSheet = true
+            } label: {
+                Label("添加新服务器…", systemImage: "plus.circle")
+            }
+            Button {
+                store.selectedTab = .settings
+            } label: {
+                Label("管理服务器", systemImage: "server.rack")
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Circle()
+                    .fill(connectionDotColor)
+                    .frame(width: 8, height: 8)
+                Text(store.profile?.displayName ?? connectionLabel)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .frame(maxWidth: 135, alignment: .leading)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 5)
+            .background(Color.secondary.opacity(0.14), in: Capsule())
+        }
+    }
+
+    private var connectionDotColor: Color {
+        switch store.connectionState {
+        case .connected: return CodeckTheme.success
+        case .connecting: return CodeckTheme.warning
+        case .disconnected, .error: return CodeckTheme.danger
+        }
+    }
+
+    private var connectionLabel: String {
+        switch store.connectionState {
+        case .connected: return "在线"
+        case .connecting: return "连接中"
+        case .disconnected: return "未连接"
+        case .error: return "重连中"
         }
     }
 
@@ -127,6 +285,70 @@ struct SessionsView: View {
         } catch {
             store.bannerError = error.localizedDescription
         }
+    }
+}
+
+private struct SessionFolderRowView: View {
+    let prefix: String
+    let sessions: [CodeckSession]
+    let isExpanded: Bool
+
+    private var workingCount: Int {
+        sessions.filter { $0.effectiveExecutionState == "working" || $0.effectiveExecutionState == "background" }.count
+    }
+
+    private var attentionCount: Int {
+        sessions.filter {
+            $0.agent?.question != nil
+            || ($0.checkpoint?.stale != true && !($0.checkpoint?.progress?.needsUser ?? "").isEmpty)
+            || $0.checkpoint?.attention?.kind == "failed"
+        }.count
+    }
+
+    private var folderDotColor: Color? {
+        if attentionCount > 0 { return CodeckTheme.danger }
+        if workingCount > 0 { return CodeckTheme.warning }
+        return nil
+    }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                .font(.caption.weight(.bold))
+                .foregroundStyle(.secondary)
+                .frame(width: 14)
+
+            Image(systemName: isExpanded ? "folder.fill" : "folder")
+                .font(.body)
+                .foregroundStyle(CodeckTheme.accent)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(prefix)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.primary)
+                if workingCount > 0 || attentionCount > 0 {
+                    let meta = [
+                        attentionCount > 0 ? "\(attentionCount) 待关注" : nil,
+                        workingCount > 0 ? "\(workingCount) 运行中" : nil,
+                    ].compactMap { $0 }.joined(separator: " · ")
+                    Text(meta)
+                        .font(.caption2)
+                        .foregroundStyle(attentionCount > 0 ? CodeckTheme.danger : CodeckTheme.warning)
+                }
+            }
+
+            Spacer()
+
+            if let dot = folderDotColor {
+                Circle()
+                    .fill(dot)
+                    .frame(width: 8, height: 8)
+            }
+
+            PillBadge(text: "\(sessions.count)", color: .secondary)
+        }
+        .padding(.vertical, 4)
+        .contentShape(Rectangle())
     }
 }
 
@@ -188,6 +410,109 @@ private struct SessionRowView: View {
             }
         }
         .padding(.vertical, 3)
+    }
+}
+
+private struct SessionFoldersSheet: View {
+    @EnvironmentObject private var store: CodeckStore
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var folderText = ""
+    @State private var hiddenText = ""
+
+    private var parsedFolders: [String] {
+        SessionOrganizationPrefs.parseMultiline(folderText)
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                let suggestions = store.suggestedFolderPrefixes()
+                if !suggestions.isEmpty {
+                    Section {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(suggestions) { item in
+                                    let active = parsedFolders.contains(item.prefix)
+                                    Button {
+                                        toggleSuggestion(item.prefix)
+                                    } label: {
+                                        HStack(spacing: 4) {
+                                            Image(systemName: active ? "checkmark.circle.fill" : "plus.circle")
+                                                .font(.caption)
+                                            Text("\(item.prefix) (\(item.count))")
+                                                .font(.caption.weight(.semibold))
+                                        }
+                                        .foregroundStyle(active ? .white : .primary)
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 6)
+                                        .background(active ? CodeckTheme.accent : Color.secondary.opacity(0.15), in: Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(.vertical, 2)
+                        }
+                    } header: {
+                        Text("检测到可折叠目录前缀（点选开关）")
+                    }
+                }
+
+                Section {
+                    TextEditor(text: $folderText)
+                        .font(.system(.callout, design: .monospaced))
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .frame(minHeight: 88)
+                } header: {
+                    Text("按前缀折叠到目录（每行一个前缀）")
+                } footer: {
+                    Text("与网页端规则一致：例如输入 invest-，所有以 invest- 开头的会话会归入同一可折叠目录，默认收起。")
+                }
+
+                Section {
+                    TextEditor(text: $hiddenText)
+                        .font(.system(.callout, design: .monospaced))
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .frame(minHeight: 68)
+                } header: {
+                    Text("隐藏会话前缀（可选，每行一个前缀）")
+                } footer: {
+                    Text("仅在当前设备的会话列表隐藏，不会关闭服务器上的会话。")
+                }
+            }
+            .navigationTitle("目录分组与隐藏")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("保存") {
+                        store.updateSessionPrefixes(
+                            folderPrefixes: SessionOrganizationPrefs.parseMultiline(folderText),
+                            hiddenPrefixes: SessionOrganizationPrefs.parseMultiline(hiddenText)
+                        )
+                        dismiss()
+                    }
+                }
+            }
+            .onAppear {
+                folderText = store.sessionPrefs.folderPrefixes.joined(separator: "\n")
+                hiddenText = store.sessionPrefs.hiddenPrefixes.joined(separator: "\n")
+            }
+        }
+    }
+
+    private func toggleSuggestion(_ prefix: String) {
+        var list = SessionOrganizationPrefs.parseMultiline(folderText)
+        if let idx = list.firstIndex(of: prefix) {
+            list.remove(at: idx)
+        } else {
+            list.append(prefix)
+        }
+        folderText = list.joined(separator: "\n")
     }
 }
 

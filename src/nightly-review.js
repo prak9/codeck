@@ -276,6 +276,24 @@ export function createNightlyReviewStore({
     return saveReport(report);
   }
 
+  async function decideAll(date, status) {
+    if (!['approved', 'rejected'].includes(status)) {
+      throw Object.assign(new Error('批量审批状态仅支持 approved / rejected'), { status: 400 });
+    }
+    const report = await get(date);
+    if (!report) return { date, updated: 0 };
+    let updated = 0;
+    const decidedAt = now().toISOString();
+    for (const item of report.proposals || []) {
+      if (item.status !== 'pending') continue;
+      item.status = status;
+      item.decidedAt = decidedAt;
+      updated += 1;
+    }
+    if (updated > 0) await saveReport(report);
+    return { date, updated };
+  }
+
   function startSchedule({
     hour = 23,
     minute = 0,
@@ -295,5 +313,5 @@ export function createNightlyReviewStore({
     };
   }
 
-  return { run, list, get, decide, startSchedule };
+  return { run, list, get, decide, decideAll, startSchedule };
 }
