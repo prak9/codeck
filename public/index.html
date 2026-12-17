@@ -26,7 +26,7 @@
   <link rel="stylesheet" href="/session-progress.css?v=1">
   <link rel="stylesheet" href="/workfiles.css?v=2">
   <link rel="stylesheet" href="/always-on-panel.css?v=2">
-  <link rel="stylesheet" href="/workstation.css?v=10">
+  <link rel="stylesheet" href="/workstation.css?v=11">
 </head>
 <body>
   <a class="skip-link" href="#workspace">跳到工作区</a>
@@ -59,8 +59,9 @@
       <div id="legacyStationEntry" hidden><button id="legacyStationButton" class="always-on-entry" type="button">个人行动台</button></div>
       <nav id="workstationNav" class="station-nav" aria-label="工作台" hidden>
         <details class="station-group">
-          <summary class="station-entry"><span class="station-chevron" aria-hidden="true"></span>工作台</summary>
+          <summary class="station-entry"><span class="station-chevron" aria-hidden="true"></span>工作台<span id="stationInboxBadge" class="station-badge" hidden></span></summary>
           <div class="station-entries">
+            <button id="inboxButton" class="station-entry" type="button" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 13V6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v7m-16 0h5l1.5 2h3L15 13h5m-16 0v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5"/></svg>Inbox<span id="inboxCountBadge" class="station-badge" hidden></span></button>
             <button id="alwaysOnButton" class="station-entry" data-tab="timers" type="button" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10V5H4v15h8M8 3v4m8-4v4M4 9h16"/><circle cx="17.5" cy="16.5" r="4.5"/><path d="M17.5 14v2.5l1.5 1"/></svg>Automations</button>
             <div class="station-bots-head"><button id="botsToggle" class="station-entry" type="button" aria-controls="stationBots" aria-expanded="false"><span class="station-chevron" aria-hidden="true"></span>Bots</button><button id="bindBotButton" class="station-plus" type="button" aria-label="绑定 Bot" title="绑定 Bot">＋</button></div>
             <div id="stationBots" class="station-bots" hidden></div>
@@ -217,6 +218,6 @@
   <script src="/vendor/fit/addon-fit.js"></script>
   <script src="/vendor/webgl/addon-webgl.js"></script>
   <script src="/vendor/web-links/addon-web-links.js"></script>
-    <script type="module" src="/app.js?v=199"></script>
+    <script type="module" src="/app.js?v=200"></script>
 </body>
 </html>

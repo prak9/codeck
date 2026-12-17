@@ -1,0 +1,610 @@
+const relativeTime = new Intl.RelativeTimeFormat('zh-CN', { numeric: 'auto' });
+
+const providerNames = {
+  codex: 'Codex',
+  claude: 'Claude',
+  qodercli: 'Qoder',
+  agy: 'AGY',
+  shell: 'Shell',
+};
+
+const reviewKindLabels = {
+  correction: '纠偏复盘',
+  repeated_ask: '重复交代',
+  skill_candidate: 'Skill 候选',
+};
+
+const dispatchStatusLabels = {
+  launched: '独立会话已启动',
+  submitted: '已投递到会话',
+  accepted: '已采纳',
+  unknown: '状态待核实',
+  failed: '派发失败',
+};
+
+function el(tag, text, className) {
+  const node = document.createElement(tag);
+  if (text != null) node.textContent = text;
+  if (className) node.className = className;
+  return node;
+}
+
+function field(label, input) {
+  const node = el('label', label);
+  input.setAttribute('aria-label', label);
+  node.append(input);
+  return node;
+}
+
+function option(text, value) {
+  const node = el('option', text);
+  node.value = value;
+  return node;
+}
+
+function formatAge(timestamp) {
+  if (!timestamp) return '';
+  const seconds = Math.round((timestamp - Date.now()) / 1000);
+  if (Math.abs(seconds) < 60) return '刚刚';
+  const minutes = Math.round(seconds / 60);
+  if (Math.abs(minutes) < 60) return relativeTime.format(minutes, 'minute');
+  const hours = Math.round(minutes / 60);
+  if (Math.abs(hours) < 24) return relativeTime.format(hours, 'hour');
+  return relativeTime.format(Math.round(hours / 24), 'day');
+}
+
+function formatDispatchSummary(proposal) {
+  const cfg = proposal.dispatchConfig || {};
+  if (proposal.dispatchMode === 'project') {
+    const provider = providerNames[cfg.provider] || cfg.provider || 'Agent';
+    return `派工：新建 ${provider} 独立会话 · ${cfg.cwd || '未指定目录'}`;
+  }
+  if (proposal.dispatchMode === 'session') {
+    return `派工：发送到会话 ${cfg.target?.session || '未指定'}`;
+  }
+  return proposal.kind === 'finding' ? '仅同步发现（可随时调整为派工任务）' : '暂未指定派工目标（仅标记采纳或展开调整派工）';
+}
+
+function dotTone(update) {
+  if (update.needsUser || update.attentionKind === 'question' || update.attentionKind === 'failed') return 'attention';
+  if (update.executionState === 'working' || update.executionState === 'background') return 'working';
+  return 'idle';
+}
+
+export async function renderInbox(host, { token, jump, jumpByName, openTask, onCountsChange }) {
+  const view = el('section', null, 'ws-inbox');
+  const toolbar = el('div', null, 'ws-inbox-toolbar');
+  const summaryLine = el('p', '正在加载收件箱…', 'station-meta');
+  const toolbarActions = el('div', null, 'station-actions');
+  toolbar.append(summaryLine, toolbarActions);
+  const notice = el('p', '', 'station-error');
+  notice.setAttribute('role', 'status');
+  notice.hidden = true;
+  const composerHost = el('div');
+  composerHost.hidden = true;
+  const content = el('div', null, 'ws-inbox-sections');
+  view.append(toolbar, notice, composerHost, content);
+  host.replaceChildren(view);
+
+  let generation = 0;
+  let updateFilter = 'all';
+  let latestData = null;
+
+  function showNotice(message, isError = true) {
+    notice.hidden = !message;
+    notice.textContent = message || '';
+    notice.className = isError ? 'station-error' : 'station-meta';
+  }
+
+  async function request(path, method = 'GET', data) {
+    const headers = { Authorization: 'Bearer ' + token() };
+    if (data !== undefined) headers['Content-Type'] = 'application/json';
+    const res = await fetch(path, {
+      method,
+      headers,
+      body: data === undefined ? undefined : JSON.stringify(data),
+      cache: 'no-store',
+    });
+    const json = res.status === 204 ? {} : await res.json();
+    if (!res.ok) throw new Error(json.error || `请求失败（${res.status}）`);
+    return json;
+  }
+
+  function actionButton(text, handler, className = '') {
+    const btn = el('button', text, className);
+    btn.type = 'button';
+    btn.addEventListener('click', async () => {
+      if (btn.disabled) return;
+      btn.disabled = true;
+      showNotice('');
+      try { await handler(btn); }
+      catch (error) { showNotice(error.message || '操作失败'); }
+      finally { btn.disabled = false; }
+    });
+    return btn;
+  }
+
+  function dispatchableSessions() {
+    return (latestData?.updates || []).filter(u =>
+      u.target && ['codex', 'claude', 'qodercli'].includes(u.provider),
+    );
+  }
+
+  function buildDispatchControls({ mode = 'project', provider = 'codex', cwd = '', target = null }) {
+    const wrap = el('div', null, 'ws-dispatch-fields');
+    const modeSelect = el('select');
+    modeSelect.append(
+      option('新建独立会话（按项目目录）', 'project'),
+      option('发送到已有运行中会话', 'session'),
+      option('仅记录采纳，不立即派工', 'none'),
+    );
+    modeSelect.value = mode;
+
+    const projectBox = el('div', null, 'ws-dispatch-sub');
+    const providerSelect = el('select');
+    providerSelect.append(option('Codex', 'codex'), option('Claude Code', 'claude'), option('Qoder CLI', 'qodercli'));
+    providerSelect.value = ['codex', 'claude', 'qodercli'].includes(provider) ? provider : 'codex';
+    const cwdInput = el('input');
+    cwdInput.placeholder = '/data/code/project';
+    cwdInput.value = cwd || '';
+    projectBox.append(field('执行 Agent', providerSelect), field('项目目录（绝对路径）', cwdInput));
+
+    const sessionBox = el('div', null, 'ws-dispatch-sub');
+    const sessionSelect = el('select');
+    const candidates = dispatchableSessions();
+    sessionSelect.append(option(candidates.length ? '选择运行中的 Agent 会话' : '暂无可派工的运行中会话', ''));
+    for (const item of candidates) {
+      const value = JSON.stringify(item.target);
+      const opt = option(`${item.session} · ${providerNames[item.provider] || item.provider}`, value);
+      sessionSelect.append(opt);
+      if (target && item.target.session === target.session && item.target.threadId === target.threadId) {
+        sessionSelect.value = value;
+      }
+    }
+    sessionBox.append(field('目标会话', sessionSelect));
+
+    const syncVisibility = () => {
+      projectBox.hidden = modeSelect.value !== 'project';
+      sessionBox.hidden = modeSelect.value !== 'session';
+    };
+    modeSelect.addEventListener('change', syncVisibility);
+    syncVisibility();
+
+    wrap.append(field('派工方式', modeSelect), projectBox, sessionBox);
+    return {
+      node: wrap,
+      read() {
+        const dispatchMode = modeSelect.value;
+        if (dispatchMode === 'project') {
+          return { dispatchMode, project: { provider: providerSelect.value, cwd: cwdInput.value.trim() } };
+        }
+        if (dispatchMode === 'session') {
+          if (!sessionSelect.value) throw new Error('请选择一个运行中的目标会话');
+          return { dispatchMode, target: JSON.parse(sessionSelect.value) };
+        }
+        return { dispatchMode: 'none' };
+      },
+    };
+  }
+
+  function openComposer(prefill = {}) {
+    composerHost.hidden = false;
+    const card = el('section', null, 'station-card ws-inbox-composer');
+    const head = el('div', null, 'ws-inbox-card-head');
+    head.append(el('strong', prefill.fromNightly ? '将夜间复盘转为派工提议' : '新建提议任务 / 发现'));
+    head.append(actionButton('收起', () => { composerHost.hidden = true; composerHost.replaceChildren(); }, 'station-secondary'));
+
+    const form = el('form');
+    const titleInput = el('input');
+    titleInput.required = true;
+    titleInput.maxLength = 256;
+    titleInput.placeholder = '例如：补齐并发测试并更新文档';
+    titleInput.value = prefill.title || '';
+
+    const kindSelect = el('select');
+    kindSelect.append(option('待批准任务（Proposed Task）', 'task'), option('发现（Finding）', 'finding'));
+    kindSelect.value = prefill.kind || 'task';
+
+    const summaryInput = el('textarea');
+    summaryInput.maxLength = 4000;
+    summaryInput.placeholder = '背景与目标说明（可选）';
+    summaryInput.value = prefill.summary || '';
+
+    const promptInput = el('textarea');
+    promptInput.maxLength = 12000;
+    promptInput.placeholder = '批准后将发送给 Agent 的具体执行指令';
+    promptInput.value = prefill.prompt || '';
+
+    const evidenceInput = el('input');
+    evidenceInput.maxLength = 4000;
+    evidenceInput.placeholder = '来源会话、日志或依据（可选）';
+    evidenceInput.value = prefill.evidence || '';
+
+    const defaultCwd = prefill.cwd || latestData?.updates?.find(u => u.cwd)?.cwd || '';
+    const dispatch = buildDispatchControls({
+      mode: prefill.dispatchMode || (defaultCwd ? 'project' : 'none'),
+      provider: prefill.provider || 'codex',
+      cwd: defaultCwd,
+    });
+
+    const saveBtn = el('button', '加入 Inbox', 'station-primary');
+    saveBtn.type = 'submit';
+    form.append(
+      field('标题', titleInput),
+      field('类型', kindSelect),
+      field('摘要', summaryInput),
+      field('执行提示词', promptInput),
+      field('依据 / 来源说明', evidenceInput),
+      dispatch.node,
+      saveBtn,
+    );
+    form.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      if (saveBtn.disabled) return;
+      saveBtn.disabled = true;
+      showNotice('');
+      try {
+        const dispatchPayload = dispatch.read();
+        await request('/api/workstation/proposals', 'POST', {
+          title: titleInput.value.trim(),
+          kind: kindSelect.value,
+          summary: summaryInput.value.trim(),
+          prompt: promptInput.value.trim(),
+          evidence: evidenceInput.value.trim(),
+          source: prefill.source || 'manual',
+          ...(prefill.dedupeKey ? { dedupeKey: prefill.dedupeKey } : {}),
+          ...dispatchPayload,
+        });
+        if (prefill.fromNightly) {
+          await request(`/api/nightly-reviews/${encodeURIComponent(prefill.fromNightly.date)}/decisions`, 'POST', {
+            id: prefill.fromNightly.id,
+            status: 'approved',
+          }).catch(() => {});
+        }
+        composerHost.hidden = true;
+        composerHost.replaceChildren();
+        await load();
+        showNotice('已添加到 Inbox 待处理列表。', false);
+      } catch (error) {
+        showNotice(error.message || '创建提议失败');
+      } finally {
+        saveBtn.disabled = false;
+      }
+    });
+
+    card.append(head, form);
+    composerHost.replaceChildren(card);
+    titleInput.focus();
+  }
+
+  function renderInteractionCard(item) {
+    const card = el('article', null, 'station-card ws-inbox-card');
+    const head = el('div', null, 'ws-inbox-card-head');
+    const meta = el('div', null, 'ws-inbox-title-wrap');
+    meta.append(
+      el('span', item.label || '待处理', 'ws-pill ws-pill-warn'),
+      el('strong', item.target?.session || '会话'),
+    );
+    const actions = el('div', null, 'station-actions');
+    const sendAnswer = async value => {
+      await request('/api/workstation/pending/answer', 'POST', { key: item.key, target: item.target, ...value });
+      await load();
+    };
+    if (!item.actionable) {
+      actions.append(actionButton('回到来源会话', () => jump(item.target, item.anchor || ''), 'station-primary'));
+    } else if (item.kind === 'approval') {
+      actions.append(
+        actionButton('允许', () => sendAnswer({ decision: 'accept' }), 'station-primary'),
+        actionButton('拒绝', () => sendAnswer({ decision: 'decline' }), 'station-secondary'),
+      );
+    } else if (item.options?.length) {
+      for (const opt of item.options) actions.append(actionButton(opt, () => sendAnswer({ answer: opt })));
+    }
+    head.append(meta, actions);
+    card.append(head, el('p', item.text, 'ws-inbox-body'));
+
+    if (item.actionable && item.kind !== 'approval' && !item.options?.length) {
+      const form = el('form', null, 'ws-inline-form');
+      const input = el('input');
+      input.required = true;
+      input.placeholder = '输入回答…';
+      const sendBtn = el('button', '发送回答', 'station-primary');
+      sendBtn.type = 'submit';
+      form.append(input, sendBtn);
+      form.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        if (sendBtn.disabled) return;
+        sendBtn.disabled = true;
+        try { await sendAnswer({ answer: input.value }); }
+        catch (error) { showNotice(error.message); }
+        finally { sendBtn.disabled = false; }
+      });
+      card.append(form);
+    }
+    if (item.actionable && item.target) {
+      const foot = el('div', null, 'ws-inbox-foot');
+      foot.append(actionButton('打开原会话', () => jump(item.target, item.anchor || ''), 'station-secondary'));
+      card.append(foot);
+    }
+    return card;
+  }
+
+  function renderApprovalCard(item) {
+    const card = el('article', null, 'station-card ws-inbox-card');
+    const head = el('div', null, 'ws-inbox-card-head');
+    const meta = el('div', null, 'ws-inbox-title-wrap');
+    meta.append(
+      el('span', '风控审批', 'ws-pill ws-pill-warn'),
+      el('strong', item.summary),
+    );
+    const actions = el('div', null, 'station-actions');
+    const resolve = async decision => {
+      await request(`/api/always-on/approvals/${encodeURIComponent(item.id)}/resolve`, 'POST', { decision });
+      await load();
+    };
+    actions.append(
+      actionButton('批准', () => resolve('approved'), 'station-primary'),
+      actionButton('拒绝', () => resolve('rejected'), 'station-secondary'),
+    );
+    head.append(meta, actions);
+    const sub = [item.sessionName || item.scopeKey, item.action?.kind, formatAge(item.createdAt)].filter(Boolean).join(' · ');
+    card.append(head, el('p', sub, 'station-meta'));
+    return card;
+  }
+
+  function renderProposalCard(proposal) {
+    const card = el('article', null, 'station-card ws-inbox-card ws-proposal-card');
+    const head = el('div', null, 'ws-inbox-card-head');
+    const titleWrap = el('div', null, 'ws-inbox-title-wrap');
+    const isFinding = proposal.kind === 'finding';
+    titleWrap.append(
+      el('span', isFinding ? '发现' : '待批准任务', 'ws-pill ' + (isFinding ? 'ws-pill-info' : 'ws-pill-accent')),
+      el('strong', proposal.title),
+    );
+    const actions = el('div', null, 'station-actions');
+    const primaryLabel = proposal.dispatchMode !== 'none'
+      ? (proposal.status === 'failed' ? '重试派工' : '批准并派工')
+      : (isFinding ? '知道了' : '批准');
+    if (proposal.status !== 'dispatching') {
+      actions.append(actionButton(primaryLabel, async () => {
+        const result = await request(`/api/workstation/proposals/${encodeURIComponent(proposal.id)}/accept`, 'POST', {});
+        await load();
+        const spawned = result.proposal?.dispatchResult?.sessionName;
+        if (spawned) showNotice(`已批准并派工至会话 ${spawned}。`, false);
+        else showNotice(`已处理「${proposal.title}」。`, false);
+      }, 'station-primary'));
+      actions.append(actionButton('忽略', async () => {
+        await request(`/api/workstation/proposals/${encodeURIComponent(proposal.id)}/dismiss`, 'POST', {});
+        await load();
+      }, 'station-secondary'));
+    } else {
+      actions.append(el('span', '正在派发…', 'station-meta'));
+    }
+    head.append(titleWrap, actions);
+    card.append(head);
+
+    if (proposal.summary) card.append(el('p', proposal.summary, 'ws-inbox-body'));
+    if (proposal.evidence) card.append(el('p', `依据：${proposal.evidence}`, 'ws-inbox-evidence'));
+    if (proposal.status === 'failed' && proposal.dispatchResult?.error) {
+      card.append(el('p', `上次派发失败：${proposal.dispatchResult.error}`, 'station-error'));
+    }
+
+    const metaParts = [
+      formatDispatchSummary(proposal),
+      proposal.source && proposal.source !== 'manual' ? `来源 ${proposal.source}` : '',
+      `等待 ${formatAge(proposal.createdAt)}`,
+    ].filter(Boolean);
+    card.append(el('p', metaParts.join(' · '), 'station-meta'));
+
+    if (proposal.status !== 'dispatching') {
+      const adjust = el('details', null, 'ws-proposal-adjust');
+      adjust.append(el('summary', '查看 / 调整派工配置'));
+      const form = el('form');
+      const promptInput = el('textarea');
+      promptInput.value = proposal.prompt || '';
+      promptInput.placeholder = '执行提示词';
+      const dispatch = buildDispatchControls({
+        mode: proposal.dispatchMode || 'none',
+        provider: proposal.dispatchConfig?.provider || 'codex',
+        cwd: proposal.dispatchConfig?.cwd || latestData?.updates?.find(u => u.cwd)?.cwd || '',
+        target: proposal.dispatchConfig?.target || null,
+      });
+      const goBtn = el('button', '按此配置批准并派工', 'station-primary');
+      goBtn.type = 'submit';
+      form.append(field('执行提示词', promptInput), dispatch.node, goBtn);
+      form.addEventListener('submit', async (event) => {
+        event.preventDefault();
+        if (goBtn.disabled) return;
+        goBtn.disabled = true;
+        showNotice('');
+        try {
+          const override = dispatch.read();
+          const result = await request(`/api/workstation/proposals/${encodeURIComponent(proposal.id)}/accept`, 'POST', {
+            prompt: promptInput.value.trim(),
+            ...override,
+          });
+          await load();
+          const spawned = result.proposal?.dispatchResult?.sessionName;
+          if (spawned) showNotice(`已批准并派工至会话 ${spawned}。`, false);
+        } catch (error) {
+          showNotice(error.message || '派工失败');
+        } finally {
+          goBtn.disabled = false;
+        }
+      });
+      adjust.append(form);
+      card.append(adjust);
+    }
+    return card;
+  }
+
+  function renderNightlyCard(item) {
+    const card = el('article', null, 'station-card ws-inbox-card');
+    const head = el('div', null, 'ws-inbox-card-head');
+    const titleWrap = el('div', null, 'ws-inbox-title-wrap');
+    titleWrap.append(
+      el('span', reviewKindLabels[item.kind] || '夜间复盘', 'ws-pill'),
+      el('strong', `${item.date} · ${item.id} · ${item.target}`),
+    );
+    const actions = el('div', null, 'station-actions');
+    actions.append(
+      actionButton('转为派工任务', () => openComposer({
+        title: `落实复盘 ${item.id}：${item.target}`,
+        summary: item.suggestion,
+        evidence: `${item.date}（会话：${(item.sessions || []).join(', ')}）${item.evidence}`,
+        prompt: `根据夜间复盘提案（${item.date} ${item.id}）：\n- 建议落点：${item.target}\n- 证据：${item.evidence}\n- 建议：${item.suggestion}\n请先核对目标文件与上下文，再实施最小、可验证的改动。`,
+        source: 'nightly_review',
+        dedupeKey: `nightly:${item.date}:${item.id}`,
+        fromNightly: { date: item.date, id: item.id },
+      }), 'station-primary'),
+      actionButton('批准记录', async () => {
+        await request(`/api/nightly-reviews/${encodeURIComponent(item.date)}/decisions`, 'POST', { id: item.id, status: 'approved' });
+        await load();
+      }),
+      actionButton('忽略', async () => {
+        await request(`/api/nightly-reviews/${encodeURIComponent(item.date)}/decisions`, 'POST', { id: item.id, status: 'rejected' });
+        await load();
+      }, 'station-secondary'),
+    );
+    head.append(titleWrap, actions);
+    card.append(
+      head,
+      el('p', item.suggestion, 'ws-inbox-body'),
+      el('p', `证据：${item.evidence}`, 'ws-inbox-evidence'),
+      el('p', `来源会话：${(item.sessions || []).join(', ') || '—'}`, 'station-meta'),
+    );
+    return card;
+  }
+
+  function renderUpdateRow(update) {
+    const row = actionButton('', () => {
+      if (update.target) return jump(update.target, update.sourceTurnId ? `turn:${update.sourceTurnId}` : '');
+      return jumpByName(update.session);
+    }, 'ws-update-row');
+    const dot = el('span', '', `ws-update-dot ${dotTone(update)}`);
+    dot.setAttribute('aria-hidden', 'true');
+    const copy = el('div', null, 'ws-update-copy');
+    const line1 = el('div', null, 'ws-update-head');
+    line1.append(el('strong', update.session));
+    line1.append(el('span', providerNames[update.provider] || update.provider, 'ws-pill'));
+    const context = [update.bot?.name, update.task?.title].filter(Boolean).join(' · ');
+    if (context) line1.append(el('span', context, 'ws-update-context'));
+    line1.append(el('span', `${update.statusLabel}${update.activityAt ? ' · ' + formatAge(update.activityAt) : ''}`, 'ws-update-time'));
+
+    const text = update.needsUser
+      ? `待确认：${update.needsUser}`
+      : (update.summary || (update.cwd ? `目录：${update.cwd}` : '运行中，暂无进度摘要'));
+    copy.append(line1, el('p', text, 'ws-update-summary'));
+    if (update.nextStep && !update.needsUser) {
+      copy.append(el('p', `下一步：${update.nextStep}`, 'ws-update-next'));
+    }
+    row.append(dot, copy);
+    return row;
+  }
+
+  function renderRecentProposal(proposal) {
+    const row = el('div', null, 'ws-recent-row');
+    const info = el('div', null, 'ws-recent-info');
+    const statusText = proposal.status === 'dismissed'
+      ? '已忽略'
+      : (dispatchStatusLabels[proposal.dispatchResult?.status] || '已批准');
+    const meta = [
+      statusText,
+      proposal.dispatchResult?.sessionName ? `会话 ${proposal.dispatchResult.sessionName}` : '',
+      proposal.dispatchResult?.error || '',
+      formatAge(proposal.decidedAt || proposal.updatedAt),
+    ].filter(Boolean).join(' · ');
+    info.append(el('strong', proposal.title), el('span', meta, 'station-meta'));
+    const actions = el('div', null, 'station-actions');
+    if (proposal.dispatchResult?.target) {
+      actions.append(actionButton('打开执行会话', () => jump(proposal.dispatchResult.target)));
+    } else if (proposal.dispatchResult?.sessionName) {
+      actions.append(actionButton('打开执行会话', () => jumpByName(proposal.dispatchResult.sessionName)));
+    }
+    if (proposal.dispatchResult?.taskId && openTask) {
+      actions.append(actionButton('任务详情', () => openTask(proposal.dispatchResult.taskId), 'station-secondary'));
+    }
+    row.append(info, actions);
+    return row;
+  }
+
+  function paintData(data) {
+    latestData = data;
+    onCountsChange?.(data.counts);
+    summaryLine.textContent = data.counts.todos
+      ? `${data.counts.todos} 项待决定 · ${data.counts.updates} 个运行中会话`
+      : `待办已清空 · ${data.counts.updates} 个运行中会话`;
+    toolbarActions.replaceChildren(
+      actionButton('＋ 新建提议', () => openComposer(), 'station-primary'),
+      actionButton('刷新', () => load()),
+    );
+
+    content.replaceChildren();
+
+    // 1. To do's section
+    const todoSection = el('section', null, 'ws-inbox-section');
+    const todoHead = el('div', null, 'ws-inbox-section-head');
+    todoHead.append(el('h3', `待处理（${data.counts.todos}）`));
+    todoSection.append(todoHead);
+
+    const hasTodos = data.counts.todos > 0;
+    if (!hasTodos) {
+      todoSection.append(el('p', '当前没有需要你批准、回答或决定的事项。', 'station-empty'));
+    } else {
+      for (const item of data.todos.interactions) todoSection.append(renderInteractionCard(item));
+      for (const item of data.todos.approvals) todoSection.append(renderApprovalCard(item));
+      for (const item of data.todos.proposals) todoSection.append(renderProposalCard(item));
+      for (const item of data.todos.nightlyReviews) todoSection.append(renderNightlyCard(item));
+    }
+    content.append(todoSection);
+
+    // 2. Updates section
+    const updatesSection = el('section', null, 'ws-inbox-section');
+    const updatesHead = el('div', null, 'ws-inbox-section-head');
+    updatesHead.append(el('h3', `后台动态（${data.updates.length}）`));
+    const filters = el('div', null, 'ws-inbox-filters');
+    for (const [key, label] of [['all', '全部'], ['active', '进行中'], ['attention', '待关注']]) {
+      const btn = el('button', label, 'ws-filter-btn' + (updateFilter === key ? ' active' : ''));
+      btn.type = 'button';
+      btn.setAttribute('aria-pressed', String(updateFilter === key));
+      btn.addEventListener('click', () => { updateFilter = key; paintData(latestData); });
+      filters.append(btn);
+    }
+    updatesHead.append(filters);
+    updatesSection.append(updatesHead);
+
+    const filteredUpdates = data.updates.filter(u => {
+      if (updateFilter === 'active') return u.executionState === 'working' || u.executionState === 'background';
+      if (updateFilter === 'attention') return Boolean(u.needsUser || u.attentionKind);
+      return true;
+    });
+    if (!filteredUpdates.length) {
+      updatesSection.append(el('p', data.updates.length ? '当前筛选下没有匹配的会话。' : '暂无运行中的会话。', 'station-empty'));
+    } else {
+      const list = el('div', null, 'ws-updates-list');
+      for (const update of filteredUpdates) list.append(renderUpdateRow(update));
+      updatesSection.append(list);
+    }
+    content.append(updatesSection);
+
+    // 3. Recent decided proposals
+    if (data.recentProposals?.length) {
+      const recent = el('details', null, 'ws-inbox-recent');
+      recent.append(el('summary', `最近已处理提议（${data.recentProposals.length}）`));
+      const list = el('div', null, 'ws-recent-list');
+      for (const p of data.recentProposals) list.append(renderRecentProposal(p));
+      recent.append(list);
+      content.append(recent);
+    }
+  }
+
+  async function load() {
+    const ticket = ++generation;
+    const data = await request('/api/workstation/inbox');
+    if (ticket !== generation || !view.isConnected) return;
+    paintData(data);
+  }
+
+  await load();
+  return { refresh: load };
+}

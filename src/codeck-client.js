@@ -73,6 +73,10 @@ export const CLI_HELP = `Codeck：复用现有服务、授权和会话
   codeck proposal list
   codeck proposal accept ID
   codeck proposal reject ID
+  codeck inbox list
+  codeck inbox propose TITLE [--kind task|finding] [--summary TEXT] [--prompt TEXT | --file PROMPT.txt] [--evidence TEXT] [--provider codex|claude|qodercli] [--cwd /project] [--session NAME] [--bot NAME_OR_ID] [--dedupe-key KEY]
+  codeck inbox accept ID [--note TEXT] [--provider codex|claude|qodercli] [--cwd /project] [--session NAME] [--prompt TEXT]
+  codeck inbox dismiss ID [--note TEXT]
   codeck page list [--folder NAME|/]
   codeck page publish FILE.html --title TITLE [--layout report] [--folder NAME|/] [--id ID | --source-key KEY] [--session NAME] [--revision VERSION] [--evidence RECORD.json]
   codeck page share ID
@@ -118,7 +122,7 @@ export function clientRequest(connection, endpoint, method = 'GET', body) {
 export async function runCodeck(argv, connection, { request = clientRequest, rpc = sessionRpc } = {}) {
   const [area, action, ...args] = argv.filter(a => a !== '--json');
   const positional = [], options = {};
-  const allowed = new Set(['layout', 'folder', 'file', 'record', 'repo', 'commit', 'evidence', 'provider', 'worktree', 'cwd', 'title', 'id', 'source-key', 'session', 'purpose', 'telegram', 'revision', 'in', 'at', 'reason', 'to', 'note', 'ttl', 'out']);
+  const allowed = new Set(['layout', 'folder', 'file', 'record', 'repo', 'commit', 'evidence', 'provider', 'worktree', 'cwd', 'title', 'id', 'source-key', 'session', 'purpose', 'telegram', 'revision', 'in', 'at', 'reason', 'to', 'note', 'ttl', 'out', 'kind', 'summary', 'prompt', 'bot', 'dedupe-key']);
   for (let i = 0; i < args.length; i++) {
     if (!args[i].startsWith('--')) { positional.push(args[i]); continue; }
     const key = args[i].slice(2), value = args[++i];
@@ -137,6 +141,10 @@ export async function runCodeck(argv, connection, { request = clientRequest, rpc
     'blueprint:list': [], 'blueprint:get': [], 'blueprint:put': ['file'], 'blueprint:dry-run': [],
     'entity:timeline': [],
     'proposal:list': [], 'proposal:accept': [], 'proposal:reject': [],
+    'inbox:list': [],
+    'inbox:propose': ['kind', 'summary', 'prompt', 'file', 'evidence', 'provider', 'cwd', 'session', 'bot', 'dedupe-key'],
+    'inbox:accept': ['note', 'provider', 'cwd', 'session', 'prompt'],
+    'inbox:dismiss': ['note'],
     'review:list': [], 'review:run': [], 'review:show': [], 'review:approve': ['id'], 'review:reject': ['id'],
     'page:list': ['folder'], 'page:read': [], 'page:export': ['out'], 'page:publish': ['layout', 'folder', 'title', 'id', 'source-key', 'session', 'revision', 'evidence'], 'page:share': ['ttl'], 'page:revoke': [],
   }[area + ':' + action];
@@ -252,6 +260,49 @@ export async function runCodeck(argv, connection, { request = clientRequest, rpc
     }
     throw new Error('未知 proposal 命令');
   }
+  if (area === 'inbox') {
+    if (action === 'list') return call('/api/workstation/inbox');
+    if (action === 'propose') {
+      if (!name) throw new Error('请指定提议标题');
+      if (options.prompt && options.file) throw new Error('--prompt 与 --file 请只选一个');
+      const prompt = options.file ? await fs.readFile(options.file, 'utf8') : (options.prompt || '');
+      const hasProject = Boolean(options.provider || options.cwd);
+      const hasSession = Boolean(options.session);
+      if (hasProject && hasSession) throw new Error('--provider/--cwd 与 --session 请只选一种派工方式');
+      const dispatchMode = hasProject ? 'project' : hasSession ? 'session' : 'none';
+      return call('/api/workstation/proposals', 'POST', {
+        title: name,
+        kind: options.kind || 'task',
+        summary: options.summary || '',
+        prompt,
+        evidence: options.evidence || '',
+        source: 'cli',
+        dispatchMode,
+        ...(options.bot ? { bot: options.bot } : {}),
+        ...(options['dedupe-key'] ? { dedupeKey: options['dedupe-key'] } : {}),
+        ...(hasProject ? { project: { provider: options.provider || 'codex', cwd: options.cwd || process.cwd() } } : {}),
+        ...(hasSession ? { session: options.session } : {}),
+      });
+    }
+    if (!name) throw new Error('请指定提议 ID');
+    if (action === 'accept') {
+      const hasProject = Boolean(options.provider || options.cwd);
+      const hasSession = Boolean(options.session);
+      if (hasProject && hasSession) throw new Error('--provider/--cwd 与 --session 请只选一种派工方式');
+      return call(`/api/workstation/proposals/${encodeURIComponent(name)}/accept`, 'POST', {
+        ...(options.note ? { note: options.note } : {}),
+        ...(options.prompt ? { prompt: options.prompt } : {}),
+        ...(hasProject ? { dispatchMode: 'project', provider: options.provider, cwd: options.cwd } : {}),
+        ...(hasSession ? { dispatchMode: 'session', session: options.session } : {}),
+      });
+    }
+    if (action === 'dismiss') {
+      return call(`/api/workstation/proposals/${encodeURIComponent(name)}/dismiss`, 'POST', {
+        ...(options.note ? { note: options.note } : {}),
+      });
+    }
+    throw new Error('未知 inbox 命令');
+  }
   if (area === 'review') {
     if (action === 'list') return call('/api/nightly-reviews');
     if (action === 'run') return call('/api/nightly-reviews/run', 'POST', { ...(name ? { date: name } : {}), force: true });
@@ -314,6 +365,23 @@ export async function runCodeck(argv, connection, { request = clientRequest, rpc
 }
 
 export function formatClientResult(value) {
+  if (value.todos && value.updates && value.counts) {
+    const lines = [`Inbox：${value.counts.todos} 项待处理 · ${value.counts.updates} 个运行中会话`];
+    for (const item of value.todos.interactions || []) lines.push(`[${item.label}] ${item.target?.session || '-'}\t${item.text}`);
+    for (const item of value.todos.approvals || []) lines.push(`[审批] ${item.id}\t${item.summary}`);
+    for (const item of value.todos.proposals || []) lines.push(`[${item.kind === 'finding' ? '发现' : '提议'}] ${item.id}\t${item.title}\t${item.status}`);
+    for (const item of value.todos.nightlyReviews || []) lines.push(`[复盘 ${item.date}/${item.id}] ${item.target}\t${item.evidence}`);
+    if (value.updates.length) {
+      lines.push('', '动态：');
+      for (const u of value.updates) lines.push(`${u.session}\t${u.statusLabel}\t${u.summary || '运行中'}`);
+    }
+    return lines.join('\n');
+  }
+  if (value.proposal) {
+    const p = value.proposal;
+    const extra = p.dispatchResult?.sessionName ? ` → 会话 ${p.dispatchResult.sessionName}（${p.dispatchResult.status}）` : '';
+    return `${p.id}\t${p.status}\t${p.title}${extra}`;
+  }
   if (value.channels) return value.channels.map(c => `@${c.username}\t${c.id}\t${c.status}\t${c.botId || '未绑定'}`).join('\n') || '暂无已接入的 Telegram 机器人';
   if (value.bots) return value.bots.map(b => `${b.name}\t${b.target.session}\t${b.id}`).join('\n') || '暂无工作台 Bot';
   if (value.bot) {

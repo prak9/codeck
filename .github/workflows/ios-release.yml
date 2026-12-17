@@ -1,0 +1,215 @@
+name: Build & Release Codeck iOS
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'ios/**'
+      - '.github/workflows/ios-release.yml'
+    tags:
+      - 'ios-v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version (e.g. 1.0.1, defaults to project.yml MARKETING_VERSION)'
+        required: false
+        default: ''
+      publish_release:
+        description: 'Publish GitHub Release + AltStore/SideStore source'
+        required: false
+        type: boolean
+        default: true
+      changelog:
+        description: 'Release notes (optional)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  build-ios:
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve version metadata
+        id: meta
+        shell: bash
+        run: |
+          if [ -n "${{ inputs.version }}" ]; then
+            VERSION="${{ inputs.version }}"
+          elif [[ "${GITHUB_REF}" == refs/tags/ios-v* ]]; then
+            VERSION="${GITHUB_REF#refs/tags/ios-v}"
+          else
+            VERSION="$(grep -E 'MARKETING_VERSION:' ios/project.yml | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')"
+          fi
+          VERSION="${VERSION#v}"
+          BUILD_NUMBER="${GITHUB_RUN_NUMBER}"
+          TAG_NAME="ios-v${VERSION}"
+          PUBLISH="false"
+          if [[ "${GITHUB_REF}" == refs/tags/ios-v* ]] || [ "${{ inputs.publish_release }}" = "true" ]; then
+            PUBLISH="true"
+          fi
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "build=${BUILD_NUMBER}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG_NAME}" >> "$GITHUB_OUTPUT"
+          echo "publish=${PUBLISH}" >> "$GITHUB_OUTPUT"
+          echo "Resolved version=${VERSION} build=${BUILD_NUMBER} tag=${TAG_NAME} publish=${PUBLISH}"
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        working-directory: ios
+        run: xcodegen generate
+
+      - name: Build unsigned Release Codeck.app
+        run: |
+          xcodebuild \
+            -project ios/Codeck.xcodeproj \
+            -scheme Codeck \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath ios/build \
+            MARKETING_VERSION="${{ steps.meta.outputs.version }}" \
+            CURRENT_PROJECT_VERSION="${{ steps.meta.outputs.build }}" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            build
+
+      - name: Package ad-hoc signed IPA & AltStore/SideStore source
+        id: pkg
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          BUILD_NUMBER: ${{ steps.meta.outputs.build }}
+          TAG_NAME: ${{ steps.meta.outputs.tag }}
+          REPO: ${{ github.repository }}
+          CUSTOM_NOTES: ${{ inputs.changelog }}
+        run: |
+          set -euo pipefail
+          rm -rf dist
+          mkdir -p dist/Payload
+          cp -R ios/build/Build/Products/Release-iphoneos/Codeck.app dist/Payload/Codeck.app
+          codesign --force --deep --sign - dist/Payload/Codeck.app
+          (cd dist && zip -qr Codeck.ipa Payload)
+
+          export SIZE="$(stat -f%z dist/Codeck.ipa)"
+          export SHA256="$(shasum -a 256 dist/Codeck.ipa | awk '{print $1}')"
+          echo "size=${SIZE}" >> "$GITHUB_OUTPUT"
+          echo "sha256=${SHA256}" >> "$GITHUB_OUTPUT"
+
+          python3 - <<'PY'
+          import json, os, urllib.request
+          from datetime import datetime, timezone
+
+          repo = os.environ["REPO"]
+          version = os.environ["VERSION"]
+          build = os.environ["BUILD_NUMBER"]
+          tag = os.environ["TAG_NAME"]
+          size = int(os.environ["SIZE"])
+          sha256 = os.environ["SHA256"]
+          custom_notes = os.environ.get("CUSTOM_NOTES", "").strip()
+          now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+          notes = custom_notes or (
+              f"Codeck iOS v{version} (Build {build})\n"
+              "- 统一收件箱（Unified Inbox）：待回答、审批、Proposed Task 一键批准派工与后台动态\n"
+              "- 原生 SwiftUI 对话模式、语音听写、图片/文件上传与内置完整终端\n"
+              "- 自签 TLS 证书指纹绑定、钥匙串安全存储、Face ID 锁与在线更新中心"
+          )
+
+          current_entry = {
+              "version": version,
+              "buildVersion": str(build),
+              "date": now_iso,
+              "localizedDescription": notes,
+              "downloadURL": f"https://github.com/{repo}/releases/download/{tag}/Codeck.ipa",
+              "size": size,
+              "minOSVersion": "17.0",
+              "sha256": sha256,
+          }
+
+          versions = [current_entry]
+          try:
+              req = urllib.request.Request(
+                  f"https://github.com/{repo}/releases/latest/download/altstore-source.json",
+                  headers={"User-Agent": "codeck-ios-ci"},
+              )
+              with urllib.request.urlopen(req, timeout=8) as resp:
+                  prev = json.loads(resp.read().decode("utf-8"))
+                  for item in prev.get("apps", [{}])[0].get("versions", []):
+                      if item.get("version") == version and str(item.get("buildVersion")) == str(build):
+                          continue
+                      versions.append(item)
+          except Exception:
+              pass
+
+          icon_url = f"https://raw.githubusercontent.com/{repo}/main/public/app-icon.png"
+          source = {
+              "name": "Codeck iOS",
+              "subtitle": "Server Agent Desktop for iOS",
+              "description": "Native SwiftUI client for Codeck — Unified Inbox, Remote Agent Chat, Approvals, and Workstation.",
+              "iconURL": icon_url,
+              "tintColor": "#FF6B35",
+              "website": f"https://github.com/{repo}",
+              "apps": [
+                  {
+                      "name": "Codeck",
+                      "bundleIdentifier": "com.codeck.ios",
+                      "developerName": "Codeck",
+                      "subtitle": "远程管理你的 Agent 会话与收件箱",
+                      "localizedDescription": "Codeck 原生 SwiftUI iOS 客户端：随时在手机上查看统一收件箱（Inbox）、一键批准派工、与 Codex / Claude Code / Qoder / AGY 对话、处理审批与查看发布页面。",
+                      "iconURL": icon_url,
+                      "tintColor": "#FF6B35",
+                      "category": "developer",
+                      "versions": versions[:15],
+                  }
+              ],
+              "news": [],
+          }
+
+          with open("dist/altstore-source.json", "w", encoding="utf-8") as f:
+              json.dump(source, f, ensure_ascii=False, indent=2)
+
+          release_notes = (
+              f"## Codeck iOS v{version}\n\n"
+              f"- Build: {build}\n"
+              f"- SHA256: `{sha256}`\n"
+              f"- Min iOS: 17.0\n\n"
+              f"### 更新内容\n{notes}\n\n"
+              f"### 在线安装与升级\n"
+              f"- SideStore / AltStore 更新源：`https://github.com/{repo}/releases/latest/download/altstore-source.json`\n"
+              f"- 直接下载 IPA：`https://github.com/{repo}/releases/download/{tag}/Codeck.ipa`\n"
+          )
+          with open("dist/release-notes.md", "w", encoding="utf-8") as f:
+              f.write(release_notes)
+          PY
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: codeck-ios-${{ steps.meta.outputs.version }}-b${{ steps.meta.outputs.build }}
+          path: |
+            dist/Codeck.ipa
+            dist/altstore-source.json
+
+      - name: Publish GitHub Release
+        if: steps.meta.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ steps.meta.outputs.tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            gh release upload "$TAG_NAME" dist/Codeck.ipa dist/altstore-source.json --clobber
+            gh release edit "$TAG_NAME" --notes-file dist/release-notes.md --title "Codeck iOS v${VERSION}"
+          else
+            gh release create "$TAG_NAME" dist/Codeck.ipa dist/altstore-source.json \
+              --title "Codeck iOS v${VERSION}" \
+              --notes-file dist/release-notes.md
+          fi

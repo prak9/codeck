@@ -2,7 +2,7 @@ import { bindWorkfiles, uploadWorkContext } from './workfiles.js?v=3';
 import { renderSessionProgress } from './session-progress.js?v=1';
 import { bindHistorySearch } from './history-search.js?v=1';
 import { bindAlwaysOnPanel } from './always-on-panel.js?v=4';
-import { bindWorkstation, sameWorkstationTarget, workstationTarget } from './workstation.js?v=15';
+import { bindWorkstation, sameWorkstationTarget, workstationTarget } from './workstation.js?v=16';
 import { turnStatusLabel, executionLabel, checkpointLabel } from './execution-status.js?v=3';
 import { filterSessionNames } from './session-search.js?v=1';
 import { CONTINUE_PROMPT } from './continue-prompt.js?v=3';
@@ -3861,12 +3861,19 @@ workstation = bindWorkstation({
     agent: { kind: thread.provider, id: thread.id.startsWith('tmux:') ? '' : thread.id }, checkpoint: thread.tmux?.checkpoint })),
   active: () => ({ target: workstationTarget(currentWorkfilesTarget()) }),
   openSession: async (target, anchor) => {
-    const match = state.threads.find(thread => sameWorkstationTarget({
-      session: thread.tmux?.name, createdAt: thread.tmux?.createdAt, provider: thread.provider,
-      threadId: thread.id.startsWith('tmux:') ? '' : thread.id,
-    }, target));
+    const findMatch = () => state.threads.find(thread => target.threadId
+      ? sameWorkstationTarget({
+        session: thread.tmux?.name, createdAt: thread.tmux?.createdAt, provider: thread.provider,
+        threadId: thread.id.startsWith('tmux:') ? '' : thread.id,
+      }, target)
+      : (thread.tmux?.name === target.session && thread.tmux?.createdAt === target.createdAt));
+    let match = findMatch();
+    if (!match) {
+      await loadThreads({ quiet: true }).catch(() => {});
+      match = findMatch();
+    }
     if (!match) throw new Error('来源会话已变化，请刷新会话列表。');
-    if (!sameWorkstationTarget(workstationTarget(currentWorkfilesTarget()), target)) await openListedThread(match);
+    if (!target.threadId || !sameWorkstationTarget(workstationTarget(currentWorkfilesTarget()), target)) await openListedThread(match);
     if (!anchor?.startsWith('turn:')) return;
     await revealSourceTurn(target, anchor.slice(5));
   },

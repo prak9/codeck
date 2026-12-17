@@ -1,5 +1,6 @@
 import { reconcileChildOrder } from './keyed-children.js?v=1';
 import { renderAutomations, workstationRunLabel } from './workstation-automations.js?v=4';
+import { renderInbox } from './workstation-inbox.js?v=1';
 
 const base = '/api/workstation';
 const statuses = { planned: '待开始', active: '进行中', delivered: '已交付', stopped: '已停止' };
@@ -52,6 +53,9 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
   let route = null, opener = null, revision = 0, inflight, loaded = false, pendingRead = 0;
   const expanded = new Set(), inerted = new Set();
   const legacy = new URLSearchParams(location.search).get('workstation') === 'legacy';
+  const inboxButton = document.getElementById('inboxButton');
+  const inboxCountBadge = document.getElementById('inboxCountBadge');
+  const stationInboxBadge = document.getElementById('stationInboxBadge');
   const automationButton = document.getElementById('alwaysOnButton');
   const pageKey = Math.random().toString(36).slice(2);
   let depth = 0;
@@ -82,6 +86,28 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
 
   function action(text, fn, style) {
     return button(text, control => withAction(control, () => fn(control)), style);
+  }
+
+  function updateInboxBadges(counts) {
+    const total = Number(counts?.todos) || 0;
+    const label = total > 99 ? '99+' : String(total);
+    for (const badge of [inboxCountBadge, stationInboxBadge]) {
+      if (!badge) continue;
+      badge.hidden = total <= 0;
+      badge.textContent = total > 0 ? label : '';
+    }
+  }
+
+  let inboxPollInflight = null;
+  function refreshInboxCounts() {
+    if (inboxPollInflight) return inboxPollInflight;
+    const owner = generation;
+    const job = request(base + '/inbox').then(data => {
+      if (owner !== generation) return;
+      updateInboxBadges(data.counts);
+    }).catch(() => {}).finally(() => { if (inboxPollInflight === job) inboxPollInflight = null; });
+    inboxPollInflight = job;
+    return job;
   }
 
   function refresh() {
@@ -179,10 +205,28 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
     }
   }
 
+  async function jumpByName(sessionName) {
+    const current = revision;
+    const found = (await freshSessions()).find(session => session.name === sessionName);
+    if (current !== revision) return;
+    if (!found) throw new Error('会话尚未就绪或已结束，请刷新会话列表。');
+    const fullTarget = workstationTarget(found);
+    if (fullTarget) return jump(fullTarget);
+    const previous = route, trigger = opener;
+    await close();
+    try {
+      await openSession({ session: found.name, createdAt: found.createdAt, provider: found.agent?.kind || 'shell', threadId: '' }, '');
+    } catch (e) {
+      if (!previous) throw e;
+      navigate(previous, trigger); showError(e.message);
+    }
+  }
+
   function syncNavigation() {
     for (const entry of nav.querySelectorAll('[aria-current]')) entry.removeAttribute('aria-current');
     if (!route) return;
-    if (route.view === 'automations') automationButton.setAttribute('aria-current', 'page');
+    if (route.view === 'inbox') inboxButton?.setAttribute('aria-current', 'page');
+    else if (route.view === 'automations') automationButton.setAttribute('aria-current', 'page');
     else {
       botsToggle.setAttribute('aria-current', 'location');
       const control = route.view === 'bind' ? document.getElementById('bindBotButton')
@@ -497,7 +541,7 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
     if (!route) return;
     const current = revision, view = route.view;
     const task = tasks.find(t => t.id === route.id), bot = bots.find(b => b.id === route.id);
-    heading.textContent = ({ automations: 'Automations', bind: '绑定 Bot', detail: task?.title || '任务详情', bot: bot?.name || 'Bot' })[view];
+    heading.textContent = ({ inbox: 'Inbox', automations: 'Automations', bind: '绑定 Bot', detail: task?.title || '任务详情', bot: bot?.name || 'Bot' })[view];
     tools.replaceChildren(button(depth < 2 ? '返回会话' : '返回', back));
     if (openDrawer) {
       const menu = button('☰', openDrawer);
@@ -505,7 +549,18 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
       tools.prepend(menu);
     }
     showError(''); body.replaceChildren();
-    if (view === 'automations') {
+    if (view === 'inbox') {
+      const content = el('div'); body.append(content);
+      void renderInbox(content, {
+        token,
+        jump,
+        jumpByName,
+        openTask: id => navigate({ view: 'detail', id }),
+        onCountsChange: updateInboxBadges,
+      }).catch(e => {
+        if (current === revision) { showError(e.message); body.append(button('重试', () => paint())); }
+      });
+    } else if (view === 'automations') {
       const content = el('div'); body.append(content);
       void renderAutomations(content, { token, activeSession: () => active()?.target?.session || '', openLegacy: control => openLegacy('timers', control) }).catch(e => {
         if (current === revision) { showError(e.message); body.append(button('重试', () => paint())); }
@@ -522,6 +577,7 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
     panel.scrollTop = 0;
   }
 
+  if (inboxButton) inboxButton.onclick = () => { if (route?.view !== 'inbox') navigate({ view: 'inbox' }, inboxButton); else closeDrawer(); };
   automationButton.onclick = () => { if (route?.view !== 'automations') navigate({ view: 'automations' }, automationButton); else closeDrawer(); };
   const pagesToggle = document.getElementById('pagesToggle');
   const pagesList = document.getElementById('stationPages');
@@ -613,15 +669,18 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
     botsToggle.setAttribute('aria-expanded', 'false');
     void setPagesOpen(false);
     pagesList.replaceChildren();
-    generation++; authenticated = owner; loaded = false; inflight = null; tasks = []; bots = []; pendingRead++;
+    generation++; authenticated = owner; loaded = false; inflight = null; inboxPollInflight = null; tasks = []; bots = []; pendingRead++;
+    updateInboxBadges(null);
     renderBots(); clearInterval(timer);
     nav.hidden = !owner || legacy; automationButton.hidden = !owner;
+    if (inboxButton) inboxButton.hidden = !owner;
     document.getElementById('legacyStationEntry').hidden = !owner || !legacy;
     if (!owner || legacy) { if (route) close(); return; }
     const poll = () => {
       if (document.hidden) return;
       void refresh().catch(() => {});
       void refreshPending();
+      void refreshInboxCounts();
     };
     poll(); timer = setInterval(poll, 30_000);
   }

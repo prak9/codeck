@@ -36,6 +36,31 @@ function runRecord(row) {
 }
 
 const taskStatuses = new Set(['planned', 'active', 'delivered', 'stopped']);
+const proposalKinds = new Set(['task', 'finding']);
+const proposalDispatchModes = new Set(['project', 'session', 'none']);
+const proposalStatuses = new Set(['pending', 'dispatching', 'accepted', 'dismissed', 'failed']);
+
+function proposalRecord(row) {
+  return row && {
+    id: row.id,
+    dedupeKey: row.dedupe_key || null,
+    kind: row.kind,
+    title: row.title,
+    summary: row.summary,
+    prompt: row.prompt,
+    evidence: row.evidence,
+    source: row.source,
+    botId: row.bot_id || null,
+    dispatchMode: row.dispatch_mode,
+    dispatchConfig: JSON.parse(row.dispatch_config || '{}'),
+    status: row.status,
+    decisionNote: row.decision_note || null,
+    dispatchResult: row.dispatch_result ? JSON.parse(row.dispatch_result) : null,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    decidedAt: row.decided_at || null,
+  };
+}
 
 export class WorkstationStore {
   constructor(db) {
@@ -60,6 +85,26 @@ export class WorkstationStore {
         channel_id TEXT PRIMARY KEY, username TEXT NOT NULL, bot_id TEXT UNIQUE REFERENCES workstation_bots(id) ON DELETE SET NULL,
         revision TEXT NOT NULL, changed_at INTEGER NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS workstation_proposals (
+        id TEXT PRIMARY KEY,
+        dedupe_key TEXT UNIQUE,
+        kind TEXT NOT NULL DEFAULT 'task',
+        title TEXT NOT NULL,
+        summary TEXT NOT NULL DEFAULT '',
+        prompt TEXT NOT NULL DEFAULT '',
+        evidence TEXT NOT NULL DEFAULT '',
+        source TEXT NOT NULL DEFAULT 'manual',
+        bot_id TEXT REFERENCES workstation_bots(id) ON DELETE SET NULL,
+        dispatch_mode TEXT NOT NULL DEFAULT 'none',
+        dispatch_config TEXT NOT NULL DEFAULT '{}',
+        status TEXT NOT NULL DEFAULT 'pending',
+        decision_note TEXT,
+        dispatch_result TEXT,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        decided_at INTEGER
+      );
+      CREATE INDEX IF NOT EXISTS workstation_proposals_status ON workstation_proposals(status, updated_at DESC);
     `);
     db.exec('BEGIN IMMEDIATE');
     try {
@@ -200,5 +245,149 @@ export class WorkstationStore {
       RETURNING *`).get(id, taskId, stored, status, summary, now, now);
     if (!result) throw workstationError(409, '该次执行已绑定另一任务或会话');
     return runRecord(result);
+  }
+
+  proposal(id) {
+    return proposalRecord(this.db.prepare('SELECT * FROM workstation_proposals WHERE id = ?').get(id)) || null;
+  }
+
+  listProposals({ status = null, statuses = null, kind = null, limit = 50 } = {}) {
+    const clauses = [];
+    const params = [];
+    if (status) {
+      if (!proposalStatuses.has(status)) throw workstationError(400, '提议状态无效');
+      clauses.push('status = ?');
+      params.push(status);
+    } else if (Array.isArray(statuses) && statuses.length) {
+      for (const s of statuses) if (!proposalStatuses.has(s)) throw workstationError(400, '提议状态无效');
+      clauses.push(`status IN (${statuses.map(() => '?').join(',')})`);
+      params.push(...statuses);
+    }
+    if (kind) {
+      if (!proposalKinds.has(kind)) throw workstationError(400, '提议类型无效');
+      clauses.push('kind = ?');
+      params.push(kind);
+    }
+    const bounded = Math.max(1, Math.min(200, Number.isFinite(Number(limit)) ? Math.floor(Number(limit)) : 50));
+    const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+    params.push(bounded);
+    return this.db.prepare(`SELECT * FROM workstation_proposals ${where} ORDER BY updated_at DESC, rowid DESC LIMIT ?`).all(...params).map(proposalRecord);
+  }
+
+  createProposal({
+    dedupeKey = null,
+    kind = 'task',
+    title,
+    summary = '',
+    prompt = '',
+    evidence = '',
+    source = 'manual',
+    botId = null,
+    dispatchMode = 'none',
+    dispatchConfig = {},
+    now = Date.now(),
+  }) {
+    if (!proposalKinds.has(kind)) throw workstationError(400, '提议类型仅支持 task 或 finding');
+    if (!proposalDispatchModes.has(dispatchMode)) throw workstationError(400, '派工方式仅支持 project、session 或 none');
+    title = field(title, '标题', 256);
+    summary = field(summary, '摘要', 4000, true);
+    prompt = field(prompt, '执行提示词', 12000, true);
+    evidence = field(evidence, '依据', 4000, true);
+    source = field(source, '来源', 80);
+    const key = dedupeKey == null || dedupeKey === '' ? null : field(dedupeKey, '去重标识', 256);
+    if (botId != null && (typeof botId !== 'string' || !this.bot(botId))) throw workstationError(404, 'Bot 不存在');
+    if (dispatchMode !== 'none' && !prompt) throw workstationError(400, '可派工的提议需要填写执行提示词');
+    const config = dispatchConfig && typeof dispatchConfig === 'object' && !Array.isArray(dispatchConfig) ? dispatchConfig : {};
+    const configJson = JSON.stringify(config);
+    if (configJson.length > 8000) throw workstationError(400, '派工配置过长');
+
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      if (key) {
+        const existing = this.db.prepare('SELECT * FROM workstation_proposals WHERE dedupe_key = ?').get(key);
+        if (existing) {
+          this.db.exec('COMMIT');
+          return { proposal: proposalRecord(existing), created: false };
+        }
+      }
+      const id = 'prop-' + randomUUID().slice(0, 12);
+      const row = this.db.prepare(`INSERT INTO workstation_proposals(
+        id, dedupe_key, kind, title, summary, prompt, evidence, source, bot_id,
+        dispatch_mode, dispatch_config, status, created_at, updated_at
+      ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING *`).get(
+        id, key, kind, title, summary, prompt, evidence, source, botId ?? null,
+        dispatchMode, configJson, 'pending', now, now,
+      );
+      this.db.exec('COMMIT');
+      return { proposal: proposalRecord(row), created: true };
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  claimProposalDispatch(id, { now = Date.now() } = {}) {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const current = this.db.prepare('SELECT * FROM workstation_proposals WHERE id = ?').get(id);
+      if (!current) throw workstationError(404, '提议不存在');
+      if (current.status === 'dispatching') throw workstationError(409, '该提议正在派发中，请稍候');
+      if (current.status === 'accepted' || current.status === 'dismissed') throw workstationError(409, '该提议已处理，请刷新列表');
+      const claimed = this.db.prepare(
+        "UPDATE workstation_proposals SET status = 'dispatching', updated_at = ? WHERE id = ? AND status IN ('pending', 'failed') RETURNING *",
+      ).get(now, id);
+      this.db.exec('COMMIT');
+      return proposalRecord(claimed);
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  finishProposal(id, { status, decisionNote = null, dispatchMode, dispatchConfig, prompt, dispatchResult = null, now = Date.now() }) {
+    if (!proposalStatuses.has(status)) throw workstationError(400, '提议状态无效');
+    const note = decisionNote == null ? null : field(String(decisionNote), '备注', 2000, true);
+    const decidedAt = status === 'accepted' || status === 'dismissed' ? now : null;
+    const row = this.db.prepare(`UPDATE workstation_proposals SET
+      status = ?,
+      decision_note = COALESCE(?, decision_note),
+      dispatch_mode = COALESCE(?, dispatch_mode),
+      dispatch_config = COALESCE(?, dispatch_config),
+      prompt = COALESCE(?, prompt),
+      dispatch_result = ?,
+      updated_at = ?,
+      decided_at = COALESCE(?, decided_at)
+      WHERE id = ? RETURNING *`).get(
+      status,
+      note,
+      dispatchMode ?? null,
+      dispatchConfig === undefined ? null : JSON.stringify(dispatchConfig),
+      prompt ?? null,
+      dispatchResult === undefined ? null : (dispatchResult === null ? null : JSON.stringify(dispatchResult)),
+      now,
+      decidedAt,
+      id,
+    );
+    if (!row) throw workstationError(404, '提议不存在');
+    return proposalRecord(row);
+  }
+
+  dismissProposal(id, { note = null, now = Date.now() } = {}) {
+    const cleanNote = note == null ? null : field(String(note), '备注', 2000, true);
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const current = this.db.prepare('SELECT * FROM workstation_proposals WHERE id = ?').get(id);
+      if (!current) throw workstationError(404, '提议不存在');
+      if (current.status === 'dispatching') throw workstationError(409, '该提议正在派发中，暂不能忽略');
+      if (current.status === 'accepted') throw workstationError(409, '该提议已批准派发，无法忽略');
+      const row = this.db.prepare(
+        "UPDATE workstation_proposals SET status = 'dismissed', decision_note = COALESCE(?, decision_note), updated_at = ?, decided_at = ? WHERE id = ? RETURNING *",
+      ).get(cleanNote, now, now, id);
+      this.db.exec('COMMIT');
+      return proposalRecord(row);
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
   }
 }

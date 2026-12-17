@@ -1,6 +1,8 @@
 import { WorkstationStore } from './workstation-store.js';
 import { mountWorkstationRoutes } from './workstation-routes.js';
 import { createWorkstationAutomations } from './workstation-automations.js';
+import { createWorkstationInbox } from './workstation-inbox.js';
+import { createMobileReleaseService, mountMobileApiRoutes, mountMobilePublicRoutes } from './mobile-releases.js';
 import { mountWorkstationActions } from './workstation-actions.js';
 import { createHistorySearch } from './history-search.js';
 import { mountHistoryRoutes } from './history-routes.js';
@@ -82,6 +84,7 @@ const dataDir = process.env.CODECK_DATA_DIR || path.join(os.homedir(), '.codeck'
 const checkpoints = await createCheckpoints(path.join(dataDir, 'checkpoints.json'));
 const workfiles = createWorkfiles(path.join(dataDir, 'workfiles'), { uploadRoot });
 const pageStore = createPageStore(path.join(dataDir, 'pages'));
+const mobileReleases = createMobileReleaseService({ directory: path.join(dataDir, 'ios-releases') });
 const alwaysOnStore = new AlwaysOnStore(path.join(dataDir, 'super-agent.db'));
 const workstation = new WorkstationStore(alwaysOnStore.db);
 const alwaysOnMemory = createMemoryStore({ directory: path.join(dataDir, 'memory') });
@@ -282,6 +285,7 @@ mountAlwaysOnRoutes(app, {
   resolveSessionTarget: async name => sessionTarget(await listSessions(), name),
   ownerOnly,
 });
+mountMobileApiRoutes(app, mobileReleases, { ownerOnly });
 
 app.get('/api/health', (_req, res) => res.json({ ok: true }));
 app.get('/api/services', ownerOnly, (_req, res) => res.json({
@@ -544,6 +548,7 @@ app.get('/api/agent-turn-images', ownerOnly, async (req, res) => {
 // Public install metadata contains no account or session data.
 app.get('/manifest.webmanifest', (_req, res) => res.sendFile(path.join(publicDir, 'manifest.webmanifest')));
 app.get('/app-icon.png', (_req, res) => res.sendFile(path.join(publicDir, 'app-icon.png')));
+mountMobilePublicRoutes(app, mobileReleases);
 app.use(requireWebSession);
 app.use('/vendor', express.static(path.join(dirname, '../node_modules/@xterm/xterm/css')));
 app.use('/vendor/xterm', express.static(path.join(dirname, '../node_modules/@xterm/xterm/lib')));
@@ -843,9 +848,19 @@ const sessionActions = createTelegramSessionAdapter({
   create: async task => { const result = await createTelegramTask(task); await invalidateSessionSnapshots(); return result; },
 });
 
+const workstationInbox = createWorkstationInbox({
+  workstation,
+  alwaysOnStore,
+  nightlyReviewStore,
+  interactions: sessionActions,
+  send: ({ target, text, commandId }) => sessionRpc({ url: `https://127.0.0.1:${port}`, token: accessToken, ca: String(tls.cert) },
+    { type: 'sendSessionMessage', ...target, text, commandId }),
+  create: async task => { const result = await createTelegramTask(task); await invalidateSessionSnapshots(); return result; },
+});
+
 mountWorkstationRoutes(workstationRouter, { store: workstation, workfiles, sessions: listSessions, ownerOnly, base: '',
   telegramChannels: () => telegram?.channels || [] });
-mountWorkstationActions(workstationRouter, { ownerOnly, interactions: sessionActions, automations: workstationAutomations, conditionalTasks });
+mountWorkstationActions(workstationRouter, { ownerOnly, interactions: sessionActions, automations: workstationAutomations, conditionalTasks, inbox: workstationInbox });
 
 function startConfiguredTelegram() {
   if (process.env.CODECK_TELEGRAM_CONFIG) {
@@ -857,6 +872,7 @@ function startConfiguredTelegram() {
 server.listen(port, host, () => {
   startConfiguredTelegram();
   alwaysOnRuntime.recoverOnStartup();
+  workstationInbox.recoverInterruptedProposals();
   taskTimer = setInterval(() => conditionalTasks.tick().catch(error => console.error('Conditional tasks:', error.message)), 30_000);
   taskTimer.unref();
   alwaysOnTimer = setInterval(() => {

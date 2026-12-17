@@ -1,5 +1,5 @@
 // These owner routes delegate writes to the same decision and scheduling paths used by other clients.
-export function mountWorkstationActions(app, { ownerOnly, interactions, automations, conditionalTasks }) {
+export function mountWorkstationActions(app, { ownerOnly, interactions, automations, conditionalTasks, inbox = null }) {
   const route = (method, path, handle) => app[method](path, ownerOnly, async (req, res, next) => {
     res.set('Cache-Control', 'private, no-store');
     try { await handle(req, res); } catch (error) {
@@ -71,4 +71,28 @@ export function mountWorkstationActions(app, { ownerOnly, interactions, automati
   route('post', '/automations/:id/run', async (req, res) => {
     res.status(202).json(await automations.runNow(req.params.id, req.body?.requestId));
   });
+  if (inbox) {
+    route('get', '/inbox', async (_req, res) => {
+      res.json(await inbox.snapshot());
+    });
+    route('get', '/proposals', (req, res) => {
+      res.json({
+        proposals: inbox.listProposals({
+          status: req.query.status || null,
+          kind: req.query.kind || null,
+          limit: req.query.limit,
+        }),
+      });
+    });
+    route('post', '/proposals', async (req, res) => {
+      const { proposal, created } = await inbox.createProposal(req.body || {});
+      res.status(created ? 201 : 200).json(proposal);
+    });
+    route('post', '/proposals/:id/accept', async (req, res) => {
+      res.json(await inbox.acceptProposal(req.params.id, req.body || {}));
+    });
+    route('post', '/proposals/:id/dismiss', (req, res) => {
+      res.json({ proposal: inbox.dismissProposal(req.params.id, req.body || {}) });
+    });
+  }
 }

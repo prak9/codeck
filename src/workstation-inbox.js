@@ -1,0 +1,505 @@
+import path from 'node:path';
+import { resolveSessionDirectory, validateSessionName } from './tmux.js';
+import { workstationError, workstationTargetMatches } from './workstation-store.js';
+import { sessionExecutionState, executionLabel } from '../public/execution-status.js';
+
+const DISPATCH_PROVIDERS = ['codex', 'claude', 'qodercli'];
+
+function clip(value, max = 220) {
+  const clean = String(value || '').replace(/\s+/gu, ' ').trim();
+  if (!clean) return '';
+  return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean;
+}
+
+function liveTargetOf(session) {
+  if (!session?.name || !session.agent?.kind || !session.agent?.id
+    || !Number.isSafeInteger(session.createdAt) || session.createdAt <= 0) return null;
+  return {
+    session: session.name,
+    createdAt: session.createdAt,
+    provider: session.agent.kind,
+    threadId: session.agent.id,
+  };
+}
+
+function sameTarget(a, b) {
+  return Boolean(a && b
+    && a.session === b.session
+    && a.createdAt === b.createdAt
+    && a.provider === b.provider
+    && a.threadId === b.threadId);
+}
+
+function chooseAutoSessionName(proposalId, existingNames) {
+  const existing = new Set(existingNames);
+  const base = 'prop-' + String(proposalId || '').replace(/^prop-/, '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 12);
+  const safeBase = validateSessionName(base) ? base : 'prop-task';
+  if (!existing.has(safeBase)) return safeBase;
+  for (let i = 2; i <= 99; i++) {
+    const candidate = `${safeBase}-${i}`;
+    if (validateSessionName(candidate) && !existing.has(candidate)) return candidate;
+  }
+  throw workstationError(409, '独立会话名称冲突，请指定新的会话名');
+}
+
+function updatePriorityTier(update) {
+  if (update.needsUser || update.attentionKind === 'question' || update.attentionKind === 'failed') return 0;
+  if (update.executionState === 'working') return 1;
+  if (update.executionState === 'background') return 2;
+  if (update.attentionKind === 'review') return 3;
+  return 4;
+}
+
+export function createWorkstationInbox({
+  workstation,
+  alwaysOnStore = null,
+  nightlyReviewStore = null,
+  interactions,
+  send,
+  create,
+  resolveDir = resolveSessionDirectory,
+  now = Date.now,
+}) {
+  async function resolveProjectConfig(project) {
+    if (!project || typeof project !== 'object') throw workstationError(400, '请提供项目目录与 Agent 类型');
+    const provider = String(project.provider || '').trim();
+    if (!DISPATCH_PROVIDERS.includes(provider)) throw workstationError(400, '独立派工仅支持 codex、claude 或 qodercli');
+    const rawCwd = project.cwd;
+    if (typeof rawCwd !== 'string' || !path.isAbsolute(rawCwd) || rawCwd.includes('\0')) {
+      throw workstationError(400, '项目目录须为本机绝对路径');
+    }
+    let cwd;
+    try {
+      cwd = await resolveDir(rawCwd);
+    } catch (error) {
+      if (['ENOENT', 'ENOTDIR', 'EACCES', 'ELOOP', 'ENAMETOOLONG'].includes(error.code)) {
+        throw workstationError(400, '项目目录不存在或不可访问');
+      }
+      throw error;
+    }
+    const sessionName = project.sessionName ? String(project.sessionName).trim() : '';
+    if (sessionName && !validateSessionName(sessionName)) throw workstationError(400, '指定会话名格式无效');
+    return { provider, cwd, ...(sessionName ? { sessionName } : {}) };
+  }
+
+  async function resolveSessionConfig({ target, sessionName }, sessionsList = null) {
+    const sessions = sessionsList || await interactions.list();
+    let live;
+    if (target) {
+      live = sessions.find(s => workstationTargetMatches(s, target));
+      if (!live) throw workstationError(409, '目标会话身份已变化或已结束，请重新选择');
+    } else if (sessionName) {
+      live = sessions.find(s => s.name === String(sessionName).trim());
+      if (!live) throw workstationError(409, `未找到运行中的会话「${sessionName}」`);
+    } else {
+      throw workstationError(400, '请指定目标会话');
+    }
+    if (!live.agent?.id || !DISPATCH_PROVIDERS.includes(live.agent?.kind)) {
+      throw workstationError(409, '所选会话不支持自动派工（仅支持已就绪的 codex / claude / qodercli 会话）');
+    }
+    return { target: liveTargetOf(live) };
+  }
+
+  function resolveBotId(botRef) {
+    if (botRef == null || botRef === '') return null;
+    if (typeof botRef !== 'string') throw workstationError(400, 'Bot 标识无效');
+    const trimmed = botRef.trim();
+    if (!trimmed) return null;
+    const byId = workstation.bot(trimmed);
+    if (byId) return byId.id;
+    const byName = workstation.listBots().find(b => b.name === trimmed);
+    if (byName) return byName.id;
+    throw workstationError(404, '未找到对应的工作台 Bot');
+  }
+
+  async function createProposal(input = {}) {
+    const kind = input.kind || 'task';
+    let dispatchMode = input.dispatchMode;
+    if (!dispatchMode) {
+      if (input.project || (input.provider && input.cwd)) dispatchMode = 'project';
+      else if (input.target || input.session) dispatchMode = 'session';
+      else dispatchMode = 'none';
+    }
+    let dispatchConfig = {};
+    if (dispatchMode === 'project') {
+      const project = input.project || { provider: input.provider, cwd: input.cwd, sessionName: input.sessionName };
+      dispatchConfig = await resolveProjectConfig(project);
+    } else if (dispatchMode === 'session') {
+      dispatchConfig = await resolveSessionConfig({ target: input.target, sessionName: input.session });
+    } else if (dispatchMode !== 'none') {
+      throw workstationError(400, '派工方式仅支持 project、session 或 none');
+    }
+
+    const botId = resolveBotId(input.botId ?? input.bot);
+    return workstation.createProposal({
+      dedupeKey: input.dedupeKey ?? null,
+      kind,
+      title: input.title,
+      summary: input.summary ?? '',
+      prompt: input.prompt ?? '',
+      evidence: input.evidence ?? '',
+      source: input.source || 'manual',
+      botId,
+      dispatchMode,
+      dispatchConfig,
+      now: now(),
+    });
+  }
+
+  function buildDispatchPrompt(proposal, bot) {
+    const parts = [proposal.prompt.trim()];
+    if (bot?.purpose) parts.push(`Bot 职责：${bot.purpose}`);
+    if (bot?.instructions) parts.push(`Bot 偏好：${bot.instructions}`);
+    parts.push(`提案派工标识：proposal-${proposal.id}`);
+    return parts.join('\n');
+  }
+
+  async function acceptProposal(id, overrides = {}) {
+    const claimed = workstation.claimProposalDispatch(id, { now: now() });
+    const rollback = (error) => {
+      workstation.finishProposal(id, { status: 'pending', dispatchResult: claimed.dispatchResult, now: now() });
+      throw error;
+    };
+
+    let dispatchMode = overrides.dispatchMode ?? claimed.dispatchMode;
+    let prompt = overrides.prompt !== undefined ? String(overrides.prompt).trim() : claimed.prompt;
+    let dispatchConfig = claimed.dispatchConfig || {};
+    const decisionNote = overrides.note !== undefined ? overrides.note : null;
+
+    let liveSessions = null;
+    try {
+      if (!['project', 'session', 'none'].includes(dispatchMode)) {
+        throw workstationError(400, '派工方式仅支持 project、session 或 none');
+      }
+      if (dispatchMode !== 'none' && !prompt) {
+        throw workstationError(400, '派工前请填写执行提示词');
+      }
+      if (dispatchMode === 'project') {
+        const projectInput = overrides.project
+          || (overrides.provider || overrides.cwd || overrides.sessionName
+            ? { provider: overrides.provider ?? dispatchConfig.provider, cwd: overrides.cwd ?? dispatchConfig.cwd, sessionName: overrides.sessionName ?? dispatchConfig.sessionName }
+            : dispatchConfig);
+        dispatchConfig = await resolveProjectConfig(projectInput);
+        liveSessions = await interactions.list();
+        if (dispatchConfig.sessionName && liveSessions.some(s => s.name === dispatchConfig.sessionName)) {
+          throw workstationError(409, `会话「${dispatchConfig.sessionName}」已存在，请更换会话名`);
+        }
+      } else if (dispatchMode === 'session') {
+        liveSessions = await interactions.list();
+        const sessionInput = overrides.target || overrides.session
+          ? { target: overrides.target, sessionName: overrides.session }
+          : { target: dispatchConfig.target };
+        dispatchConfig = await resolveSessionConfig(sessionInput, liveSessions);
+      } else {
+        dispatchConfig = {};
+      }
+    } catch (error) {
+      rollback(error);
+    }
+
+    if (dispatchMode === 'none') {
+      const proposal = workstation.finishProposal(id, {
+        status: 'accepted',
+        decisionNote,
+        dispatchMode: 'none',
+        dispatchConfig: {},
+        prompt,
+        dispatchResult: { mode: 'none', status: 'accepted' },
+        now: now(),
+      });
+      return { proposal };
+    }
+
+    const bot = claimed.botId ? workstation.bot(claimed.botId) : null;
+    const text = buildDispatchPrompt({ ...claimed, prompt }, bot);
+    const commandId = `proposal-${id}`;
+
+    if (dispatchMode === 'project') {
+      const sessionName = dispatchConfig.sessionName || chooseAutoSessionName(id, liveSessions.map(s => s.name));
+      const launchedAfter = now();
+      try {
+        const launched = await create({
+          name: sessionName,
+          provider: dispatchConfig.provider,
+          cwd: dispatchConfig.cwd,
+          text,
+        });
+        if (launched?.tmuxSession !== sessionName || !/^%\d+$/.test(launched?.paneId || '') || launched?.provider !== dispatchConfig.provider) {
+          const proposal = workstation.finishProposal(id, {
+            status: 'accepted',
+            decisionNote,
+            dispatchMode: 'project',
+            dispatchConfig,
+            prompt,
+            dispatchResult: {
+              mode: 'project',
+              sessionName,
+              provider: dispatchConfig.provider,
+              cwd: dispatchConfig.cwd,
+              commandId,
+              status: 'unknown',
+              error: '独立会话创建结果待核实，请检查会话列表，勿重复派发',
+            },
+            now: now(),
+          });
+          return { proposal };
+        }
+        const proposal = workstation.finishProposal(id, {
+          status: 'accepted',
+          decisionNote,
+          dispatchMode: 'project',
+          dispatchConfig,
+          prompt,
+          dispatchResult: {
+            mode: 'project',
+            sessionName,
+            paneId: launched.paneId,
+            provider: dispatchConfig.provider,
+            cwd: dispatchConfig.cwd,
+            commandId,
+            launchedAfter,
+            launchedBefore: now(),
+            status: 'launched',
+          },
+          now: now(),
+        });
+        return { proposal };
+      } catch (error) {
+        if (error.notStarted) {
+          workstation.finishProposal(id, {
+            status: 'failed',
+            decisionNote,
+            dispatchMode: 'project',
+            dispatchConfig,
+            prompt,
+            dispatchResult: {
+              mode: 'project',
+              provider: dispatchConfig.provider,
+              cwd: dispatchConfig.cwd,
+              commandId,
+              status: 'failed',
+              error: error.message || '启动独立会话失败',
+            },
+            now: now(),
+          });
+          throw workstationError(409, error.message || '启动独立会话失败');
+        }
+        const proposal = workstation.finishProposal(id, {
+          status: 'accepted',
+          decisionNote,
+          dispatchMode: 'project',
+          dispatchConfig,
+          prompt,
+          dispatchResult: {
+            mode: 'project',
+            sessionName,
+            provider: dispatchConfig.provider,
+            cwd: dispatchConfig.cwd,
+            commandId,
+            status: 'unknown',
+            error: `派发结果未确认（${error.message}），请检查会话列表，勿重复派发`,
+          },
+          now: now(),
+        });
+        return { proposal };
+      }
+    }
+
+    // dispatchMode === 'session'
+    const target = dispatchConfig.target;
+    const task = workstation.trackTask({
+      title: claimed.title,
+      target,
+      anchor: `proposal:${id}`,
+      botId: bot ? bot.id : null,
+      status: 'active',
+    });
+    let dispatchStatus = 'unknown';
+    let dispatchError = null;
+    try {
+      const result = await send({
+        target: { provider: target.provider, threadId: target.threadId, tmuxSession: target.session },
+        text,
+        commandId,
+      });
+      dispatchStatus = result?.submissionStatus === 'submitted' ? 'submitted' : 'unknown';
+      if (dispatchStatus === 'unknown') dispatchError = '投递结果待核实，请检查目标会话，勿重复发送';
+    } catch (error) {
+      dispatchStatus = 'unknown';
+      dispatchError = `投递结果未确认（${error.message}），请检查目标会话，勿重复发送`;
+    }
+    workstation.recordRun(task.id, {
+      id: `proposal:${id}`,
+      target,
+      status: dispatchStatus,
+      summary: dispatchError || '已批准提案并投递到目标会话',
+    });
+    const proposal = workstation.finishProposal(id, {
+      status: 'accepted',
+      decisionNote,
+      dispatchMode: 'session',
+      dispatchConfig,
+      prompt,
+      dispatchResult: {
+        mode: 'session',
+        sessionName: target.session,
+        target,
+        taskId: task.id,
+        commandId,
+        status: dispatchStatus,
+        ...(dispatchError ? { error: dispatchError } : {}),
+      },
+      now: now(),
+    });
+    return { proposal, task };
+  }
+
+  function dismissProposal(id, { note = null } = {}) {
+    return workstation.dismissProposal(id, { note, now: now() });
+  }
+
+  function recoverInterruptedProposals() {
+    const stuck = workstation.listProposals({ status: 'dispatching', limit: 200 });
+    for (const item of stuck) {
+      workstation.finishProposal(item.id, {
+        status: 'accepted',
+        dispatchResult: {
+          mode: item.dispatchMode,
+          status: 'unknown',
+          error: '服务重启时派发状态未确认，请先检查会话列表，勿重复派发',
+        },
+        now: now(),
+      });
+    }
+    return stuck.length;
+  }
+
+  async function loadNightlyPending() {
+    if (!nightlyReviewStore) return [];
+    try {
+      const summaries = await nightlyReviewStore.list();
+      const latest = summaries.find(entry => entry.pendingCount > 0);
+      if (!latest) return [];
+      const report = await nightlyReviewStore.get(latest.date);
+      if (!report?.proposals?.length) return [];
+      return report.proposals
+        .filter(item => item.status === 'pending')
+        .map(item => ({
+          date: report.date,
+          generatedAt: report.generatedAt,
+          ...item,
+        }));
+    } catch {
+      return [];
+    }
+  }
+
+  async function snapshot() {
+    const [sessions, rawPending, nightlyReviews] = await Promise.all([
+      interactions.list(),
+      interactions.pending(),
+      loadNightlyPending(),
+    ]);
+    const overview = workstation.overview();
+    const botByTarget = (session) => overview.bots.find(bot => workstationTargetMatches(session, bot.target)) || null;
+    const taskForSession = (session) => overview.tasks.find(task =>
+      ['active', 'planned'].includes(task.status)
+      && (workstationTargetMatches(session, task.target)
+        || (task.runs || []).some(run => workstationTargetMatches(session, run.target))),
+    ) || null;
+
+    const pendingItems = rawPending.map(({ text, ...item }) => ({
+      ...item,
+      text: item.label,
+      label: item.kind === 'approval' ? '权限审批' : '待回答',
+    }));
+
+    // Merge non-stale checkpoint.progress.needsUser notes not already represented by native prompts.
+    for (const session of sessions) {
+      const target = liveTargetOf(session);
+      const cp = session.checkpoint;
+      if (!target || !cp || cp.stale || !cp.progress?.needsUser) continue;
+      const covered = pendingItems.some(item => sameTarget(item.target, target));
+      if (covered) continue;
+      pendingItems.push({
+        key: `checkpoint:${session.name}:${cp.taskId || cp.updatedAt || ''}`,
+        kind: 'note',
+        label: '待确认',
+        text: cp.progress.needsUser,
+        target,
+        anchor: cp.progress.sourceTurnId ? `turn:${cp.progress.sourceTurnId}` : '',
+        actionable: false,
+      });
+    }
+
+    const approvals = alwaysOnStore ? alwaysOnStore.listApprovals({ status: 'pending', limit: 30 }) : [];
+    const proposals = workstation.listProposals({ statuses: ['pending', 'failed', 'dispatching'], limit: 100 });
+    const recentProposals = workstation.listProposals({ statuses: ['accepted', 'dismissed'], limit: 12 });
+
+    const updates = sessions.map(session => {
+      const target = liveTargetOf(session);
+      const cp = session.checkpoint && !session.checkpoint.stale ? session.checkpoint : null;
+      const bot = botByTarget(session);
+      const task = taskForSession(session);
+      const executionState = session.executionState || sessionExecutionState(session);
+      const summary = clip(
+        cp?.progress?.current
+        || cp?.progress?.verified
+        || cp?.text
+        || task?.progress
+        || session.agent?.activity
+        || '',
+        220,
+      );
+      return {
+        session: session.name,
+        createdAt: session.createdAt,
+        provider: session.agent?.kind || 'shell',
+        threadId: session.agent?.id || null,
+        target,
+        executionState,
+        statusLabel: executionLabel(executionState),
+        activityAt: session.activityAt || session.createdAt || 0,
+        cwd: session.agent?.cwd || session.cwd || null,
+        bot: bot ? { id: bot.id, name: bot.name } : null,
+        task: task ? { id: task.id, title: task.title, status: task.status } : null,
+        summary,
+        nextStep: clip(cp?.progress?.next || '', 180),
+        needsUser: clip(cp?.progress?.needsUser || '', 180),
+        attentionKind: cp?.attention?.kind || null,
+        sourceTurnId: cp?.progress?.sourceTurnId || null,
+      };
+    }).sort((a, b) => (updatePriorityTier(a) - updatePriorityTier(b)) || (b.activityAt - a.activityAt));
+
+    const counts = {
+      pending: pendingItems.length,
+      approvals: approvals.length,
+      proposals: proposals.length,
+      nightlyReviews: nightlyReviews.length,
+      todos: pendingItems.length + approvals.length + proposals.length + nightlyReviews.length,
+      updates: updates.length,
+    };
+
+    return {
+      generatedAt: now(),
+      counts,
+      todos: {
+        interactions: pendingItems,
+        approvals,
+        proposals,
+        nightlyReviews,
+      },
+      updates,
+      recentProposals,
+    };
+  }
+
+  return {
+    snapshot,
+    listProposals: (options) => workstation.listProposals(options),
+    createProposal,
+    acceptProposal,
+    dismissProposal,
+    recoverInterruptedProposals,
+  };
+}
