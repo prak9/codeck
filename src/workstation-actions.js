@@ -75,6 +75,9 @@ export function mountWorkstationActions(app, { ownerOnly, interactions, automati
     route('get', '/inbox', async (_req, res) => {
       res.json(await inbox.snapshot());
     });
+    route('get', '/inbox/read', async (req, res) => {
+      res.json(await inbox.listRead({ limit: req.query.limit }));
+    });
     route('post', '/inbox/dismiss-all', async (req, res) => {
       res.json(await inbox.dismissAll(req.body || {}));
     });
@@ -96,6 +99,9 @@ export function mountWorkstationActions(app, { ownerOnly, interactions, automati
     });
     route('post', '/proposals/:id/dismiss', (req, res) => {
       res.json({ proposal: inbox.dismissProposal(req.params.id, req.body || {}) });
+    });
+    route('post', '/proposals/:id/reopen', (req, res) => {
+      res.json({ proposal: inbox.reopenProposal(req.params.id) });
     });
   }
 }

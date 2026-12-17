@@ -110,10 +110,14 @@ export async function renderInbox(host, { token, jump, jumpByName, openTask, onC
   host.replaceChildren(view);
 
   let generation = 0;
+  let viewMode = 'inbox';
   let updateFilter = 'all';
+  let readFilter = 'all';
   let latestData = null;
+  let latestReadData = null;
   let todosOpen = false;
   let updatesOpen = false;
+  let recentOpen = false;
 
   function showNotice(message, isError = true) {
     notice.hidden = !message;
@@ -536,23 +540,29 @@ export async function renderInbox(host, { token, jump, jumpByName, openTask, onC
     return row;
   }
 
-  function renderRecentProposal(proposal) {
-    const row = el('div', null, 'ws-recent-row');
-    const info = el('div', null, 'ws-recent-info');
+  function canReopenProposal(proposal) {
+    return proposal && (proposal.status === 'dismissed' || proposal.dispatchMode === 'none');
+  }
+
+  function renderReadProposalCard(proposal) {
+    const card = el('article', null, 'station-card ws-inbox-card ws-read-card');
+    const head = el('div', null, 'ws-inbox-card-head');
+    const titleWrap = el('div', null, 'ws-inbox-title-wrap');
+    const isDailyReport = proposal.source === 'daily_report';
     const statusText = proposal.status === 'dismissed'
       ? '已忽略'
-      : (dispatchStatusLabels[proposal.dispatchResult?.status] || '已批准');
-    const meta = [
-      statusText,
-      proposal.dispatchResult?.sessionName ? `会话 ${proposal.dispatchResult.sessionName}` : '',
-      proposal.dispatchResult?.error || '',
-      formatAge(proposal.decidedAt || proposal.updatedAt),
-    ].filter(Boolean).join(' · ');
-    info.append(el('strong', proposal.title), el('span', meta, 'station-meta'));
+      : (isDailyReport && proposal.dispatchMode === 'none'
+        ? '已读'
+        : (dispatchStatusLabels[proposal.dispatchResult?.status] || '已批准'));
+    titleWrap.append(
+      el('span', isDailyReport ? '期货日报' : (proposal.kind === 'finding' ? '发现' : '提议'), 'ws-pill ws-pill-info'),
+      el('span', statusText, 'ws-pill'),
+      el('strong', proposal.title),
+    );
     const actions = el('div', null, 'station-actions');
     const linkUrl = proposalLinkUrl(proposal);
     if (linkUrl) {
-      const openLink = el('a', proposal.source === 'daily_report' ? '打开日报 ↗' : '打开页面 ↗');
+      const openLink = el('a', isDailyReport ? '打开日报 ↗' : '打开页面 ↗', 'station-primary');
       openLink.href = linkUrl;
       openLink.target = '_blank';
       openLink.rel = 'noopener';
@@ -566,17 +576,179 @@ export async function renderInbox(host, { token, jump, jumpByName, openTask, onC
     if (proposal.dispatchResult?.taskId && openTask) {
       actions.append(actionButton('任务详情', () => openTask(proposal.dispatchResult.taskId), 'station-secondary'));
     }
+    if (canReopenProposal(proposal)) {
+      actions.append(actionButton('标为未读', async () => {
+        await request(`/api/workstation/proposals/${encodeURIComponent(proposal.id)}/reopen`, 'POST', {});
+        showNotice(`已将「${proposal.title}」重新标为未读。`, false);
+        await refreshCurrentView();
+      }, 'station-secondary'));
+    }
+    head.append(titleWrap, actions);
+    card.append(head);
+    if (proposal.summary) card.append(el('p', proposal.summary, 'ws-inbox-body'));
+    if (proposal.evidence) card.append(el('p', `依据：${proposal.evidence}`, 'ws-inbox-evidence'));
+    const meta = [
+      proposal.dispatchResult?.sessionName ? `会话 ${proposal.dispatchResult.sessionName}` : '',
+      proposal.dispatchResult?.error || '',
+      proposal.decisionNote ? `备注：${proposal.decisionNote}` : '',
+      `处理于 ${formatAge(proposal.decidedAt || proposal.updatedAt)}`,
+    ].filter(Boolean).join(' · ');
+    card.append(el('p', meta, 'station-meta'));
+    return card;
+  }
+
+  function renderReadNightlyCard(item) {
+    const card = el('article', null, 'station-card ws-inbox-card ws-read-card');
+    const head = el('div', null, 'ws-inbox-card-head');
+    const titleWrap = el('div', null, 'ws-inbox-title-wrap');
+    titleWrap.append(
+      el('span', item.status === 'approved' ? '已批准复盘' : '已忽略复盘', 'ws-pill'),
+      el('strong', `${item.date} · ${item.id} · ${item.target}`),
+    );
+    head.append(titleWrap);
+    card.append(head);
+    if (item.suggestion) card.append(el('p', item.suggestion, 'ws-inbox-body'));
+    if (item.evidence) card.append(el('p', `证据：${item.evidence}`, 'ws-inbox-evidence'));
+    return card;
+  }
+
+  function renderReadApprovalCard(item) {
+    const card = el('article', null, 'station-card ws-inbox-card ws-read-card');
+    const head = el('div', null, 'ws-inbox-card-head');
+    const titleWrap = el('div', null, 'ws-inbox-title-wrap');
+    titleWrap.append(
+      el('span', item.status === 'approved' ? '已批准审批' : '已拒绝审批', 'ws-pill'),
+      el('strong', item.summary),
+    );
+    head.append(titleWrap);
+    const meta = [item.sessionName || item.scopeKey, item.action?.kind, formatAge(item.resolvedAt || item.createdAt)].filter(Boolean).join(' · ');
+    card.append(head, el('p', meta, 'station-meta'));
+    return card;
+  }
+
+  function renderRecentProposal(proposal) {
+    const row = el('div', null, 'ws-recent-row');
+    const info = el('div', null, 'ws-recent-info');
+    const isDailyReport = proposal.source === 'daily_report';
+    const statusText = proposal.status === 'dismissed'
+      ? '已忽略'
+      : (isDailyReport && proposal.dispatchMode === 'none'
+        ? '已读'
+        : (dispatchStatusLabels[proposal.dispatchResult?.status] || '已批准'));
+    const meta = [
+      statusText,
+      proposal.dispatchResult?.sessionName ? `会话 ${proposal.dispatchResult.sessionName}` : '',
+      proposal.dispatchResult?.error || '',
+      formatAge(proposal.decidedAt || proposal.updatedAt),
+    ].filter(Boolean).join(' · ');
+    info.append(el('strong', proposal.title), el('span', meta, 'station-meta'));
+    if (proposal.summary) {
+      info.append(el('p', proposal.summary, 'ws-recent-summary'));
+    }
+    const actions = el('div', null, 'station-actions');
+    const linkUrl = proposalLinkUrl(proposal);
+    if (linkUrl) {
+      const openLink = el('a', isDailyReport ? '打开日报 ↗' : '打开页面 ↗');
+      openLink.href = linkUrl;
+      openLink.target = '_blank';
+      openLink.rel = 'noopener';
+      actions.append(openLink);
+    }
+    if (proposal.dispatchResult?.target) {
+      actions.append(actionButton('打开执行会话', () => jump(proposal.dispatchResult.target)));
+    } else if (proposal.dispatchResult?.sessionName) {
+      actions.append(actionButton('打开执行会话', () => jumpByName(proposal.dispatchResult.sessionName)));
+    }
+    if (proposal.dispatchResult?.taskId && openTask) {
+      actions.append(actionButton('任务详情', () => openTask(proposal.dispatchResult.taskId), 'station-secondary'));
+    }
+    if (canReopenProposal(proposal)) {
+      actions.append(actionButton('标为未读', async () => {
+        await request(`/api/workstation/proposals/${encodeURIComponent(proposal.id)}/reopen`, 'POST', {});
+        showNotice(`已将「${proposal.title}」重新标为未读。`, false);
+        await load();
+      }, 'station-secondary'));
+    }
     row.append(info, actions);
     return row;
+  }
+
+  function paintReadView(readData) {
+    latestReadData = readData;
+    const total = Number(readData?.counts?.total) || 0;
+    summaryLine.textContent = total
+      ? `已读列表 · 共 ${total} 条已处理记录`
+      : '已读列表 · 暂无已读记录';
+    toolbarActions.replaceChildren(
+      actionButton('← 返回收件箱', async () => {
+        viewMode = 'inbox';
+        await load();
+      }, 'station-primary'),
+      actionButton('刷新', () => loadReadList()),
+    );
+
+    composerHost.hidden = true;
+    composerHost.replaceChildren();
+    content.replaceChildren();
+
+    const filters = el('div', null, 'ws-inbox-filters ws-read-filters');
+    const filterTabs = [
+      ['all', `全部（${total}）`],
+      ['daily', `期货日报（${(readData.proposals || []).filter(p => p.source === 'daily_report').length}）`],
+      ['accepted', `已读 / 已批准（${(readData.proposals || []).filter(p => p.status === 'accepted').length}）`],
+      ['dismissed', `已忽略（${(readData.proposals || []).filter(p => p.status === 'dismissed').length}）`],
+      ['other', `复盘 / 审批（${(readData.nightlyReviews?.length || 0) + (readData.approvals?.length || 0)}）`],
+    ];
+    for (const [key, label] of filterTabs) {
+      const btn = el('button', label, 'ws-filter-btn' + (readFilter === key ? ' active' : ''));
+      btn.type = 'button';
+      btn.setAttribute('aria-pressed', String(readFilter === key));
+      btn.addEventListener('click', () => {
+        readFilter = key;
+        paintReadView(latestReadData);
+      });
+      filters.append(btn);
+    }
+    content.append(filters);
+
+    const list = el('div', null, 'ws-inbox-body');
+    const proposals = readData.proposals || [];
+    const approvals = readData.approvals || [];
+    const reviews = readData.nightlyReviews || [];
+
+    let rendered = 0;
+    if (readFilter !== 'other') {
+      const matched = proposals.filter(p => {
+        if (readFilter === 'daily') return p.source === 'daily_report';
+        if (readFilter === 'accepted') return p.status === 'accepted';
+        if (readFilter === 'dismissed') return p.status === 'dismissed';
+        return true;
+      });
+      for (const p of matched) { list.append(renderReadProposalCard(p)); rendered++; }
+    }
+    if (readFilter === 'all' || readFilter === 'other') {
+      for (const a of approvals) { list.append(renderReadApprovalCard(a)); rendered++; }
+      for (const r of reviews) { list.append(renderReadNightlyCard(r)); rendered++; }
+    }
+
+    if (!rendered) {
+      list.append(el('p', total ? '当前筛选下没有匹配的已读记录。' : '暂无已读或已处理的记录。', 'station-empty'));
+    }
+    content.append(list);
   }
 
   function paintData(data) {
     latestData = data;
     onCountsChange?.(data.counts);
+    const readCount = Number(data.counts?.read ?? data.recentProposals?.length) || 0;
     summaryLine.textContent = data.counts.todos
       ? `${data.counts.todos} 项待决定 · ${data.counts.updates} 个运行中会话`
       : `待办已清空 · ${data.counts.updates} 个运行中会话`;
     toolbarActions.replaceChildren(
+      actionButton(readCount > 0 ? `已读列表（${readCount}）` : '已读列表', async () => {
+        viewMode = 'read';
+        await loadReadList();
+      }),
       actionButton('＋ 新建提议', () => openComposer(), 'station-primary'),
       actionButton('刷新', () => load()),
     );
@@ -657,15 +829,47 @@ export async function renderInbox(host, { token, jump, jumpByName, openTask, onC
     updatesSection.append(updatesBody);
     content.append(updatesSection);
 
-    // 3. Recent decided proposals
+    // 3. Read / decided items section (collapsed by default, with quick button to full Read List)
+    const recent = el('details', null, 'ws-inbox-section ws-inbox-collapsible ws-inbox-recent');
+    recent.open = recentOpen;
+    recent.addEventListener('toggle', () => { recentOpen = recent.open; });
+    const recentHead = el('summary', null, 'ws-inbox-section-head');
+    recentHead.append(el('h3', `已读列表（${readCount}）`));
+    const openFullReadBtn = actionButton('查看全部', async () => {
+      viewMode = 'read';
+      await loadReadList();
+    });
+    openFullReadBtn.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+    });
+    recentHead.append(openFullReadBtn);
+    recent.append(recentHead);
+
+    const recentBody = el('div', null, 'ws-inbox-body');
     if (data.recentProposals?.length) {
-      const recent = el('details', null, 'ws-inbox-recent');
-      recent.append(el('summary', `最近已处理提议（${data.recentProposals.length}）`));
       const list = el('div', null, 'ws-recent-list');
       for (const p of data.recentProposals) list.append(renderRecentProposal(p));
-      recent.append(list);
-      content.append(recent);
+      recentBody.append(list);
+    } else {
+      recentBody.append(el('p', '暂无已读记录，点击「查看全部」可查看历史已处理复盘与审批。', 'station-empty'));
     }
+    recent.append(recentBody);
+    content.append(recent);
+  }
+
+  async function loadReadList() {
+    const ticket = ++generation;
+    const [readData, inboxData] = await Promise.all([
+      request('/api/workstation/inbox/read'),
+      request('/api/workstation/inbox').catch(() => null),
+    ]);
+    if (ticket !== generation || !view.isConnected) return;
+    if (inboxData?.counts) {
+      latestData = inboxData;
+      onCountsChange?.(inboxData.counts);
+    }
+    paintReadView(readData);
   }
 
   async function load() {
@@ -675,6 +879,11 @@ export async function renderInbox(host, { token, jump, jumpByName, openTask, onC
     paintData(data);
   }
 
+  async function refreshCurrentView() {
+    if (viewMode === 'read') return loadReadList();
+    return load();
+  }
+
   await load();
-  return { refresh: load };
+  return { refresh: refreshCurrentView };
 }

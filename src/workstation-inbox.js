@@ -185,6 +185,7 @@ export function createWorkstationInbox({
     let dispatchMode = overrides.dispatchMode ?? claimed.dispatchMode;
     let prompt = overrides.prompt !== undefined ? String(overrides.prompt).trim() : claimed.prompt;
     let dispatchConfig = claimed.dispatchConfig || {};
+    const preservedUrl = claimed.dispatchConfig?.url || null;
     const decisionNote = overrides.note !== undefined ? overrides.note : null;
 
     let liveSessions = null;
@@ -214,6 +215,7 @@ export function createWorkstationInbox({
       } else {
         dispatchConfig = {};
       }
+      if (preservedUrl) dispatchConfig = { ...dispatchConfig, url: preservedUrl };
     } catch (error) {
       rollback(error);
     }
@@ -223,7 +225,7 @@ export function createWorkstationInbox({
         status: 'accepted',
         decisionNote,
         dispatchMode: 'none',
-        dispatchConfig: {},
+        dispatchConfig,
         prompt,
         dispatchResult: { mode: 'none', status: 'accepted' },
         now: now(),
@@ -379,6 +381,10 @@ export function createWorkstationInbox({
     return workstation.dismissProposal(id, { note, now: now() });
   }
 
+  function reopenProposal(id) {
+    return workstation.reopenProposal(id, { now: now() });
+  }
+
   async function dismissAll({ note = 'Inbox 全部忽略' } = {}) {
     const cleanNote = typeof note === 'string' && note.trim() ? note.trim().slice(0, 500) : 'Inbox 全部忽略';
     const ts = now();
@@ -469,6 +475,50 @@ export function createWorkstationInbox({
     }
   }
 
+  async function loadNightlyDecided(limit = 30) {
+    if (!nightlyReviewStore) return [];
+    try {
+      const summaries = await nightlyReviewStore.list();
+      const decided = [];
+      for (const entry of summaries.slice(0, 7)) {
+        const report = await nightlyReviewStore.get(entry.date);
+        for (const item of (report?.proposals || [])) {
+          if (item.status === 'pending') continue;
+          decided.push({
+            date: report.date,
+            generatedAt: report.generatedAt,
+            ...item,
+          });
+          if (decided.length >= limit) return decided;
+        }
+      }
+      return decided;
+    } catch {
+      return [];
+    }
+  }
+
+  async function listRead({ limit = 100 } = {}) {
+    const bounded = Math.max(1, Math.min(200, Number.isFinite(Number(limit)) ? Math.floor(Number(limit)) : 100));
+    const proposals = workstation.listProposals({ statuses: ['accepted', 'dismissed'], limit: bounded });
+    const approvals = alwaysOnStore
+      ? alwaysOnStore.listApprovals({ limit: 50 }).filter(a => a.status !== 'pending').slice(0, 30)
+      : [];
+    const nightlyReviews = await loadNightlyDecided(30);
+    return {
+      generatedAt: now(),
+      counts: {
+        proposals: proposals.length,
+        approvals: approvals.length,
+        nightlyReviews: nightlyReviews.length,
+        total: proposals.length + approvals.length + nightlyReviews.length,
+      },
+      proposals,
+      approvals,
+      nightlyReviews,
+    };
+  }
+
   async function snapshot() {
     const [sessions, rawPending, nightlyReviews] = await Promise.all([
       interactions.list(),
@@ -509,7 +559,7 @@ export function createWorkstationInbox({
 
     const approvals = alwaysOnStore ? alwaysOnStore.listApprovals({ status: 'pending', limit: 30 }) : [];
     const proposals = workstation.listProposals({ statuses: ['pending', 'failed', 'dispatching'], limit: 100 });
-    const recentProposals = workstation.listProposals({ statuses: ['accepted', 'dismissed'], limit: 12 });
+    const recentProposals = workstation.listProposals({ statuses: ['accepted', 'dismissed'], limit: 50 });
 
     const updates = sessions.map(session => {
       const target = liveTargetOf(session);
@@ -553,6 +603,7 @@ export function createWorkstationInbox({
       nightlyReviews: nightlyReviews.length,
       todos: pendingItems.length + approvals.length + proposals.length + nightlyReviews.length,
       updates: updates.length,
+      read: recentProposals.length,
     };
 
     return {
@@ -571,10 +622,12 @@ export function createWorkstationInbox({
 
   return {
     snapshot,
+    listRead,
     listProposals: (options) => workstation.listProposals(options),
     createProposal,
     acceptProposal,
     dismissProposal,
+    reopenProposal,
     dismissAll,
     recoverInterruptedProposals,
   };

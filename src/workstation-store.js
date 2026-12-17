@@ -390,4 +390,28 @@ export class WorkstationStore {
       throw error;
     }
   }
+
+  reopenProposal(id, { now = Date.now() } = {}) {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const current = this.db.prepare('SELECT * FROM workstation_proposals WHERE id = ?').get(id);
+      if (!current) throw workstationError(404, '提议不存在');
+      if (current.status === 'pending') {
+        this.db.exec('COMMIT');
+        return proposalRecord(current);
+      }
+      if (current.status === 'dispatching') throw workstationError(409, '该提议正在派发中，暂不能标为未读');
+      if (current.status === 'accepted' && current.dispatch_mode !== 'none') {
+        throw workstationError(409, '该任务已派发执行，无需重新标为未读');
+      }
+      const row = this.db.prepare(
+        "UPDATE workstation_proposals SET status = 'pending', decided_at = NULL, updated_at = ? WHERE id = ? RETURNING *",
+      ).get(now, id);
+      this.db.exec('COMMIT');
+      return proposalRecord(row);
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
 }

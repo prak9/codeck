@@ -422,11 +422,76 @@ test('both terminal and remote views wire Inbox navigation and owner-only defaul
   assert.match(workstationJs, /view === 'pages'/);
   assert.match(workstationJs, /refreshInboxCounts/);
   assert.match(inboxJs, /\/api\/workstation\/inbox/);
+  assert.match(inboxJs, /\/api\/workstation\/inbox\/read/);
   assert.match(inboxJs, /\/api\/workstation\/proposals/);
+  assert.match(inboxJs, /已读列表/);
   assert.match(inboxJs, /daily_report/);
   assert.match(workstationCss, /\.ws-inbox\s*\{/);
   assert.match(workstationCss, /\.ws-pages\s*\{/);
   assert.match(workstationCss, /\.ws-update-row\s*\{/);
+});
+
+test('inbox read list aggregates handled proposals, approvals, and nightly reviews and supports reopening', async (t) => {
+  const f = await createInboxFixture(t);
+  const reportRes = await f.req('/proposals', 'POST', {
+    title: 'Joe 期货日报 · 2026-12-16',
+    kind: 'finding',
+    source: 'daily_report',
+    summary: '实盘净收益合计：+1,087.8 元',
+    url: '/pages/source-16',
+    dispatchMode: 'none',
+  });
+  const report = await reportRes.json();
+  await f.req(`/proposals/${report.id}/accept`, 'POST', {});
+
+  const taskRes = await f.req('/proposals', 'POST', {
+    title: '已派发任务',
+    kind: 'task',
+    prompt: '执行任务',
+    dispatchMode: 'project',
+    project: { provider: 'codex', cwd: f.projectDir },
+  });
+  const task = await taskRes.json();
+  await f.req(`/proposals/${task.id}/accept`, 'POST', {});
+
+  const dismissedRes = await f.req('/proposals', 'POST', {
+    title: '已忽略发现',
+    kind: 'finding',
+    dispatchMode: 'none',
+  });
+  const dismissed = await dismissedRes.json();
+  await f.req(`/proposals/${dismissed.id}/dismiss`, 'POST', { note: '先跳过' });
+
+  const approval = f.alwaysOnStore.createApproval({
+    scopeKey: 'butler',
+    sessionName: 'research',
+    summary: '测试审批',
+    action: { kind: 'page_share' },
+    risk: 'defer',
+  });
+  f.alwaysOnStore.resolveApproval(approval.id, { status: 'approved', decisionNote: 'ok' });
+
+  const readRes = await f.req('/inbox/read');
+  assert.equal(readRes.status, 200);
+  const readData = await readRes.json();
+  assert.equal(readData.counts.proposals, 3);
+  assert.equal(readData.counts.approvals, 1);
+  assert.equal(readData.counts.total, 4);
+  assert.ok(readData.proposals.some(p => p.id === report.id && p.dispatchConfig.url === '/pages/source-16'));
+
+  // Reopening a read daily report moves it back to pending todos
+  const reopenReport = await f.req(`/proposals/${report.id}/reopen`, 'POST', {});
+  assert.equal(reopenReport.status, 200);
+  assert.equal((await reopenReport.json()).proposal.status, 'pending');
+
+  // Reopening a dispatched task is rejected (409)
+  const reopenDispatched = await f.req(`/proposals/${task.id}/reopen`, 'POST', {});
+  assert.equal(reopenDispatched.status, 409);
+
+  // Snapshot reflects reopened item in todos and remaining 2 in counts.read
+  const snap = await (await f.req('/inbox')).json();
+  assert.equal(snap.counts.proposals, 1);
+  assert.equal(snap.counts.read, 2);
 });
 
 test('daily report proposals preserve page url via CLI and API while rejecting unsafe schemes', async (t) => {
