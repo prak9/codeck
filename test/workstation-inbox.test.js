@@ -411,9 +411,9 @@ test('both terminal and remote views wire Inbox navigation and owner-only defaul
     fs.readFile(new URL('../public/workstation.css', import.meta.url), 'utf8'),
   ]);
   for (const [name, html] of [['index.html', indexHtml], ['remote.html', remoteHtml]]) {
-    assert.match(html, /class="station-primary-nav"/, `${name} promotes Inbox and Pages into primary top-level nav`);
     assert.match(html, /id="inboxButton"[^>]*hidden/, `${name} hides inboxButton by default for non-owner isolation`);
     assert.match(html, /id="pagesButton"[^>]*hidden/, `${name} hides pagesButton by default for non-owner isolation`);
+    assert.match(html, /id="workstationGroup"[^>]*hidden/, `${name} hides 工作台 (Automations/Bots) by default`);
     assert.match(html, /id="inboxCountBadge"[^>]*hidden/, `${name} includes inbox count badge`);
     assert.match(html, /id="stationInboxBadge"[^>]*hidden/, `${name} includes workstation summary badge`);
   }

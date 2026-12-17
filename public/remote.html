@@ -28,7 +28,7 @@
   <link rel="stylesheet" href="/session-progress.css?v=1">
   <link rel="stylesheet" href="/workfiles.css?v=2">
   <link rel="stylesheet" href="/always-on-panel.css?v=2">
-  <link rel="stylesheet" href="/workstation.css?v=13">
+  <link rel="stylesheet" href="/workstation.css?v=14">
 </head>
 <body>
   <a class="skip-link" href="#transcript">跳到对话</a>
@@ -53,11 +53,9 @@
       </div>
       <div id="legacyStationEntry" hidden><button id="legacyStationButton" class="always-on-entry" type="button">个人行动台</button></div>
       <nav id="workstationNav" class="station-nav" aria-label="工作台" hidden>
-        <div class="station-primary-nav">
-          <button id="inboxButton" class="station-entry station-top-entry" type="button" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 13V6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v7m-16 0h5l1.5 2h3L15 13h5m-16 0v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5"/></svg>Inbox<span id="inboxCountBadge" class="station-badge" hidden></span></button>
-          <button id="pagesButton" class="station-entry station-top-entry" type="button" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4h8l4 4v12a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1Zm8 0v4h4M8 12h8M8 16h6"/></svg>Pages<span id="pagesCountBadge" class="station-badge station-badge-muted" hidden></span></button>
-        </div>
-        <details class="station-group">
+        <button id="inboxButton" class="station-entry station-top-entry" type="button" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 13V6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v7m-16 0h5l1.5 2h3L15 13h5m-16 0v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5"/></svg>Inbox<span id="inboxCountBadge" class="station-badge" hidden></span></button>
+        <button id="pagesButton" class="station-entry station-top-entry" type="button" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4h8l4 4v12a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1Zm8 0v4h4M8 12h8M8 16h6"/></svg>Pages<span id="pagesCountBadge" class="station-badge station-badge-muted" hidden></span></button>
+        <details id="workstationGroup" class="station-group" hidden>
           <summary class="station-entry"><span class="station-chevron" aria-hidden="true"></span>工作台<span id="stationInboxBadge" class="station-badge" hidden></span></summary>
           <div class="station-entries">
             <button id="alwaysOnButton" class="station-entry" data-tab="timers" type="button" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10V5H4v15h8M8 3v4m8-4v4M4 9h16"/><circle cx="17.5" cy="16.5" r="4.5"/><path d="M17.5 14v2.5l1.5 1"/></svg>Automations</button>
@@ -242,6 +240,7 @@
       <label for="cwdInput">默认工作目录</label>
       <input id="cwdInput" type="text" inputmode="text" autocomplete="off" spellcheck="false" placeholder="/data/code/project">
       <p class="field-help">用于接下来新建的会话，必须是服务器上的绝对路径。</p>
+      <label class="ws-settings-toggle"><input type="checkbox" id="showWorkstationToggle"><span>显示工作台（Automations / Bots）</span></label>
       <p class="form-error" id="settingsError" role="alert"></p>
       <div class="settings-links"><a href="/" data-terminal-mode>打开终端模式</a><button id="forgetTokenButton" type="button">更换访问令牌</button></div>
       <button class="secondary-button" id="handoffSessionButton" type="button" hidden>交接重置当前会话（Handoff）</button>
@@ -261,6 +260,6 @@
     </form>
   </dialog>
 
-  <script type="module" src="/remote.js?v=201"></script>
+  <script type="module" src="/remote.js?v=202"></script>
 </body>
 </html>

@@ -58,7 +58,29 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
   const pagesButton = document.getElementById('pagesButton');
   const pagesCountBadge = document.getElementById('pagesCountBadge');
   const stationInboxBadge = document.getElementById('stationInboxBadge');
+  const workstationGroup = document.getElementById('workstationGroup') || nav.querySelector('.station-group');
+  const showWorkstationToggle = document.getElementById('showWorkstationToggle');
   const automationButton = document.getElementById('alwaysOnButton');
+  const showWorkstationStorageKey = 'codeck-show-workstation';
+  function isWorkstationGroupEnabled() {
+    try { return localStorage.getItem(showWorkstationStorageKey) === '1'; } catch { return false; }
+  }
+  function applyWorkstationGroupVisibility(owner) {
+    const visible = Boolean(owner && !legacy && isWorkstationGroupEnabled());
+    if (workstationGroup) workstationGroup.hidden = !visible;
+    if (automationButton) automationButton.hidden = !visible;
+    if (showWorkstationToggle) showWorkstationToggle.checked = isWorkstationGroupEnabled();
+  }
+  if (showWorkstationToggle) {
+    showWorkstationToggle.checked = isWorkstationGroupEnabled();
+    showWorkstationToggle.addEventListener('change', () => {
+      try {
+        if (showWorkstationToggle.checked) localStorage.setItem(showWorkstationStorageKey, '1');
+        else localStorage.removeItem(showWorkstationStorageKey);
+      } catch {}
+      applyWorkstationGroupVisibility(authenticated);
+    });
+  }
   const pageKey = Math.random().toString(36).slice(2);
   let depth = 0;
   const newSessionDialog = document.querySelector('#newSessionDialog, #newDialog');
@@ -791,7 +813,7 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
   function sync() {
     const owner = available() ? token() : '';
     if (owner === authenticated) return;
-    nav.querySelector('.station-group').open = false;
+    if (workstationGroup) workstationGroup.open = false;
     expanded.clear();
     botsList.hidden = true;
     botsToggle.setAttribute('aria-expanded', 'false');
@@ -799,7 +821,8 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
     updateInboxBadges(null);
     updatePagesBadge(0);
     renderBots(); clearInterval(timer);
-    nav.hidden = !owner || legacy; automationButton.hidden = !owner;
+    nav.hidden = !owner || legacy;
+    applyWorkstationGroupVisibility(owner);
     if (inboxButton) inboxButton.hidden = !owner;
     if (pagesButton) pagesButton.hidden = !owner;
     document.getElementById('legacyStationEntry').hidden = !owner || !legacy;

@@ -14,7 +14,7 @@
 .session-search .history-search-entry:hover { background: var(--raised); color: var(--ink); }
 
 .station-nav { flex: none; padding: 0 10px 6px; margin-bottom: 3px; border-bottom: 1px solid var(--line); color: var(--ink); }
-.station-nav[hidden], .station-bots[hidden], .station-panel[hidden] { display: none; }
+.station-nav[hidden], .station-group[hidden], .station-bots[hidden], .station-panel[hidden] { display: none; }
 .station-nav button, .station-panel button { font: inherit; color: inherit; cursor: pointer; }
 .station-nav button { background: transparent; border: 0; border-radius: 6px; text-align: left; }
 .station-nav .station-entry {
@@ -134,8 +134,12 @@
   background: var(--raised); color: var(--muted); border: 1px solid var(--line-strong); font-weight: 600;
 }
 .station-badge[hidden] { display: none; }
-.station-primary-nav { display: grid; gap: 2px; margin-bottom: 4px; padding-bottom: 4px; border-bottom: 1px solid var(--line); }
 .station-top-entry { font-weight: 600; }
+.ws-settings-toggle {
+  display: flex !important; align-items: center; gap: 8px; cursor: pointer;
+  margin-top: 4px; font-size: 13px; color: var(--ink);
+}
+.ws-settings-toggle input { width: auto !important; margin: 0; accent-color: var(--accent); }
 
 .ws-inbox { display: grid; gap: 18px; }
 .ws-inbox-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
