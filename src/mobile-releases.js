@@ -328,14 +328,13 @@ export function createMobileReleaseService({
         const assets = Array.isArray(rel.assets) ? rel.assets : [];
         const ipa = assets.find(a => typeof a.name === 'string' && a.name.toLowerCase().endsWith('.ipa'));
         if (!ipa?.browser_download_url) continue;
-        const sourceAsset = assets.find(a => a.name === 'altstore-source.json');
         parsed.push({
           version,
           build: parseBuildFromBody(rel.body, 1),
           minOSVersion: '17.0',
           changelog: String(rel.body || rel.name || '').trim().slice(0, 4000),
           downloadUrl: ipa.browser_download_url,
-          altstoreSourceUrl: sourceAsset?.browser_download_url || sourceAssetUrl,
+          altstoreSourceUrl: sourceAssetUrl,
           size: Number(ipa.size) || 0,
           sha256: parseSha256FromBody(rel.body),
           publishedAt: rel.published_at || rel.created_at || new Date(currentNow).toISOString(),
