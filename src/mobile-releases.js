@@ -263,11 +263,54 @@ export function createMobileReleaseService({
     return record;
   }
 
+  function parseSourceAssetReleases(data, fallbackSourceUrl, currentNow) {
+    const apps = Array.isArray(data?.apps) ? data.apps : [];
+    const appEntry = apps.find(a => a?.bundleIdentifier === bundleId) || apps[0];
+    const versions = Array.isArray(appEntry?.versions) ? appEntry.versions : [];
+    const parsed = [];
+    for (const item of versions) {
+      if (!item?.version || !item?.downloadURL) continue;
+      const version = String(item.version).replace(/^v/i, '').trim();
+      if (!/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(version)) continue;
+      const build = Number.isFinite(Number(item.buildVersion)) ? Math.max(1, Math.floor(Number(item.buildVersion))) : 1;
+      parsed.push({
+        version,
+        build,
+        minOSVersion: String(item.minOSVersion || '17.0').trim(),
+        changelog: String(item.localizedDescription || `Codeck iOS ${version}`).trim().slice(0, 4000),
+        downloadUrl: String(item.downloadURL).trim(),
+        altstoreSourceUrl: fallbackSourceUrl,
+        size: Number(item.size) || 0,
+        sha256: item.sha256 && /^[a-f0-9]{64}$/i.test(String(item.sha256)) ? String(item.sha256).toLowerCase() : null,
+        publishedAt: item.date || new Date(currentNow).toISOString(),
+        source: 'github',
+      });
+    }
+    return parsed;
+  }
+
   async function fetchGithubReleases({ force = false } = {}) {
     if (!githubRepo || !fetchImpl) return [];
     const currentNow = now();
     if (!force && githubCache.fetchedAt > 0 && currentNow - githubCache.fetchedAt < GITHUB_CACHE_TTL_MS) {
       return githubCache.releases;
+    }
+    const sourceAssetUrl = `https://github.com/${githubRepo}/releases/latest/download/altstore-source.json`;
+    try {
+      const assetRes = await fetchImpl(sourceAssetUrl, {
+        headers: { Accept: 'application/json', 'User-Agent': 'codeck-server' },
+        signal: AbortSignal.timeout(8_000),
+      });
+      if (assetRes.ok) {
+        const assetJson = await assetRes.json();
+        const parsedFromAsset = parseSourceAssetReleases(assetJson, sourceAssetUrl, currentNow);
+        if (parsedFromAsset.length > 0) {
+          githubCache = { fetchedAt: currentNow, releases: parsedFromAsset };
+          return parsedFromAsset;
+        }
+      }
+    } catch {
+      // Fall through to GitHub Releases API when static source asset is unavailable.
     }
     try {
       const res = await fetchImpl(`https://api.github.com/repos/${githubRepo}/releases?per_page=10`, {
@@ -292,7 +335,7 @@ export function createMobileReleaseService({
           minOSVersion: '17.0',
           changelog: String(rel.body || rel.name || '').trim().slice(0, 4000),
           downloadUrl: ipa.browser_download_url,
-          altstoreSourceUrl: sourceAsset?.browser_download_url || `https://github.com/${githubRepo}/releases/latest/download/altstore-source.json`,
+          altstoreSourceUrl: sourceAsset?.browser_download_url || sourceAssetUrl,
           size: Number(ipa.size) || 0,
           sha256: parseSha256FromBody(rel.body),
           publishedAt: rel.published_at || rel.created_at || new Date(currentNow).toISOString(),

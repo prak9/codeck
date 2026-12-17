@@ -24,22 +24,25 @@ test('mobile release service merges GitHub and local releases and serves AltStor
   const service = createMobileReleaseService({
     directory: root,
     githubRepo: 'prak9/codeck',
-    fetchImpl: async () => ({
-      ok: true,
-      json: async () => ([
-        {
-          tag_name: 'ios-v1.1.0',
-          name: 'Codeck iOS 1.1.0',
-          body: 'Build: 12\nSHA256: ' + 'a'.repeat(64) + '\n- Added Unified Inbox',
-          published_at: '2026-12-17T02:00:00Z',
-          html_url: 'https://github.com/prak9/codeck/releases/tag/ios-v1.1.0',
-          assets: [
-            { name: 'Codeck.ipa', size: 4_200_000, browser_download_url: 'https://github.com/prak9/codeck/releases/download/ios-v1.1.0/Codeck.ipa' },
-            { name: 'altstore-source.json', size: 1200, browser_download_url: 'https://github.com/prak9/codeck/releases/download/ios-v1.1.0/altstore-source.json' },
-          ],
-        },
-      ]),
-    }),
+    fetchImpl: async (url) => {
+      if (String(url).includes('altstore-source.json')) return { ok: false, status: 404 };
+      return {
+        ok: true,
+        json: async () => ([
+          {
+            tag_name: 'ios-v1.1.0',
+            name: 'Codeck iOS 1.1.0',
+            body: 'Build: 12\nSHA256: ' + 'a'.repeat(64) + '\n- Added Unified Inbox',
+            published_at: '2026-12-17T02:00:00Z',
+            html_url: 'https://github.com/prak9/codeck/releases/tag/ios-v1.1.0',
+            assets: [
+              { name: 'Codeck.ipa', size: 4_200_000, browser_download_url: 'https://github.com/prak9/codeck/releases/download/ios-v1.1.0/Codeck.ipa' },
+              { name: 'altstore-source.json', size: 1200, browser_download_url: 'https://github.com/prak9/codeck/releases/download/ios-v1.1.0/altstore-source.json' },
+            ],
+          },
+        ]),
+      };
+    },
   });
 
   const app = express();
@@ -105,4 +108,42 @@ test('mobile release service merges GitHub and local releases and serves AltStor
   // Local IPA downloads safely, traversal rejected
   assert.equal((await fetch(`${base}/ios/releases/Codeck-1.2.0.ipa`)).status, 200);
   assert.equal((await fetch(`${base}/ios/releases/..%2Fsecret.ipa`)).status, 404);
+});
+
+test('mobile release service prefers un-rate-limited static altstore-source.json release asset over api.github.com', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'codeck-mobile-asset-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const service = createMobileReleaseService({
+    directory: root,
+    githubRepo: 'prak9/codeck',
+    fetchImpl: async (url) => {
+      if (String(url).includes('releases/latest/download/altstore-source.json')) {
+        return {
+          ok: true,
+          json: async () => ({
+            apps: [{
+              bundleIdentifier: 'com.codeck.ios',
+              versions: [{
+                version: '1.0.0',
+                buildVersion: '2',
+                date: '2026-12-17T02:27:12Z',
+                localizedDescription: 'Initial release',
+                downloadURL: 'https://github.com/prak9/codeck/releases/download/ios-v1.0.0/Codeck.ipa',
+                size: 933321,
+                minOSVersion: '17.0',
+                sha256: 'b'.repeat(64),
+              }],
+            }],
+          }),
+        };
+      }
+      return { ok: false, status: 403 };
+    },
+  });
+  const latest = await service.latestRelease({ origin: 'https://example.com:4310', force: true });
+  assert.equal(latest.version, '1.0.0');
+  assert.equal(latest.build, 2);
+  assert.equal(latest.size, 933321);
+  assert.equal(latest.sha256, 'b'.repeat(64));
+  assert.equal(latest.source, 'github');
 });
