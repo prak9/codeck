@@ -90,7 +90,7 @@ final class CodeckStore: ObservableObject {
     private var hasSeededNotifiedTodos = false
 
     var appVersion: String {
-        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.0.1"
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.0.2"
     }
 
     var appBuild: Int {

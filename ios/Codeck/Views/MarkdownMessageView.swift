@@ -78,6 +78,8 @@ struct MarkdownMessageView: View {
 private struct InlineMarkdownText: View {
     let text: String
     var font: Font = .system(size: 14.5)
+    var lineSpacing: CGFloat = 4.5
+    var expandWidth: Bool = true
     @Environment(\.colorScheme) private var scheme
 
     private var styledAttributed: AttributedString? {
@@ -90,7 +92,7 @@ private struct InlineMarkdownText: View {
             : Color(uiColor: .secondarySystemFill)
         for run in attr.runs {
             if run.inlinePresentationIntent?.contains(.code) == true {
-                attr[run.range].font = .system(size: 13.5, design: .monospaced)
+                attr[run.range].font = .system(size: 13.0, design: .monospaced)
                 attr[run.range].backgroundColor = codeBg
             }
         }
@@ -98,21 +100,19 @@ private struct InlineMarkdownText: View {
     }
 
     var body: some View {
-        if let attributed = styledAttributed {
-            Text(attributed)
-                .font(font)
-                .lineSpacing(4.5)
-                .textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        } else {
-            Text(text)
-                .font(font)
-                .lineSpacing(4.5)
-                .textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
+        Group {
+            if let attributed = styledAttributed {
+                Text(attributed)
+            } else {
+                Text(text)
+            }
         }
+        .font(font)
+        .lineSpacing(lineSpacing)
+        .multilineTextAlignment(.leading)
+        .textSelection(.enabled)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: expandWidth ? .infinity : nil, alignment: .leading)
     }
 }
 
@@ -175,33 +175,73 @@ private struct MarkdownTableView: View {
         max(headers.count, rows.map(\.count).max() ?? 0)
     }
 
+    /// Precompute concrete fixed column widths so multi-line cells inside horizontal
+    /// ScrollView always calculate exact wrapped row heights with zero vertical overlap.
+    private var columnWidths: [CGFloat] {
+        guard columnCount > 0 else { return [] }
+        return (0..<columnCount).map { col in
+            var maxUnits: Double = 0
+            if col < headers.count {
+                maxUnits = max(maxUnits, Self.visualUnits(headers[col]))
+            }
+            for row in rows where col < row.count {
+                maxUnits = max(maxUnits, Self.visualUnits(row[col]))
+            }
+            let estimated = CGFloat(maxUnits * 7.6 + 26.0)
+            let minW: CGFloat = col == 0 ? 104 : 96
+            let maxW: CGFloat = col == 0 ? 168 : 236
+            return min(maxW, max(minW, estimated))
+        }
+    }
+
+    private var totalWidth: CGFloat {
+        columnWidths.reduce(0, +)
+    }
+
+    private static func visualUnits(_ text: String) -> Double {
+        var units: Double = 0
+        for scalar in text.unicodeScalars {
+            units += scalar.isASCII ? 1.0 : 1.85
+        }
+        return units
+    }
+
     var body: some View {
+        let widths = columnWidths
+        let fullW = max(totalWidth, 240)
         ScrollView(.horizontal, showsIndicators: true) {
-            Grid(alignment: .topLeading, horizontalSpacing: 0, verticalSpacing: 0) {
-                GridRow {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(alignment: .top, spacing: 0) {
                     ForEach(0..<columnCount, id: \.self) { col in
                         let cell = col < headers.count ? headers[col] : ""
-                        InlineMarkdownText(text: cell, font: .caption.weight(.semibold))
-                            .frame(minWidth: 96, maxWidth: 220, alignment: .leading)
+                        InlineMarkdownText(text: cell, font: .caption.weight(.semibold), lineSpacing: 3, expandWidth: false)
+                            .frame(width: widths[col] - 20, alignment: .leading)
                             .padding(.horizontal, 10)
-                            .padding(.vertical, 8)
+                            .padding(.vertical, 9)
+                            .frame(width: widths[col], alignment: .topLeading)
                     }
                 }
+                .frame(width: fullW, alignment: .leading)
                 .background(CodeckTheme.elevated(scheme))
 
-                ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                ForEach(Array(rows.enumerated()), id: \.offset) { rowIdx, row in
                     Divider()
-                    GridRow {
+                        .frame(width: fullW)
+                    HStack(alignment: .top, spacing: 0) {
                         ForEach(0..<columnCount, id: \.self) { col in
                             let cell = col < row.count ? row[col] : ""
-                            InlineMarkdownText(text: cell, font: .caption.monospacedDigit())
-                                .frame(minWidth: 96, maxWidth: 220, alignment: .leading)
+                            InlineMarkdownText(text: cell, font: .caption.monospacedDigit(), lineSpacing: 3, expandWidth: false)
+                                .frame(width: widths[col] - 20, alignment: .leading)
                                 .padding(.horizontal, 10)
-                                .padding(.vertical, 7)
+                                .padding(.vertical, 9)
+                                .frame(width: widths[col], alignment: .topLeading)
                         }
                     }
+                    .frame(width: fullW, alignment: .leading)
+                    .background(rowIdx % 2 == 1 ? CodeckTheme.elevated(scheme).opacity(0.32) : Color.clear)
                 }
             }
+            .frame(width: fullW, alignment: .leading)
         }
         .background(CodeckTheme.card(scheme), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
