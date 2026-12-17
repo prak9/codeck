@@ -104,6 +104,27 @@ struct ShellRootView: View {
                             .controlSize(.small)
                         }
 
+                        if store.lastTLSFailedWithoutChallenge,
+                           store.profile?.baseURL.lowercased().hasPrefix("https://") == true {
+                            Button {
+                                webError = nil
+                                store.switchCurrentServerToHTTPAndRetry()
+                            } label: {
+                                Label("改用 http:// 尝试连接", systemImage: "globe")
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
+
+                        if store.unreachableError != nil {
+                            Button("直接尝试加载页面") {
+                                webError = nil
+                                store.forceOpenWebViewBypassingProbe()
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
+
                         HStack(spacing: 12) {
                             Button("重试连接") {
                                 self.webError = nil

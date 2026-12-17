@@ -1,4 +1,5 @@
 import Foundation
+import Security
 import SwiftUI
 import LocalAuthentication
 import UserNotifications
@@ -103,6 +104,7 @@ final class ShellStore: NSObject, ObservableObject {
     @Published var connectionStatusText = "正在建立安全连接…"
     @Published var isSwitchingVPN = false
     @Published var unreachableError: String?
+    @Published var lastTLSFailedWithoutChallenge = false
     @Published var pendingCertChallenge: PendingCertChallenge?
     @Published var releaseInfo: ShellReleaseInfo?
     @Published var bannerError: String?
@@ -134,6 +136,7 @@ final class ShellStore: NSObject, ObservableObject {
         config.timeoutIntervalForRequest = 20
         config.timeoutIntervalForResource = 60
         config.waitsForConnectivity = false
+        config.tlsMinimumSupportedProtocolVersion = .TLSv10
         return URLSession(configuration: config, delegate: tlsDelegate, delegateQueue: nil)
     }()
 
@@ -379,12 +382,39 @@ final class ShellStore: NSObject, ObservableObject {
         profiles[idx].allowInsecureTLS = true
         pendingCertChallenge = nil
         unreachableError = nil
+        lastTLSFailedWithoutChallenge = false
         persistVault()
         configureTLS(for: profiles[idx])
         showNotice("已允许「\(profiles[idx].displayName)」的未知证书，正在重新连接…")
         Task {
             await urlSession.reset()
             activateCurrentServer(allowAutoVPN: false)
+        }
+    }
+
+    func forceOpenWebViewBypassingProbe() {
+        guard let active = profile else { return }
+        configureTLS(for: active)
+        unreachableError = nil
+        lastTLSFailedWithoutChallenge = false
+        cookiesReady = true
+        reloadNonce = UUID()
+    }
+
+    func switchCurrentServerToHTTPAndRetry() {
+        guard let activeId = activeProfileId,
+              let idx = profiles.firstIndex(where: { $0.id == activeId }) else { return }
+        let current = profiles[idx].baseURL
+        if current.lowercased().hasPrefix("https://") {
+            profiles[idx].baseURL = "http://" + current.dropFirst("https://".count)
+            persistVault()
+            unreachableError = nil
+            lastTLSFailedWithoutChallenge = false
+            showNotice("已切换为 http:// 并重试连接…")
+            Task {
+                await urlSession.reset()
+                activateCurrentServer(allowAutoVPN: false)
+            }
         }
     }
 
@@ -470,6 +500,7 @@ final class ShellStore: NSObject, ObservableObject {
         activeCookies = []
         isSwitchingVPN = false
         unreachableError = nil
+        lastTLSFailedWithoutChallenge = false
         connectionStatusText = active.activeVPNConfig != nil
             ? "正在检测服务器与 \(active.activeVPNConfig!.displayLabel)…"
             : "正在建立安全连接…"
@@ -581,12 +612,14 @@ final class ShellStore: NSObject, ObservableObject {
         }
         configureTLS(for: targetProfile)
         _ = tlsDelegate.consumeUntrustedCertificate()
+        tlsDelegate.resetChallengeTrace()
 
         // Create a fresh ephemeral URLSession per probe so stale pre-VPN DNS/socket caches never cause false negatives.
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 5.0
         config.timeoutIntervalForResource = 6.0
         config.waitsForConnectivity = false
+        config.tlsMinimumSupportedProtocolVersion = .TLSv10
         let session = URLSession(configuration: config, delegate: tlsDelegate, delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
 
@@ -608,7 +641,12 @@ final class ShellStore: NSObject, ObservableObject {
             }
             let ns = error as NSError
             if ns.domain == NSURLErrorDomain && (-1206 ... -1200).contains(ns.code) {
-                return .tlsError(error.localizedDescription)
+                let challengeTrace = tlsDelegate.lastChallengeSummary()
+                let streamCode = (ns.userInfo["_kCFStreamErrorCodeKey"] as? Int)
+                    ?? (ns.userInfo[NSUnderlyingErrorKey] as? NSError)?.code
+                let sslPart = streamCode.map { ", ssl=\($0)" } ?? ""
+                lastTLSFailedWithoutChallenge = (challengeTrace == "none")
+                return .tlsError("\(error.localizedDescription)\n（诊断：code=\(ns.code)\(sslPart), challenge=\(challengeTrace)）")
             }
             return .unreachable(error.localizedDescription)
         }

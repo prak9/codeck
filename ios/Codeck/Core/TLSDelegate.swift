@@ -16,6 +16,7 @@ final class CodeckTLSDelegate: NSObject, URLSessionDelegate, URLSessionTaskDeleg
     private var _pinnedSHA256: String?
     private var _allowInsecure = false
     private var _lastUntrustedCert: ServerCertificateInfo?
+    private var _lastChallengeSummary: String = "none"
 
     func configure(host: String?, pinnedSHA256: String?, allowInsecure: Bool = false) {
         lock.lock()
@@ -23,6 +24,19 @@ final class CodeckTLSDelegate: NSObject, URLSessionDelegate, URLSessionTaskDeleg
         _pinnedSHA256 = pinnedSHA256?.lowercased().replacingOccurrences(of: ":", with: "")
         _allowInsecure = allowInsecure
         lock.unlock()
+    }
+
+    func resetChallengeTrace() {
+        lock.lock()
+        _lastChallengeSummary = "none"
+        lock.unlock()
+    }
+
+    func lastChallengeSummary() -> String {
+        lock.lock()
+        let summary = _lastChallengeSummary
+        lock.unlock()
+        return summary
     }
 
     func consumeUntrustedCertificate() -> ServerCertificateInfo? {
@@ -110,13 +124,23 @@ final class CodeckTLSDelegate: NSObject, URLSessionDelegate, URLSessionTaskDeleg
         _ challenge: URLAuthenticationChallenge,
         completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
     ) {
-        guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
+        let method = challenge.protectionSpace.authenticationMethod
+        let host = challenge.protectionSpace.host
+        lock.lock()
+        _lastChallengeSummary = "\(method)@\(host)#\(challenge.previousFailureCount)"
+        lock.unlock()
+
+        guard method == NSURLAuthenticationMethodServerTrust,
               let trust = challenge.protectionSpace.serverTrust else {
             completionHandler(.performDefaultHandling, nil)
             return
         }
 
-        let host = challenge.protectionSpace.host
+        if challenge.previousFailureCount > 0 {
+            completionHandler(.cancelAuthenticationChallenge, nil)
+            return
+        }
+
         if shouldTrust(trust: trust, host: host) {
             completionHandler(.useCredential, URLCredential(trust: trust))
             return
