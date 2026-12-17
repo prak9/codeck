@@ -117,10 +117,10 @@ jobs:
           now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
           notes = custom_notes or (
-              f"Codeck iOS v{version} (Build {build}) · 修复 Remote 路径 + 显式 VPN 配置入口\n"
-              "- 修复 Remote 模式加载路径为 /remote.html（彻底解决 Cannot GET /remote）\n"
-              "- 顶部服务器菜单与壳设置页直接展示「编辑/VPN」与「VPN 自动切换」独立入口，一键配置阿里 VPN（alilang://vpn/intranet + 先关 Shadowrocket）\n"
-              "- 切换至需 VPN 服务器自动探测连通性，未连时先关旧 VPN 再跳转阿里郎，连好返回自动重连"
+              f"Codeck iOS v{version} (Build {build}) · 支持按服务器允许未知/自签名 TLS 证书\n"
+              "- 新增按服务器「允许未知 / 自签名证书（忽略 TLS 错误）」开关，URLSession 与 WKWebView 同步放行企业内网 / VPN / 内部 CA / IP 证书\n"
+              "- 阿里 VPN 快捷预设自动勾选允许未知证书，且断网页与证书弹窗均支持一键「允许未知证书并重试」\n"
+              "- 修复 WKWebView 遇到未固定证书时未弹出信任提示的问题，保存并切换服务器时自动收起设置面板避免弹窗被遮挡"
           )
 
           current_entry = {

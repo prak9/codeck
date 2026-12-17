@@ -14,12 +14,14 @@ final class CodeckTLSDelegate: NSObject, URLSessionDelegate, URLSessionTaskDeleg
     private let lock = NSLock()
     private var _pinnedHost: String?
     private var _pinnedSHA256: String?
+    private var _allowInsecure = false
     private var _lastUntrustedCert: ServerCertificateInfo?
 
-    func configure(host: String?, pinnedSHA256: String?) {
+    func configure(host: String?, pinnedSHA256: String?, allowInsecure: Bool = false) {
         lock.lock()
         _pinnedHost = host?.lowercased()
         _pinnedSHA256 = pinnedSHA256?.lowercased().replacingOccurrences(of: ":", with: "")
+        _allowInsecure = allowInsecure
         lock.unlock()
     }
 
@@ -57,11 +59,26 @@ final class CodeckTLSDelegate: NSObject, URLSessionDelegate, URLSessionTaskDeleg
         return groups.joined(separator: ":")
     }
 
+    static func certInfo(for trust: SecTrust, host: String) -> ServerCertificateInfo? {
+        guard let info = sha256Hex(for: trust) else { return nil }
+        return ServerCertificateInfo(
+            host: host,
+            commonName: info.commonName,
+            sha256: info.sha256,
+            formattedFingerprint: formatFingerprint(info.sha256)
+        )
+    }
+
     func shouldTrust(trust: SecTrust, host: String) -> Bool {
         lock.lock()
+        let allowInsecure = _allowInsecure
         let pinnedHost = _pinnedHost
         let pinnedSHA = _pinnedSHA256
         lock.unlock()
+
+        if allowInsecure {
+            return true
+        }
 
         if let pinnedSHA, !pinnedSHA.isEmpty,
            (pinnedHost == nil || pinnedHost == host.lowercased()),

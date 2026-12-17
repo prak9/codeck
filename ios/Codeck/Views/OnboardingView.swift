@@ -7,6 +7,7 @@ struct OnboardingView: View {
     @State private var serverName = ""
     @State private var serverURL = "https://"
     @State private var token = ""
+    @State private var allowInsecureTLS = false
     @State private var vpnEnabled = false
     @State private var vpnLabel = "阿里 VPN"
     @State private var vpnDisconnectURL = "shadowrocket://close?autoclose=true"
@@ -67,6 +68,16 @@ struct OnboardingView: View {
 
                         Divider()
 
+                        Toggle(isOn: $allowInsecureTLS) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("允许未知 / 自签名证书（忽略 TLS 错误）")
+                                    .font(.subheadline.weight(.medium))
+                                Text("内网 / VPN 服务器使用自签或企业内部证书时建议开启")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+
                         Toggle(isOn: $vpnEnabled) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("需要切换指定 VPN（如阿里 VPN）")
@@ -85,6 +96,7 @@ struct OnboardingView: View {
                                         vpnDisconnectURL = "shadowrocket://close?autoclose=true"
                                         vpnConnectURL = "alilang://vpn/intranet"
                                         vpnAutoSwitch = true
+                                        allowInsecureTLS = true
                                     }
                                     .buttonStyle(.bordered)
                                     .controlSize(.mini)
@@ -94,6 +106,7 @@ struct OnboardingView: View {
                                         vpnDisconnectURL = ""
                                         vpnConnectURL = "alilang://vpn/intranet"
                                         vpnAutoSwitch = true
+                                        allowInsecureTLS = true
                                     }
                                     .buttonStyle(.bordered)
                                     .controlSize(.mini)
@@ -169,12 +182,21 @@ struct OnboardingView: View {
             }
             .background(CodeckTheme.surface(scheme).ignoresSafeArea())
             .sheet(item: $pendingCert) { cert in
-                CertificateTrustSheet(cert: cert) {
-                    pendingCert = nil
-                    Task { await attemptConnect(pinnedSHA256: cert.sha256) }
-                } onCancel: {
-                    pendingCert = nil
-                }
+                CertificateTrustSheet(
+                    cert: cert,
+                    onTrust: {
+                        pendingCert = nil
+                        Task { await attemptConnect(pinnedSHA256: cert.sha256) }
+                    },
+                    onAllowAllUnknown: {
+                        allowInsecureTLS = true
+                        pendingCert = nil
+                        Task { await attemptConnect(pinnedSHA256: cert.sha256) }
+                    },
+                    onCancel: {
+                        pendingCert = nil
+                    }
+                )
                 .presentationDetents([.medium])
             }
         }
@@ -195,6 +217,7 @@ struct OnboardingView: View {
             baseURL: serverURL,
             token: token,
             pinnedCertSHA256: pinnedSHA256,
+            allowInsecureTLS: allowInsecureTLS,
             vpnConfig: vpn
         )
     }
@@ -221,10 +244,12 @@ struct ServerEditorSheet: View {
 
     let editing: ServerProfile?
     var switchImmediately: Bool = true
+    var onSavedAndSwitched: (() -> Void)? = nil
 
     @State private var name = ""
     @State private var baseURL = "https://"
     @State private var token = ""
+    @State private var allowInsecureTLS = false
     @State private var vpnEnabled = false
     @State private var vpnLabel = "阿里 VPN"
     @State private var vpnDisconnectURL = "shadowrocket://close?autoclose=true"
@@ -255,6 +280,14 @@ struct ServerEditorSheet: View {
                 }
 
                 Section {
+                    Toggle("允许未知 / 自签名证书（忽略 TLS 错误）", isOn: $allowInsecureTLS)
+                } header: {
+                    Text("TLS 证书")
+                } footer: {
+                    Text("若该服务器位于企业内网 / VPN 后，或使用自签名、内部 CA、IP 证书导致 TLS 校验失败，开启此开关即可直接放行。")
+                }
+
+                Section {
                     Toggle("需要指定 VPN 才能访问", isOn: $vpnEnabled)
 
                     if vpnEnabled {
@@ -268,6 +301,7 @@ struct ServerEditorSheet: View {
                                     vpnDisconnectURL = "shadowrocket://close?autoclose=true"
                                     vpnConnectURL = "alilang://vpn/intranet"
                                     vpnAutoSwitch = true
+                                    allowInsecureTLS = true
                                 }
                                 .buttonStyle(.bordered)
                                 .controlSize(.small)
@@ -277,6 +311,7 @@ struct ServerEditorSheet: View {
                                     vpnDisconnectURL = ""
                                     vpnConnectURL = "alilang://vpn/intranet"
                                     vpnAutoSwitch = true
+                                    allowInsecureTLS = true
                                 }
                                 .buttonStyle(.bordered)
                                 .controlSize(.small)
@@ -312,21 +347,24 @@ struct ServerEditorSheet: View {
                     }
                 }
 
-                if vpnEnabled {
+                if vpnEnabled || allowInsecureTLS {
                     Section {
                         Button {
                             store.saveServerWithoutProbe(buildCandidate(pinnedSHA256: editing?.pinnedCertSHA256), switchToIt: switchImmediately)
                             dismiss()
+                            if switchImmediately {
+                                onSavedAndSwitched?()
+                            }
                         } label: {
                             Label(
-                                switchImmediately ? "保存并立即检测 / 切换 VPN" : "仅保存配置（跳过当前连通校验）",
+                                switchImmediately ? "保存并立即检测 / 连接" : "仅保存配置（跳过当前连通校验）",
                                 systemImage: "network.badge.shield.half.filled"
                             )
                             .foregroundStyle(CodeckTheme.accentColor(scheme))
                         }
                         .disabled(!canSave)
                     } footer: {
-                        Text("当前若尚未连上内网 VPN，可直接点此保存；切到该服务器时会自动拉起 VPN 并在首次连通后提示信任自签证书。")
+                        Text("当前若尚未连上内网 VPN，可直接点此保存；切到该服务器时会自动拉起 VPN 并按以上 TLS 设置建立连接。")
                     }
                 }
             }
@@ -348,6 +386,7 @@ struct ServerEditorSheet: View {
                     name = editing.name
                     baseURL = editing.baseURL
                     token = editing.token
+                    allowInsecureTLS = editing.allowInsecureTLS
                     if let vpn = editing.vpnConfig {
                         vpnEnabled = vpn.enabled
                         vpnLabel = vpn.label.isEmpty ? "阿里 VPN" : vpn.label
@@ -358,12 +397,21 @@ struct ServerEditorSheet: View {
                 }
             }
             .sheet(item: $pendingCert) { cert in
-                CertificateTrustSheet(cert: cert) {
-                    pendingCert = nil
-                    Task { await save(pinnedSHA256: cert.sha256) }
-                } onCancel: {
-                    pendingCert = nil
-                }
+                CertificateTrustSheet(
+                    cert: cert,
+                    onTrust: {
+                        pendingCert = nil
+                        Task { await save(pinnedSHA256: cert.sha256) }
+                    },
+                    onAllowAllUnknown: {
+                        allowInsecureTLS = true
+                        pendingCert = nil
+                        Task { await save(pinnedSHA256: cert.sha256) }
+                    },
+                    onCancel: {
+                        pendingCert = nil
+                    }
+                )
                 .presentationDetents([.medium])
             }
         }
@@ -385,6 +433,7 @@ struct ServerEditorSheet: View {
             baseURL: baseURL,
             token: token,
             pinnedCertSHA256: pinnedSHA256,
+            allowInsecureTLS: allowInsecureTLS,
             vpnConfig: vpn
         )
     }
@@ -397,6 +446,9 @@ struct ServerEditorSheet: View {
         do {
             try await store.saveAndConnectServer(candidate, switchToIt: switchImmediately)
             dismiss()
+            if switchImmediately {
+                onSavedAndSwitched?()
+            }
         } catch ShellAPIError.untrustedCertificate(let cert) {
             pendingCert = cert
         } catch {
@@ -408,17 +460,18 @@ struct ServerEditorSheet: View {
 struct CertificateTrustSheet: View {
     let cert: ServerCertificateInfo
     let onTrust: () -> Void
+    var onAllowAllUnknown: (() -> Void)? = nil
     let onCancel: () -> Void
 
     var body: some View {
         NavigationStack {
-            VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 14) {
                 HStack(spacing: 12) {
                     Image(systemName: "checkmark.shield.fill")
                         .font(.title)
                         .foregroundStyle(CodeckTheme.accent)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("确认服务器自签证书")
+                        Text("确认服务器未知 / 自签证书")
                             .font(.headline)
                         Text(cert.host)
                             .font(.subheadline)
@@ -426,7 +479,7 @@ struct CertificateTrustSheet: View {
                     }
                 }
 
-                Text("此服务器使用未由系统内置 CA 签发的 TLS 证书。确认这是你自己的 Codeck 服务器后，点击下方按钮将其指纹固定到本机钥匙串。")
+                Text("此服务器使用未由系统内置 CA 签发的 TLS 证书（自签或企业内网证书）。确认是你自己的服务器后，可固定当前指纹，或直接允许该服务器的所有未知证书。")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
 
@@ -444,13 +497,21 @@ struct CertificateTrustSheet: View {
 
                 Spacer()
 
-                HStack(spacing: 12) {
-                    Button("取消", role: .cancel, action: onCancel)
-                        .buttonStyle(.bordered)
-                        .frame(maxWidth: .infinity)
-                    Button("信任并连接", action: onTrust)
-                        .buttonStyle(.borderedProminent)
-                        .frame(maxWidth: .infinity)
+                VStack(spacing: 10) {
+                    if let onAllowAllUnknown {
+                        Button("允许该服务器所有未知证书（推荐内网/VPN）", action: onAllowAllUnknown)
+                            .buttonStyle(.borderedProminent)
+                            .frame(maxWidth: .infinity)
+                    }
+
+                    HStack(spacing: 12) {
+                        Button("取消", role: .cancel, action: onCancel)
+                            .buttonStyle(.bordered)
+                            .frame(maxWidth: .infinity)
+                        Button("仅信任此指纹", action: onTrust)
+                            .buttonStyle(.bordered)
+                            .frame(maxWidth: .infinity)
+                    }
                 }
             }
             .padding(20)

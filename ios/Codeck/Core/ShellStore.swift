@@ -234,9 +234,13 @@ final class ShellStore: NSObject, ObservableObject {
 
     private func configureTLS(for profile: ServerProfile?) {
         if let profile, let url = URL(string: Self.normalizeBaseURL(profile.baseURL)) {
-            tlsDelegate.configure(host: url.host, pinnedSHA256: profile.pinnedCertSHA256)
+            tlsDelegate.configure(
+                host: url.host,
+                pinnedSHA256: profile.pinnedCertSHA256,
+                allowInsecure: profile.allowInsecureTLS
+            )
         } else {
-            tlsDelegate.configure(host: nil, pinnedSHA256: nil)
+            tlsDelegate.configure(host: nil, pinnedSHA256: nil, allowInsecure: false)
         }
     }
 
@@ -301,6 +305,7 @@ final class ShellStore: NSObject, ObservableObject {
             baseURL: Self.normalizeBaseURL(rawProfile.baseURL),
             token: rawProfile.token.trimmingCharacters(in: .whitespacesAndNewlines),
             pinnedCertSHA256: rawProfile.pinnedCertSHA256,
+            allowInsecureTLS: rawProfile.allowInsecureTLS,
             vpnConfig: cleanedVPN
         )
     }
@@ -357,15 +362,43 @@ final class ShellStore: NSObject, ObservableObject {
         }
     }
 
-    func trustPendingCertificate(_ challenge: PendingCertChallenge) {
+    func trustPendingCertificate(_ challenge: PendingCertChallenge, allowAllUnknown: Bool = false) {
         pendingCertChallenge = nil
         guard let idx = profiles.firstIndex(where: { $0.id == challenge.profileId }) else { return }
         profiles[idx].pinnedCertSHA256 = challenge.cert.sha256
+        if allowAllUnknown {
+            profiles[idx].allowInsecureTLS = true
+        }
         persistVault()
         if activeProfileId == challenge.profileId {
             unreachableError = nil
+            Task {
+                await urlSession.reset()
+                activateCurrentServer(allowAutoVPN: false)
+            }
+        }
+    }
+
+    func enableInsecureTLSForCurrentServer() {
+        guard let activeId = activeProfileId,
+              let idx = profiles.firstIndex(where: { $0.id == activeId }) else { return }
+        profiles[idx].allowInsecureTLS = true
+        pendingCertChallenge = nil
+        unreachableError = nil
+        persistVault()
+        configureTLS(for: profiles[idx])
+        showNotice("已允许「\(profiles[idx].displayName)」的未知证书，正在重新连接…")
+        Task {
+            await urlSession.reset()
             activateCurrentServer(allowAutoVPN: false)
         }
+    }
+
+    func reportWebViewUntrustedCertificate(_ cert: ServerCertificateInfo) {
+        guard let active = profile else { return }
+        if active.allowInsecureTLS { return }
+        if pendingCertChallenge?.cert.sha256 == cert.sha256 { return }
+        pendingCertChallenge = PendingCertChallenge(profileId: active.id, cert: cert)
     }
 
     func switchServer(to id: UUID) {

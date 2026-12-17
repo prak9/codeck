@@ -31,10 +31,14 @@ struct SettingsSheetView: View {
                 }
             }
             .sheet(isPresented: $showAddServer) {
-                ServerEditorSheet(editing: nil, switchImmediately: true)
+                ServerEditorSheet(editing: nil, switchImmediately: true) {
+                    dismiss()
+                }
             }
             .sheet(item: $editingServer) { srv in
-                ServerEditorSheet(editing: srv, switchImmediately: srv.id == store.activeProfileId)
+                ServerEditorSheet(editing: srv, switchImmediately: srv.id == store.activeProfileId) {
+                    dismiss()
+                }
             }
             .alert("清除全部服务器？", isPresented: $showSignOutAllConfirm) {
                 Button("取消", role: .cancel) {}
@@ -77,7 +81,9 @@ struct SettingsSheetView: View {
                                     if let vpn = srv.activeVPNConfig {
                                         PillBadge(text: vpn.displayLabel, color: .blue)
                                     }
-                                    if let sha = srv.pinnedCertSHA256, !sha.isEmpty {
+                                    if srv.allowInsecureTLS {
+                                        PillBadge(text: "允许未知证书", color: CodeckTheme.warningColor(scheme))
+                                    } else if let sha = srv.pinnedCertSHA256, !sha.isEmpty {
                                         Image(systemName: "lock.shield.fill")
                                             .font(.caption2)
                                             .foregroundStyle(CodeckTheme.successColor(scheme))

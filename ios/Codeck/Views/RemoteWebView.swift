@@ -11,13 +11,15 @@ struct RemoteWebView: UIViewRepresentable {
     let tlsDelegate: CodeckTLSDelegate
     let onLoadingChange: (Bool) -> Void
     let onErrorChange: (String?) -> Void
+    var onUntrustedCertificate: ((ServerCertificateInfo) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator {
         Coordinator(
             tlsDelegate: tlsDelegate,
             baseHost: url.host?.lowercased(),
             onLoadingChange: onLoadingChange,
-            onErrorChange: onErrorChange
+            onErrorChange: onErrorChange,
+            onUntrustedCertificate: onUntrustedCertificate
         )
     }
 
@@ -133,20 +135,23 @@ struct RemoteWebView: UIViewRepresentable {
         var lastAppearance: AppAppearance?
         let onLoadingChange: (Bool) -> Void
         let onErrorChange: (String?) -> Void
+        let onUntrustedCertificate: ((ServerCertificateInfo) -> Void)?
 
         init(
             tlsDelegate: CodeckTLSDelegate,
             baseHost: String?,
             onLoadingChange: @escaping (Bool) -> Void,
-            onErrorChange: @escaping (String?) -> Void
+            onErrorChange: @escaping (String?) -> Void,
+            onUntrustedCertificate: ((ServerCertificateInfo) -> Void)?
         ) {
             self.tlsDelegate = tlsDelegate
             self.baseHost = baseHost
             self.onLoadingChange = onLoadingChange
             self.onErrorChange = onErrorChange
+            self.onUntrustedCertificate = onUntrustedCertificate
         }
 
-        // MARK: TLS Pinning for self-signed Codeck certs
+        // MARK: TLS Pinning & Unknown Certificate Handling for self-signed / intranet Codeck certs
 
         func webView(
             _ webView: WKWebView,
@@ -158,11 +163,22 @@ struct RemoteWebView: UIViewRepresentable {
                 completionHandler(.performDefaultHandling, nil)
                 return
             }
-            if tlsDelegate.shouldTrust(trust: trust, host: challenge.protectionSpace.host) {
+            let host = challenge.protectionSpace.host
+            if tlsDelegate.shouldTrust(trust: trust, host: host) {
                 completionHandler(.useCredential, URLCredential(trust: trust))
                 return
             }
-            completionHandler(.performDefaultHandling, nil)
+            var error: CFError?
+            if SecTrustEvaluateWithError(trust, &error) {
+                completionHandler(.performDefaultHandling, nil)
+                return
+            }
+            if let certInfo = CodeckTLSDelegate.certInfo(for: trust, host: host) {
+                DispatchQueue.main.async {
+                    self.onUntrustedCertificate?(certInfo)
+                }
+            }
+            completionHandler(.cancelAuthenticationChallenge, nil)
         }
 
         // MARK: Navigation & Loading State

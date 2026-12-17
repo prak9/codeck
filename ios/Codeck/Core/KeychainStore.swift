@@ -63,6 +63,7 @@ struct ServerProfile: Codable, Equatable, Identifiable {
     var baseURL: String
     var token: String
     var pinnedCertSHA256: String?
+    var allowInsecureTLS: Bool
     var vpnConfig: ServerVPNConfig?
 
     init(
@@ -71,6 +72,7 @@ struct ServerProfile: Codable, Equatable, Identifiable {
         baseURL: String,
         token: String,
         pinnedCertSHA256: String? = nil,
+        allowInsecureTLS: Bool = false,
         vpnConfig: ServerVPNConfig? = nil
     ) {
         self.id = id
@@ -78,6 +80,7 @@ struct ServerProfile: Codable, Equatable, Identifiable {
         self.baseURL = baseURL
         self.token = token
         self.pinnedCertSHA256 = pinnedCertSHA256
+        self.allowInsecureTLS = allowInsecureTLS
         self.vpnConfig = vpnConfig
     }
 
@@ -102,6 +105,7 @@ struct ServerProfile: Codable, Equatable, Identifiable {
         self.baseURL = try container.decode(String.self, forKey: .baseURL)
         self.token = try container.decode(String.self, forKey: .token)
         self.pinnedCertSHA256 = try? container.decodeIfPresent(String.self, forKey: .pinnedCertSHA256)
+        self.allowInsecureTLS = (try? container.decodeIfPresent(Bool.self, forKey: .allowInsecureTLS)) ?? false
         self.vpnConfig = try? container.decodeIfPresent(ServerVPNConfig.self, forKey: .vpnConfig)
     }
 }

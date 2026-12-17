@@ -29,6 +29,9 @@ struct ShellRootView: View {
                         },
                         onErrorChange: { err in
                             webError = err
+                        },
+                        onUntrustedCertificate: { cert in
+                            store.reportWebViewUntrustedCertificate(cert)
                         }
                     )
                     .id(profile.id)
@@ -90,6 +93,17 @@ struct ShellRootView: View {
                             .controlSize(.regular)
                         }
 
+                        if store.profile?.allowInsecureTLS != true {
+                            Button {
+                                webError = nil
+                                store.enableInsecureTLSForCurrentServer()
+                            } label: {
+                                Label("允许未知证书并重试", systemImage: "exclamationmark.shield")
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
+
                         HStack(spacing: 12) {
                             Button("重试连接") {
                                 self.webError = nil
@@ -121,13 +135,22 @@ struct ShellRootView: View {
             ServerEditorSheet(editing: srv, switchImmediately: srv.id == store.activeProfileId)
         }
         .sheet(item: $store.pendingCertChallenge) { challenge in
-            CertificateTrustSheet(cert: challenge.cert) {
-                store.trustPendingCertificate(challenge)
-            } onCancel: {
-                store.pendingCertChallenge = nil
-                store.unreachableError = "未信任服务器自签名证书，无法建立安全连接。"
-            }
-            .presentationDetents([.medium])
+            CertificateTrustSheet(
+                cert: challenge.cert,
+                onTrust: {
+                    webError = nil
+                    store.trustPendingCertificate(challenge, allowAllUnknown: false)
+                },
+                onAllowAllUnknown: {
+                    webError = nil
+                    store.trustPendingCertificate(challenge, allowAllUnknown: true)
+                },
+                onCancel: {
+                    store.pendingCertChallenge = nil
+                    store.unreachableError = "未信任服务器未知证书，可点击下方「允许未知证书并重试」继续连接。"
+                }
+            )
+            .presentationDetents([.medium, .large])
         }
     }
 
