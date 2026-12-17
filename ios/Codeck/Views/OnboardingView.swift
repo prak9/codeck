@@ -7,6 +7,11 @@ struct OnboardingView: View {
     @State private var serverName = ""
     @State private var serverURL = "https://"
     @State private var token = ""
+    @State private var vpnEnabled = false
+    @State private var vpnLabel = "阿里 VPN"
+    @State private var vpnDisconnectURL = "shadowrocket://close?autoclose=true"
+    @State private var vpnConnectURL = "alilang://vpn/intranet"
+    @State private var vpnAutoSwitch = true
     @State private var isConnecting = false
     @State private var errorMessage: String?
     @State private var pendingCert: ServerCertificateInfo?
@@ -32,7 +37,7 @@ struct OnboardingView: View {
                             Text("服务器名称（可选）")
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(.secondary)
-                            TextField("例如：主力服务器 / 家里 Mac", text: $serverName)
+                            TextField("例如：主力服务器 / 阿里内网机", text: $serverName)
                                 .padding(13)
                                 .background(CodeckTheme.elevated(scheme), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                         }
@@ -60,13 +65,63 @@ struct OnboardingView: View {
                                 .background(CodeckTheme.elevated(scheme), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                         }
 
+                        Divider()
+
+                        Toggle(isOn: $vpnEnabled) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("需要切换指定 VPN（如阿里 VPN）")
+                                    .font(.subheadline.weight(.medium))
+                                Text("无法直连时自动先关闭旧 VPN 并跳转连接")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+
+                        if vpnEnabled {
+                            VStack(alignment: .leading, spacing: 10) {
+                                HStack(spacing: 8) {
+                                    Button("阿里 VPN（先关小火箭）") {
+                                        vpnLabel = "阿里 VPN"
+                                        vpnDisconnectURL = "shadowrocket://close?autoclose=true"
+                                        vpnConnectURL = "alilang://vpn/intranet"
+                                        vpnAutoSwitch = true
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.mini)
+
+                                    Button("仅阿里 VPN") {
+                                        vpnLabel = "阿里 VPN"
+                                        vpnDisconnectURL = ""
+                                        vpnConnectURL = "alilang://vpn/intranet"
+                                        vpnAutoSwitch = true
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.mini)
+                                }
+
+                                TextField("目标 VPN 跳转链接", text: $vpnConnectURL)
+                                    .textInputAutocapitalization(.never)
+                                    .autocorrectionDisabled()
+                                    .font(.footnote)
+                                    .padding(11)
+                                    .background(CodeckTheme.elevated(scheme), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+                                TextField("先关闭旧 VPN 链接（可选，如 shadowrocket://close）", text: $vpnDisconnectURL)
+                                    .textInputAutocapitalization(.never)
+                                    .autocorrectionDisabled()
+                                    .font(.footnote)
+                                    .padding(11)
+                                    .background(CodeckTheme.elevated(scheme), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            }
+                        }
+
                         if let errorMessage {
                             HStack(alignment: .top, spacing: 8) {
                                 Image(systemName: "exclamationmark.circle.fill")
-                                    .foregroundStyle(CodeckTheme.danger)
+                                    .foregroundStyle(CodeckTheme.dangerColor(scheme))
                                 Text(errorMessage)
                                     .font(.footnote)
-                                    .foregroundStyle(CodeckTheme.danger)
+                                    .foregroundStyle(CodeckTheme.dangerColor(scheme))
                             }
                         }
 
@@ -83,11 +138,24 @@ struct OnboardingView: View {
                         }
                         .buttonStyle(.borderedProminent)
                         .disabled(isConnecting || serverURL.trimmingCharacters(in: .whitespaces).isEmpty || token.trimmingCharacters(in: .whitespaces).isEmpty)
+
+                        if vpnEnabled && !vpnConnectURL.trimmingCharacters(in: .whitespaces).isEmpty {
+                            Button {
+                                store.saveServerWithoutProbe(buildProfile(pinnedSHA256: nil), switchToIt: true)
+                            } label: {
+                                Label("直接保存并自动跳转 \(vpnLabel.isEmpty ? "VPN" : vpnLabel)", systemImage: "network.badge.shield.half.filled")
+                                    .font(.subheadline.weight(.medium))
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 8)
+                            }
+                            .buttonStyle(.bordered)
+                            .disabled(isConnecting || serverURL.trimmingCharacters(in: .whitespaces).isEmpty || token.trimmingCharacters(in: .whitespaces).isEmpty)
+                        }
                     }
                     .codeckCard()
 
                     VStack(alignment: .leading, spacing: 6) {
-                        Label("支持多服务器切换与自签证书指纹信任", systemImage: "lock.shield")
+                        Label("支持多服务器切换、VPN 自动跳转与自签证书指纹信任", systemImage: "lock.shield")
                             .font(.caption.weight(.semibold))
                         Text("若你的 Codeck 使用 ~/.codeck 自动生成的自签名 TLS 证书，首次连接时会展示 SHA-256 指纹，确认后将绑定至本机钥匙串。")
                             .font(.caption)
@@ -112,16 +180,30 @@ struct OnboardingView: View {
         }
     }
 
+    private func buildProfile(pinnedSHA256: String?) -> ServerProfile {
+        let vpn: ServerVPNConfig? = vpnEnabled
+            ? ServerVPNConfig(
+                enabled: true,
+                label: vpnLabel,
+                disconnectURL: vpnDisconnectURL,
+                connectURL: vpnConnectURL,
+                autoSwitchOnUnreachable: vpnAutoSwitch
+            )
+            : nil
+        return ServerProfile(
+            name: serverName,
+            baseURL: serverURL,
+            token: token,
+            pinnedCertSHA256: pinnedSHA256,
+            vpnConfig: vpn
+        )
+    }
+
     private func attemptConnect(pinnedSHA256: String?) async {
         isConnecting = true
         errorMessage = nil
         defer { isConnecting = false }
-        let profile = ServerProfile(
-            name: serverName,
-            baseURL: serverURL,
-            token: token,
-            pinnedCertSHA256: pinnedSHA256
-        )
+        let profile = buildProfile(pinnedSHA256: pinnedSHA256)
         do {
             try await store.saveAndConnectServer(profile, switchToIt: true)
         } catch ShellAPIError.untrustedCertificate(let cert) {
@@ -135,6 +217,7 @@ struct OnboardingView: View {
 struct ServerEditorSheet: View {
     @EnvironmentObject private var store: ShellStore
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var scheme
 
     let editing: ServerProfile?
     var switchImmediately: Bool = true
@@ -142,15 +225,26 @@ struct ServerEditorSheet: View {
     @State private var name = ""
     @State private var baseURL = "https://"
     @State private var token = ""
+    @State private var vpnEnabled = false
+    @State private var vpnLabel = "阿里 VPN"
+    @State private var vpnDisconnectURL = "shadowrocket://close?autoclose=true"
+    @State private var vpnConnectURL = "alilang://vpn/intranet"
+    @State private var vpnAutoSwitch = true
     @State private var isSaving = false
     @State private var errorMessage: String?
     @State private var pendingCert: ServerCertificateInfo?
+
+    private var canSave: Bool {
+        !isSaving
+            && !baseURL.trimmingCharacters(in: .whitespaces).isEmpty
+            && !token.trimmingCharacters(in: .whitespaces).isEmpty
+    }
 
     var body: some View {
         NavigationStack {
             Form {
                 Section("服务器信息") {
-                    TextField("名称（如：主力服务器 / 测试机）", text: $name)
+                    TextField("名称（如：主力服务器 / 阿里内网机）", text: $name)
                     TextField("地址（https://host:4310）", text: $baseURL)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
@@ -160,11 +254,79 @@ struct ServerEditorSheet: View {
                         .autocorrectionDisabled()
                 }
 
+                Section {
+                    Toggle("需要指定 VPN 才能访问", isOn: $vpnEnabled)
+
+                    if vpnEnabled {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("快捷预设")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            HStack(spacing: 8) {
+                                Button("阿里 VPN（先关小火箭）") {
+                                    vpnLabel = "阿里 VPN"
+                                    vpnDisconnectURL = "shadowrocket://close?autoclose=true"
+                                    vpnConnectURL = "alilang://vpn/intranet"
+                                    vpnAutoSwitch = true
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+
+                                Button("仅阿里 VPN") {
+                                    vpnLabel = "阿里 VPN"
+                                    vpnDisconnectURL = ""
+                                    vpnConnectURL = "alilang://vpn/intranet"
+                                    vpnAutoSwitch = true
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                            }
+                        }
+                        .padding(.vertical, 2)
+
+                        TextField("VPN 名称（如：阿里 VPN）", text: $vpnLabel)
+
+                        TextField("目标 VPN 链接（如 alilang://vpn/intranet）", text: $vpnConnectURL)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .keyboardType(.URL)
+
+                        TextField("先关闭旧 VPN（可选，如 shadowrocket://close）", text: $vpnDisconnectURL)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .keyboardType(.URL)
+
+                        Toggle("切到该服务器不可达时自动跳转", isOn: $vpnAutoSwitch)
+                    }
+                } header: {
+                    Text("VPN 自动切换")
+                } footer: {
+                    Text("切换到该服务器时会先快速检测连通性；若未连上对应 VPN 且当前开着其他 VPN（如 Shadowrocket），会先触发关闭旧 VPN 再自动打开 alilang://vpn/intranet，连好返回 Codeck 后自动重连。若已在内网或已连好 VPN，则直接进入不跳转。")
+                }
+
                 if let errorMessage {
                     Section {
                         Text(errorMessage)
                             .font(.footnote)
-                            .foregroundStyle(CodeckTheme.danger)
+                            .foregroundStyle(CodeckTheme.dangerColor(scheme))
+                    }
+                }
+
+                if vpnEnabled {
+                    Section {
+                        Button {
+                            store.saveServerWithoutProbe(buildCandidate(pinnedSHA256: editing?.pinnedCertSHA256), switchToIt: switchImmediately)
+                            dismiss()
+                        } label: {
+                            Label(
+                                switchImmediately ? "保存并立即检测 / 切换 VPN" : "仅保存配置（跳过当前连通校验）",
+                                systemImage: "network.badge.shield.half.filled"
+                            )
+                            .foregroundStyle(CodeckTheme.accentColor(scheme))
+                        }
+                        .disabled(!canSave)
+                    } footer: {
+                        Text("当前若尚未连上内网 VPN，可直接点此保存；切到该服务器时会自动拉起 VPN 并在首次连通后提示信任自签证书。")
                     }
                 }
             }
@@ -178,7 +340,7 @@ struct ServerEditorSheet: View {
                     Button(isSaving ? "验证中…" : "保存并连接") {
                         Task { await save(pinnedSHA256: editing?.pinnedCertSHA256) }
                     }
-                    .disabled(isSaving || baseURL.trimmingCharacters(in: .whitespaces).isEmpty || token.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .disabled(!canSave)
                 }
             }
             .onAppear {
@@ -186,6 +348,13 @@ struct ServerEditorSheet: View {
                     name = editing.name
                     baseURL = editing.baseURL
                     token = editing.token
+                    if let vpn = editing.vpnConfig {
+                        vpnEnabled = vpn.enabled
+                        vpnLabel = vpn.label.isEmpty ? "阿里 VPN" : vpn.label
+                        vpnDisconnectURL = vpn.disconnectURL
+                        vpnConnectURL = vpn.connectURL.isEmpty ? "alilang://vpn/intranet" : vpn.connectURL
+                        vpnAutoSwitch = vpn.autoSwitchOnUnreachable
+                    }
                 }
             }
             .sheet(item: $pendingCert) { cert in
@@ -200,17 +369,31 @@ struct ServerEditorSheet: View {
         }
     }
 
-    private func save(pinnedSHA256: String?) async {
-        isSaving = true
-        errorMessage = nil
-        defer { isSaving = false }
-        let candidate = ServerProfile(
+    private func buildCandidate(pinnedSHA256: String?) -> ServerProfile {
+        let vpn: ServerVPNConfig? = vpnEnabled
+            ? ServerVPNConfig(
+                enabled: true,
+                label: vpnLabel,
+                disconnectURL: vpnDisconnectURL,
+                connectURL: vpnConnectURL,
+                autoSwitchOnUnreachable: vpnAutoSwitch
+            )
+            : nil
+        return ServerProfile(
             id: editing?.id ?? UUID(),
             name: name,
             baseURL: baseURL,
             token: token,
-            pinnedCertSHA256: pinnedSHA256
+            pinnedCertSHA256: pinnedSHA256,
+            vpnConfig: vpn
         )
+    }
+
+    private func save(pinnedSHA256: String?) async {
+        isSaving = true
+        errorMessage = nil
+        defer { isSaving = false }
+        let candidate = buildCandidate(pinnedSHA256: pinnedSHA256)
         do {
             try await store.saveAndConnectServer(candidate, switchToIt: switchImmediately)
             dismiss()

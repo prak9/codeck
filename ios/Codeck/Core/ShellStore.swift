@@ -75,6 +75,18 @@ private struct LightApproval: Codable {
     let summary: String?
 }
 
+struct PendingCertChallenge: Identifiable {
+    let id = UUID()
+    let profileId: UUID
+    let cert: ServerCertificateInfo
+}
+
+private enum ProbeResult {
+    case reachable
+    case untrustedCertificate(ServerCertificateInfo)
+    case unreachable(String)
+}
+
 @MainActor
 final class ShellStore: NSObject, ObservableObject {
     // MARK: - Multi-Server Vault & Preferences
@@ -87,6 +99,10 @@ final class ShellStore: NSObject, ObservableObject {
     @Published var activeCookies: [HTTPCookie] = []
     @Published var cookiesReady = false
     @Published var serverReachable = true
+    @Published var connectionStatusText = "正在建立安全连接…"
+    @Published var isSwitchingVPN = false
+    @Published var unreachableError: String?
+    @Published var pendingCertChallenge: PendingCertChallenge?
     @Published var releaseInfo: ShellReleaseInfo?
     @Published var bannerError: String?
     @Published var bannerNotice: String?
@@ -120,6 +136,24 @@ final class ShellStore: NSObject, ObservableObject {
         return URLSession(configuration: config, delegate: tlsDelegate, delegateQueue: nil)
     }()
 
+    private lazy var probeSession: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 3.5
+        config.timeoutIntervalForResource = 4.5
+        config.waitsForConnectivity = false
+        return URLSession(configuration: config, delegate: tlsDelegate, delegateQueue: nil)
+    }()
+
+    private enum PendingVPNStep {
+        case awaitingConnect(profileId: UUID, config: ServerVPNConfig, startedAt: Date)
+        case launchingConnect(profileId: UUID)
+        case awaitingReturn(profileId: UUID, config: ServerVPNConfig, startedAt: Date)
+    }
+
+    private var pendingVPNStep: PendingVPNStep?
+    private var didEnterBackgroundForVPN = false
+    private var lastAutoVPNJumpAt: [UUID: Date] = [:]
+    private var activationGeneration: Int = 0
     private var pollTask: Task<Void, Never>?
     private var notifiedKeys: Set<String> = []
     private var hasSeededNotifications = false
@@ -251,28 +285,45 @@ final class ShellStore: NSObject, ObservableObject {
         KeychainStore.shared.saveVault(ServerVault(profiles: profiles, activeId: activeProfileId))
     }
 
-    func saveAndConnectServer(_ rawProfile: ServerProfile, switchToIt: Bool = true) async throws {
-        let normalized = ServerProfile(
+    private func normalizeProfile(_ rawProfile: ServerProfile) -> ServerProfile {
+        var cleanedVPN = rawProfile.vpnConfig
+        if var vpn = cleanedVPN {
+            vpn.label = vpn.label.trimmingCharacters(in: .whitespacesAndNewlines)
+            vpn.disconnectURL = vpn.disconnectURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            vpn.connectURL = vpn.connectURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            cleanedVPN = vpn
+        }
+        return ServerProfile(
             id: rawProfile.id,
             name: rawProfile.name.trimmingCharacters(in: .whitespacesAndNewlines),
             baseURL: Self.normalizeBaseURL(rawProfile.baseURL),
             token: rawProfile.token.trimmingCharacters(in: .whitespacesAndNewlines),
-            pinnedCertSHA256: rawProfile.pinnedCertSHA256
+            pinnedCertSHA256: rawProfile.pinnedCertSHA256,
+            vpnConfig: cleanedVPN
         )
-        _ = try await rawRequest(path: "/api/sessions", for: normalized)
+    }
 
+    private func upsertProfile(_ normalized: ServerProfile) {
         if let idx = profiles.firstIndex(where: { $0.id == normalized.id }) {
             profiles[idx] = normalized
         } else {
             profiles.append(normalized)
         }
+    }
+
+    func saveAndConnectServer(_ rawProfile: ServerProfile, switchToIt: Bool = true) async throws {
+        let normalized = normalizeProfile(rawProfile)
+        _ = try await rawRequest(path: "/api/sessions", for: normalized)
+        upsertProfile(normalized)
 
         if switchToIt || activeProfileId == nil || activeProfileId == normalized.id {
             activeProfileId = normalized.id
             isLocked = false
             pendingSessionName = nil
+            unreachableError = nil
+            pendingCertChallenge = nil
             persistVault()
-            activateCurrentServer()
+            activateCurrentServer(allowAutoVPN: false)
             showNotice("已连接到「\(normalized.displayName)」")
         } else {
             configureTLS(for: profile)
@@ -281,32 +332,78 @@ final class ShellStore: NSObject, ObservableObject {
         }
     }
 
+    /// Saves a server configuration without requiring immediate reachability (useful when configuring
+    /// an intranet / Alilang VPN server while currently on a different network).
+    func saveServerWithoutProbe(_ rawProfile: ServerProfile, switchToIt: Bool = true) {
+        let normalized = normalizeProfile(rawProfile)
+        upsertProfile(normalized)
+
+        if switchToIt || activeProfileId == nil || activeProfileId == normalized.id {
+            pollTask?.cancel()
+            activeProfileId = normalized.id
+            isLocked = false
+            pendingSessionName = nil
+            unreachableError = nil
+            pendingCertChallenge = nil
+            lastAutoVPNJumpAt[normalized.id] = nil
+            persistVault()
+            activateCurrentServer(allowAutoVPN: true)
+        } else {
+            configureTLS(for: profile)
+            persistVault()
+            showNotice("已保存服务器「\(normalized.displayName)」")
+        }
+    }
+
+    func trustPendingCertificate(_ challenge: PendingCertChallenge) {
+        pendingCertChallenge = nil
+        guard let idx = profiles.firstIndex(where: { $0.id == challenge.profileId }) else { return }
+        profiles[idx].pinnedCertSHA256 = challenge.cert.sha256
+        persistVault()
+        if activeProfileId == challenge.profileId {
+            unreachableError = nil
+            activateCurrentServer(allowAutoVPN: false)
+        }
+    }
+
     func switchServer(to id: UUID) {
         guard id != activeProfileId,
               let target = profiles.first(where: { $0.id == id }) else { return }
         pollTask?.cancel()
+        pendingVPNStep = nil
+        didEnterBackgroundForVPN = false
+        isSwitchingVPN = false
+        unreachableError = nil
+        pendingCertChallenge = nil
+        lastAutoVPNJumpAt[target.id] = nil
         activeProfileId = target.id
         pendingSessionName = nil
         notifiedKeys.removeAll()
         hasSeededNotifications = false
         releaseInfo = nil
         persistVault()
-        activateCurrentServer()
+        activateCurrentServer(allowAutoVPN: true)
         showNotice("已切换到「\(target.displayName)」")
     }
 
     func removeServer(id: UUID) {
         let wasActive = (activeProfileId == id)
         profiles.removeAll { $0.id == id }
+        lastAutoVPNJumpAt[id] = nil
         if profiles.isEmpty {
             signOutAllServers()
             return
         }
         if wasActive, let fallback = profiles.first {
+            pendingVPNStep = nil
+            didEnterBackgroundForVPN = false
+            isSwitchingVPN = false
+            unreachableError = nil
+            pendingCertChallenge = nil
             activeProfileId = fallback.id
             pendingSessionName = nil
             persistVault()
-            activateCurrentServer()
+            activateCurrentServer(allowAutoVPN: true)
             showNotice("已切换到「\(fallback.displayName)」")
         } else {
             persistVault()
@@ -315,6 +412,12 @@ final class ShellStore: NSObject, ObservableObject {
 
     func signOutAllServers() {
         pollTask?.cancel()
+        pendingVPNStep = nil
+        didEnterBackgroundForVPN = false
+        isSwitchingVPN = false
+        unreachableError = nil
+        pendingCertChallenge = nil
+        lastAutoVPNJumpAt.removeAll()
         profiles = []
         activeProfileId = nil
         activeCookies = []
@@ -327,34 +430,165 @@ final class ShellStore: NSObject, ObservableObject {
         KeychainStore.shared.clearAll()
     }
 
-    // MARK: - Shell Session Bootstrap & Mode Switch
+    // MARK: - Shell Session Bootstrap, VPN Auto-Switch & Mode Switch
 
-    func activateCurrentServer() {
+    func activateCurrentServer(allowAutoVPN: Bool = true) {
         guard let active = profile else { return }
         configureTLS(for: active)
+        activationGeneration += 1
+        let gen = activationGeneration
         cookiesReady = false
         activeCookies = []
+        isSwitchingVPN = false
+        unreachableError = nil
+        connectionStatusText = active.activeVPNConfig != nil
+            ? "正在检测服务器与 \(active.activeVPNConfig!.displayLabel)…"
+            : "正在建立安全连接…"
+
         Task {
-            await syncCookiesAndLoad(for: active)
+            if let vpn = active.activeVPNConfig {
+                let probe = await probeReachability(for: active)
+                guard gen == activationGeneration, active.id == activeProfileId else { return }
+                switch probe {
+                case .reachable:
+                    serverReachable = true
+                case .untrustedCertificate(let cert):
+                    serverReachable = true
+                    pendingCertChallenge = PendingCertChallenge(profileId: active.id, cert: cert)
+                    return
+                case .unreachable(let reason):
+                    serverReachable = false
+                    if allowAutoVPN && vpn.autoSwitchOnUnreachable && canAutoJumpVPN(for: active.id) {
+                        await launchVPNFlow(for: active, config: vpn, isAutomatic: true)
+                        return
+                    }
+                    unreachableError = "未能连通「\(active.displayName)」（\(reason)），请确认 \(vpn.displayLabel) 已连接。"
+                    return
+                }
+            }
+            guard gen == activationGeneration, active.id == activeProfileId else { return }
+            connectionStatusText = "正在建立安全连接…"
+            await syncCookiesAndLoad(for: active, generation: gen)
             await checkForUpdates(force: false)
         }
         startBackgroundPoll()
     }
 
     func reloadWebView() {
-        guard let active = profile else { return }
+        guard profile != nil else { return }
+        pendingVPNStep = nil
+        didEnterBackgroundForVPN = false
+        isSwitchingVPN = false
+        unreachableError = nil
         Task {
-            await syncCookiesAndLoad(for: active)
+            if !serverReachable {
+                await urlSession.reset()
+            }
+            activateCurrentServer(allowAutoVPN: false)
+        }
+    }
+
+    func triggerManualVPNSwitch(for targetProfile: ServerProfile? = nil) {
+        guard let target = targetProfile ?? profile,
+              let vpn = target.activeVPNConfig else { return }
+        Task {
+            await launchVPNFlow(for: target, config: vpn, isAutomatic: false)
         }
     }
 
     func toggleMode() {
         pendingSessionName = nil
+        unreachableError = nil
         mode = (mode == .remote) ? .terminal : .remote
         reloadNonce = UUID()
     }
 
-    private func syncCookiesAndLoad(for active: ServerProfile) async {
+    private func canAutoJumpVPN(for profileId: UUID) -> Bool {
+        if let last = lastAutoVPNJumpAt[profileId], Date().timeIntervalSince(last) < 15 {
+            return false
+        }
+        return true
+    }
+
+    private func probeReachability(for targetProfile: ServerProfile) async -> ProbeResult {
+        let base = Self.normalizeBaseURL(targetProfile.baseURL)
+        guard let url = URL(string: base + "/api/sessions") else {
+            return .unreachable("服务器地址无效")
+        }
+        configureTLS(for: targetProfile)
+        var req = URLRequest(url: url)
+        req.httpMethod = "GET"
+        req.cachePolicy = .reloadIgnoringLocalCacheData
+        req.timeoutInterval = 3.5
+        req.setValue("Bearer \(targetProfile.token)", forHTTPHeaderField: "Authorization")
+
+        do {
+            let (_, response) = try await probeSession.data(for: req)
+            if response is HTTPURLResponse {
+                return .reachable
+            }
+            return .unreachable("无效响应")
+        } catch {
+            if let cert = tlsDelegate.consumeUntrustedCertificate() {
+                return .untrustedCertificate(cert)
+            }
+            return .unreachable(error.localizedDescription)
+        }
+    }
+
+    private func launchVPNFlow(for target: ServerProfile, config: ServerVPNConfig, isAutomatic: Bool) async {
+        if isAutomatic {
+            lastAutoVPNJumpAt[target.id] = Date()
+        }
+        isSwitchingVPN = true
+        unreachableError = nil
+        didEnterBackgroundForVPN = false
+
+        let hasOtherVPN = VPNHelper.hasActiveSystemVPN()
+        let disconnectRaw = config.trimmedDisconnectURL
+
+        if !disconnectRaw.isEmpty && hasOtherVPN,
+           let disconnectURL = VPNHelper.decorateDisconnectURL(disconnectRaw) {
+            connectionStatusText = "检测到当前已开启其他 VPN，正在先关闭并切换至 \(config.displayLabel)…"
+            pendingVPNStep = .awaitingConnect(profileId: target.id, config: config, startedAt: Date())
+            showNotice("正在先关闭当前 VPN，随后自动打开 \(config.displayLabel)")
+            let opened = await VPNHelper.openExternalURL(disconnectURL)
+            if !opened {
+                // Disconnect app unavailable or cancelled: fall back directly to target VPN URL
+                pendingVPNStep = nil
+                didEnterBackgroundForVPN = false
+                await openConnectVPNURL(for: target, config: config)
+            }
+            return
+        }
+
+        await openConnectVPNURL(for: target, config: config)
+    }
+
+    private func openConnectVPNURL(for target: ServerProfile, config: ServerVPNConfig) async {
+        guard let connectURL = VPNHelper.parseURL(config.trimmedConnectURL) else {
+            isSwitchingVPN = false
+            pendingVPNStep = nil
+            didEnterBackgroundForVPN = false
+            bannerError = "VPN 跳转链接格式无效：\(config.trimmedConnectURL)"
+            unreachableError = "VPN 跳转链接格式无效，请在服务器配置中检查。"
+            return
+        }
+        connectionStatusText = "正在打开 \(config.displayLabel)，连好后返回 Codeck 将自动加载…"
+        didEnterBackgroundForVPN = false
+        pendingVPNStep = .awaitingReturn(profileId: target.id, config: config, startedAt: Date())
+        showNotice("未检测到 \(config.displayLabel)，正在跳转连接…")
+        let opened = await VPNHelper.openExternalURL(connectURL)
+        if !opened {
+            isSwitchingVPN = false
+            pendingVPNStep = nil
+            didEnterBackgroundForVPN = false
+            bannerError = "无法打开 \(config.displayLabel)（\(connectURL.scheme ?? connectURL.absoluteString)），请确认手机已安装对应 App。"
+            unreachableError = "无法拉起 \(config.displayLabel)，请确认已安装对应 App 或检查链接配置。"
+        }
+    }
+
+    private func syncCookiesAndLoad(for active: ServerProfile, generation: Int) async {
         let base = Self.normalizeBaseURL(active.baseURL)
         var fetchedCookies: [HTTPCookie] = []
         if let loginURL = URL(string: base + "/api/web-login") {
@@ -367,12 +601,16 @@ final class ShellStore: NSObject, ObservableObject {
             } catch ShellAPIError.serverError(404, _) {
                 // CODECK_WEB_AUTH=0: no web-login cookie required; localStorage token handles auth.
                 serverReachable = true
+            } catch ShellAPIError.untrustedCertificate(let cert) {
+                guard generation == activationGeneration, active.id == activeProfileId else { return }
+                pendingCertChallenge = PendingCertChallenge(profileId: active.id, cert: cert)
+                return
             } catch {
                 // Still allow WKWebView to attempt load and surface clean inline status if offline.
                 serverReachable = false
             }
         }
-        guard active.id == activeProfileId else { return }
+        guard generation == activationGeneration, active.id == activeProfileId else { return }
         activeCookies = fetchedCookies
         cookiesReady = true
         reloadNonce = UUID()
@@ -399,17 +637,82 @@ final class ShellStore: NSObject, ObservableObject {
         }
     }
 
+    func handleIncomingURL(_ url: URL) {
+        guard url.scheme?.lowercased() == "codeck" else { return }
+        let host = (url.host ?? "").lowercased()
+        if host == "vpn-connect" || host == "vpn-next" {
+            Task { await advancePendingVPNStepIfNeeded(fromURLCallback: true) }
+        } else if host == "reload" {
+            pendingVPNStep = nil
+            didEnterBackgroundForVPN = false
+            isSwitchingVPN = false
+            unreachableError = nil
+            Task {
+                await urlSession.reset()
+                activateCurrentServer(allowAutoVPN: false)
+            }
+        }
+    }
+
     func handleScenePhase(_ phase: ScenePhase) {
         guard profile != nil else { return }
         switch phase {
         case .active:
             if !isLocked {
                 startBackgroundPoll()
+                Task { await advancePendingVPNStepIfNeeded(fromURLCallback: false) }
             }
         case .background:
+            if pendingVPNStep != nil {
+                didEnterBackgroundForVPN = true
+            }
             pollTask?.cancel()
         default:
             break
+        }
+    }
+
+    private func advancePendingVPNStepIfNeeded(fromURLCallback: Bool) async {
+        guard let step = pendingVPNStep else { return }
+        switch step {
+        case .awaitingConnect(let profileId, let config, let startedAt):
+            guard fromURLCallback || didEnterBackgroundForVPN else { return }
+            didEnterBackgroundForVPN = false
+            guard Date().timeIntervalSince(startedAt) < 90 else {
+                pendingVPNStep = nil
+                isSwitchingVPN = false
+                return
+            }
+            pendingVPNStep = .launchingConnect(profileId: profileId)
+            guard let target = profiles.first(where: { $0.id == profileId }) else {
+                pendingVPNStep = nil
+                isSwitchingVPN = false
+                return
+            }
+            connectionStatusText = "旧 VPN 已断开，正在跳转至 \(config.displayLabel)…"
+            try? await Task.sleep(nanoseconds: 550_000_000)
+            guard case .launchingConnect(let currentId) = pendingVPNStep, currentId == profileId else { return }
+            await openConnectVPNURL(for: target, config: config)
+
+        case .launchingConnect:
+            return
+
+        case .awaitingReturn(let profileId, _, let startedAt):
+            guard fromURLCallback || didEnterBackgroundForVPN else { return }
+            didEnterBackgroundForVPN = false
+            pendingVPNStep = nil
+            isSwitchingVPN = false
+            guard Date().timeIntervalSince(startedAt) < 180,
+                  profileId == activeProfileId,
+                  let active = profile else {
+                return
+            }
+            connectionStatusText = "已返回 Codeck，正在连接「\(active.displayName)」…"
+            showNotice("正在重新连接「\(active.displayName)」…")
+            await urlSession.reset()
+            try? await Task.sleep(nanoseconds: 450_000_000)
+            guard active.id == activeProfileId else { return }
+            activateCurrentServer(allowAutoVPN: false)
         }
     }
 

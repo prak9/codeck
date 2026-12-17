@@ -71,6 +71,9 @@ struct SettingsSheetView: View {
                                     if isActive {
                                         PillBadge(text: "当前", color: CodeckTheme.accentColor(scheme))
                                     }
+                                    if let vpn = srv.activeVPNConfig {
+                                        PillBadge(text: vpn.displayLabel, color: .blue)
+                                    }
                                     if let sha = srv.pinnedCertSHA256, !sha.isEmpty {
                                         Image(systemName: "lock.shield.fill")
                                             .font(.caption2)

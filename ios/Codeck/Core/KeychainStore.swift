@@ -16,25 +16,69 @@ enum AppAppearance: String, CaseIterable, Identifiable, Codable {
     }
 }
 
+struct ServerVPNConfig: Codable, Equatable {
+    var enabled: Bool = false
+    var label: String = "阿里 VPN"
+    var disconnectURL: String = ""
+    var connectURL: String = "alilang://vpn/intranet"
+    var autoSwitchOnUnreachable: Bool = true
+
+    var displayLabel: String {
+        let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? "指定 VPN" : trimmed
+    }
+
+    var trimmedDisconnectURL: String {
+        disconnectURL.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var trimmedConnectURL: String {
+        connectURL.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var isConfigured: Bool {
+        enabled && !trimmedConnectURL.isEmpty
+    }
+
+    static let alilangAfterShadowrocket = ServerVPNConfig(
+        enabled: true,
+        label: "阿里 VPN",
+        disconnectURL: "shadowrocket://close?autoclose=true",
+        connectURL: "alilang://vpn/intranet",
+        autoSwitchOnUnreachable: true
+    )
+
+    static let alilangDirect = ServerVPNConfig(
+        enabled: true,
+        label: "阿里 VPN",
+        disconnectURL: "",
+        connectURL: "alilang://vpn/intranet",
+        autoSwitchOnUnreachable: true
+    )
+}
+
 struct ServerProfile: Codable, Equatable, Identifiable {
     let id: UUID
     var name: String
     var baseURL: String
     var token: String
     var pinnedCertSHA256: String?
+    var vpnConfig: ServerVPNConfig?
 
     init(
         id: UUID = UUID(),
         name: String = "",
         baseURL: String,
         token: String,
-        pinnedCertSHA256: String? = nil
+        pinnedCertSHA256: String? = nil,
+        vpnConfig: ServerVPNConfig? = nil
     ) {
         self.id = id
         self.name = name
         self.baseURL = baseURL
         self.token = token
         self.pinnedCertSHA256 = pinnedCertSHA256
+        self.vpnConfig = vpnConfig
     }
 
     var displayName: String {
@@ -46,6 +90,11 @@ struct ServerProfile: Codable, Equatable, Identifiable {
         return baseURL
     }
 
+    var activeVPNConfig: ServerVPNConfig? {
+        guard let vpnConfig, vpnConfig.isConfigured else { return nil }
+        return vpnConfig
+    }
+
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         self.id = (try? container.decode(UUID.self, forKey: .id)) ?? UUID()
@@ -53,6 +102,7 @@ struct ServerProfile: Codable, Equatable, Identifiable {
         self.baseURL = try container.decode(String.self, forKey: .baseURL)
         self.token = try container.decode(String.self, forKey: .token)
         self.pinnedCertSHA256 = try? container.decodeIfPresent(String.self, forKey: .pinnedCertSHA256)
+        self.vpnConfig = try? container.decodeIfPresent(ServerVPNConfig.self, forKey: .vpnConfig)
     }
 }
 

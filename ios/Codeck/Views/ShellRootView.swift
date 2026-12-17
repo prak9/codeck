@@ -33,35 +33,68 @@ struct ShellRootView: View {
                     .id(profile.id)
                     .ignoresSafeArea(edges: .bottom)
                 } else {
-                    VStack(spacing: 12) {
+                    VStack(spacing: 14) {
                         ProgressView()
-                        Text("正在建立安全连接…")
+                        Text(store.connectionStatusText)
                             .font(CodeckTheme.ui(13))
                             .foregroundStyle(CodeckTheme.muted(scheme))
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 28)
+                        if let vpn = store.profile?.activeVPNConfig, store.isSwitchingVPN {
+                            HStack(spacing: 10) {
+                                Button {
+                                    store.triggerManualVPNSwitch()
+                                } label: {
+                                    Label("再次打开 \(vpn.displayLabel)", systemImage: "network.badge.shield.half.filled")
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
+
+                                Button("已连好，重试") {
+                                    webError = nil
+                                    store.reloadWebView()
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                            }
+                            .padding(.top, 4)
+                        }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(CodeckTheme.surface(scheme))
                 }
 
-                if let webError {
+                if let activeError = store.unreachableError ?? webError {
                     VStack(spacing: 14) {
-                        Image(systemName: "wifi.exclamationmark")
+                        Image(systemName: store.profile?.activeVPNConfig != nil ? "network.badge.shield.half.filled" : "wifi.exclamationmark")
                             .font(.largeTitle)
                             .foregroundStyle(CodeckTheme.accentColor(scheme))
                         Text("无法加载服务器页面")
                             .font(CodeckTheme.ui(15, weight: .semibold))
                             .foregroundStyle(CodeckTheme.ink(scheme))
-                        Text(webError)
+                        Text(activeError)
                             .font(CodeckTheme.ui(12.5))
                             .foregroundStyle(CodeckTheme.muted(scheme))
                             .multilineTextAlignment(.center)
                             .padding(.horizontal, 28)
+
+                        if let vpn = store.profile?.activeVPNConfig {
+                            Button {
+                                webError = nil
+                                store.triggerManualVPNSwitch()
+                            } label: {
+                                Label("切换至 \(vpn.displayLabel)", systemImage: "arrow.triangle.2.circlepath.circle.fill")
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.regular)
+                        }
+
                         HStack(spacing: 12) {
                             Button("重试连接") {
                                 self.webError = nil
                                 store.reloadWebView()
                             }
-                            .buttonStyle(.borderedProminent)
+                            .buttonStyle(.bordered)
                             .controlSize(.small)
 
                             Button("切换服务器") {
@@ -83,6 +116,15 @@ struct ShellRootView: View {
         .sheet(isPresented: $showAddServer) {
             ServerEditorSheet(editing: nil, switchImmediately: true)
         }
+        .sheet(item: $store.pendingCertChallenge) { challenge in
+            CertificateTrustSheet(cert: challenge.cert) {
+                store.trustPendingCertificate(challenge)
+            } onCancel: {
+                store.pendingCertChallenge = nil
+                store.unreachableError = "未信任服务器自签名证书，无法建立安全连接。"
+            }
+            .presentationDetents([.medium])
+        }
     }
 
     private var compactNativeBar: some View {
@@ -95,12 +137,25 @@ struct ShellRootView: View {
                             store.switchServer(to: srv.id)
                         } label: {
                             HStack {
-                                Text(srv.displayName)
+                                if let vpn = srv.activeVPNConfig {
+                                    Text("\(srv.displayName) · \(vpn.displayLabel)")
+                                } else {
+                                    Text(srv.displayName)
+                                }
                                 if srv.id == store.activeProfileId {
                                     Image(systemName: "checkmark")
                                 }
                             }
                         }
+                    }
+                }
+                if let vpn = store.profile?.activeVPNConfig {
+                    Divider()
+                    Button {
+                        webError = nil
+                        store.triggerManualVPNSwitch()
+                    } label: {
+                        Label("立即切换 \(vpn.displayLabel)", systemImage: "network.badge.shield.half.filled")
                     }
                 }
                 Divider()

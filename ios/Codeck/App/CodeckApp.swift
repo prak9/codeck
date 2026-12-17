@@ -13,6 +13,9 @@ struct CodeckApp: App {
                 .onChange(of: scenePhase) { _, newPhase in
                     store.handleScenePhase(newPhase)
                 }
+                .onOpenURL { url in
+                    store.handleIncomingURL(url)
+                }
         }
     }
 }
