@@ -93,6 +93,9 @@ function formatDispatchSummary(proposal) {
   if (proposal.source === 'invest_monitor') {
     return cfg.sourceSession ? `投研监控 · 已联动会话 ${cfg.sourceSession}` : '投研监控 · 每日追踪';
   }
+  if (proposal.source === 'session_signal') {
+    return cfg.sourceSession ? `会话信号 · 来自会话 ${cfg.sourceSession}` : '会话突破 / 关键信号';
+  }
   return proposal.kind === 'finding' ? '仅同步发现（可随时调整为派工任务）' : '暂未指定派工目标（仅标记采纳或展开调整派工）';
 }
 
@@ -396,10 +399,12 @@ export async function renderInbox(host, { token, jump, jumpByName, openTask, onC
     const isFinding = proposal.kind === 'finding';
     const isDailyReport = proposal.source === 'daily_report';
     const isInvestMonitor = proposal.source === 'invest_monitor';
+    const isSessionSignal = proposal.source === 'session_signal';
+    const isSignalCard = isDailyReport || isInvestMonitor || isSessionSignal;
     const linkUrl = proposalLinkUrl(proposal);
     const sourceSession = proposalSourceSession(proposal);
-    const badgeLabel = isDailyReport ? '期货日报' : (isInvestMonitor ? '投研监控' : (isFinding ? '发现' : '待批准任务'));
-    const badgeTone = isInvestMonitor ? 'ws-pill-accent' : ((isFinding || isDailyReport) ? 'ws-pill-info' : 'ws-pill-accent');
+    const badgeLabel = isDailyReport ? '期货日报' : (isInvestMonitor ? '投研监控' : (isSessionSignal ? '会话信号' : (isFinding ? '发现' : '待批准任务')));
+    const badgeTone = (isInvestMonitor || isSessionSignal) ? 'ws-pill-accent' : ((isFinding || isDailyReport) ? 'ws-pill-info' : 'ws-pill-accent');
     titleWrap.append(
       el('span', badgeLabel, 'ws-pill ' + badgeTone),
       el('strong', proposal.title),
@@ -418,7 +423,7 @@ export async function renderInbox(host, { token, jump, jumpByName, openTask, onC
     const hasPrimaryJump = Boolean(linkUrl || sourceSession);
     const primaryLabel = proposal.dispatchMode !== 'none'
       ? (proposal.status === 'failed' ? '重试派工' : '批准并派工')
-      : ((isDailyReport || isInvestMonitor) ? '已读' : (isFinding ? '知道了' : '批准'));
+      : (isSignalCard ? '已读' : (isFinding ? '知道了' : '批准'));
     if (proposal.status !== 'dispatching') {
       actions.append(actionButton(primaryLabel, async () => {
         const result = await request(`/api/workstation/proposals/${encodeURIComponent(proposal.id)}/accept`, 'POST', {});
@@ -445,12 +450,12 @@ export async function renderInbox(host, { token, jump, jumpByName, openTask, onC
 
     const metaParts = [
       formatDispatchSummary(proposal),
-      proposal.source && !['manual', 'daily_report', 'invest_monitor'].includes(proposal.source) ? `来源 ${proposal.source}` : '',
+      proposal.source && !['manual', 'daily_report', 'invest_monitor', 'session_signal'].includes(proposal.source) ? `来源 ${proposal.source}` : '',
       `等待 ${formatAge(proposal.createdAt)}`,
     ].filter(Boolean);
     card.append(el('p', metaParts.join(' · '), 'station-meta'));
 
-    if (proposal.status !== 'dispatching' && !isDailyReport && !isInvestMonitor) {
+    if (proposal.status !== 'dispatching' && !isSignalCard) {
       const adjust = el('details', null, 'ws-proposal-adjust');
       adjust.append(el('summary', '查看 / 调整派工配置'));
       const form = el('form');
@@ -566,13 +571,15 @@ export async function renderInbox(host, { token, jump, jumpByName, openTask, onC
     const titleWrap = el('div', null, 'ws-inbox-title-wrap');
     const isDailyReport = proposal.source === 'daily_report';
     const isInvestMonitor = proposal.source === 'invest_monitor';
+    const isSessionSignal = proposal.source === 'session_signal';
+    const isSignalCard = isDailyReport || isInvestMonitor || isSessionSignal;
     const statusText = proposal.status === 'dismissed'
       ? '已忽略'
-      : ((isDailyReport || isInvestMonitor) && proposal.dispatchMode === 'none'
+      : (isSignalCard && proposal.dispatchMode === 'none'
         ? '已读'
         : (dispatchStatusLabels[proposal.dispatchResult?.status] || '已批准'));
     titleWrap.append(
-      el('span', isDailyReport ? '期货日报' : (isInvestMonitor ? '投研监控' : (proposal.kind === 'finding' ? '发现' : '提议')), 'ws-pill ' + (isInvestMonitor ? 'ws-pill-accent' : 'ws-pill-info')),
+      el('span', isDailyReport ? '期货日报' : (isInvestMonitor ? '投研监控' : (isSessionSignal ? '会话信号' : (proposal.kind === 'finding' ? '发现' : '提议'))), 'ws-pill ' + ((isInvestMonitor || isSessionSignal) ? 'ws-pill-accent' : 'ws-pill-info')),
       el('span', statusText, 'ws-pill'),
       el('strong', proposal.title),
     );
@@ -652,9 +659,10 @@ export async function renderInbox(host, { token, jump, jumpByName, openTask, onC
     const info = el('div', null, 'ws-recent-info');
     const isDailyReport = proposal.source === 'daily_report';
     const isInvestMonitor = proposal.source === 'invest_monitor';
+    const isSessionSignal = proposal.source === 'session_signal';
     const statusText = proposal.status === 'dismissed'
       ? '已忽略'
-      : ((isDailyReport || isInvestMonitor) && proposal.dispatchMode === 'none'
+      : ((isDailyReport || isInvestMonitor || isSessionSignal) && proposal.dispatchMode === 'none'
         ? '已读'
         : (dispatchStatusLabels[proposal.dispatchResult?.status] || '已批准'));
     const meta = [
@@ -721,6 +729,7 @@ export async function renderInbox(host, { token, jump, jumpByName, openTask, onC
     const filterTabs = [
       ['all', `全部（${total}）`],
       ['invest', `投研监控（${(readData.proposals || []).filter(p => p.source === 'invest_monitor').length}）`],
+      ['signal', `会话信号（${(readData.proposals || []).filter(p => p.source === 'session_signal').length}）`],
       ['daily', `期货日报（${(readData.proposals || []).filter(p => p.source === 'daily_report').length}）`],
       ['accepted', `已读 / 已批准（${(readData.proposals || []).filter(p => p.status === 'accepted').length}）`],
       ['dismissed', `已忽略（${(readData.proposals || []).filter(p => p.status === 'dismissed').length}）`],
@@ -747,6 +756,7 @@ export async function renderInbox(host, { token, jump, jumpByName, openTask, onC
     if (readFilter !== 'other') {
       const matched = proposals.filter(p => {
         if (readFilter === 'invest') return p.source === 'invest_monitor';
+        if (readFilter === 'signal') return p.source === 'session_signal';
         if (readFilter === 'daily') return p.source === 'daily_report';
         if (readFilter === 'accepted') return p.status === 'accepted';
         if (readFilter === 'dismissed') return p.status === 'dismissed';
