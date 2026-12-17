@@ -50,6 +50,25 @@ function updatePriorityTier(update) {
   return 4;
 }
 
+function normalizeOptionalLink(value) {
+  if (value == null || value === '') return null;
+  if (typeof value !== 'string') throw workstationError(400, '关联链接格式无效');
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  if (trimmed.length > 2048 || /[\r\n\0]/.test(trimmed)) throw workstationError(400, '关联链接格式无效');
+  if (trimmed.startsWith('/')) {
+    if (trimmed.startsWith('//')) throw workstationError(400, '关联链接不能以 // 开头');
+    return trimmed;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error('protocol');
+    return parsed.href;
+  } catch {
+    throw workstationError(400, '关联链接仅支持站内路径（如 /pages/...）或 http/https 地址');
+  }
+}
+
 export function createWorkstationInbox({
   workstation,
   alwaysOnStore = null,
@@ -129,6 +148,8 @@ export function createWorkstationInbox({
     } else if (dispatchMode !== 'none') {
       throw workstationError(400, '派工方式仅支持 project、session 或 none');
     }
+    const linkUrl = normalizeOptionalLink(input.url ?? input.pageUrl);
+    if (linkUrl) dispatchConfig = { ...dispatchConfig, url: linkUrl };
 
     const botId = resolveBotId(input.botId ?? input.bot);
     return workstation.createProposal({

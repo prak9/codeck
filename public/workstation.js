@@ -1,6 +1,6 @@
 import { reconcileChildOrder } from './keyed-children.js?v=1';
 import { renderAutomations, workstationRunLabel } from './workstation-automations.js?v=4';
-import { renderInbox } from './workstation-inbox.js?v=2';
+import { renderInbox } from './workstation-inbox.js?v=3';
 
 const base = '/api/workstation';
 const statuses = { planned: '待开始', active: '进行中', delivered: '已交付', stopped: '已停止' };
@@ -55,6 +55,8 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
   const legacy = new URLSearchParams(location.search).get('workstation') === 'legacy';
   const inboxButton = document.getElementById('inboxButton');
   const inboxCountBadge = document.getElementById('inboxCountBadge');
+  const pagesButton = document.getElementById('pagesButton');
+  const pagesCountBadge = document.getElementById('pagesCountBadge');
   const stationInboxBadge = document.getElementById('stationInboxBadge');
   const automationButton = document.getElementById('alwaysOnButton');
   const pageKey = Math.random().toString(36).slice(2);
@@ -91,11 +93,33 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
   function updateInboxBadges(counts) {
     const total = Number(counts?.todos) || 0;
     const label = total > 99 ? '99+' : String(total);
-    for (const badge of [inboxCountBadge, stationInboxBadge]) {
-      if (!badge) continue;
-      badge.hidden = total <= 0;
-      badge.textContent = total > 0 ? label : '';
+    if (inboxCountBadge) {
+      inboxCountBadge.hidden = total <= 0;
+      inboxCountBadge.textContent = total > 0 ? label : '';
     }
+    if (stationInboxBadge) {
+      stationInboxBadge.hidden = true;
+      stationInboxBadge.textContent = '';
+    }
+  }
+
+  function updatePagesBadge(count) {
+    if (!pagesCountBadge) return;
+    const total = Number(count) || 0;
+    pagesCountBadge.hidden = total <= 0;
+    pagesCountBadge.textContent = total > 99 ? '99+' : (total > 0 ? String(total) : '');
+  }
+
+  let pagesCountInflight = null;
+  function refreshPagesCount() {
+    if (pagesCountInflight) return pagesCountInflight;
+    const owner = generation;
+    const job = request('/api/pages').then(data => {
+      if (owner !== generation) return;
+      updatePagesBadge(data?.pages?.length || 0);
+    }).catch(() => {}).finally(() => { if (pagesCountInflight === job) pagesCountInflight = null; });
+    pagesCountInflight = job;
+    return job;
   }
 
   let inboxPollInflight = null;
@@ -226,6 +250,7 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
     for (const entry of nav.querySelectorAll('[aria-current]')) entry.removeAttribute('aria-current');
     if (!route) return;
     if (route.view === 'inbox') inboxButton?.setAttribute('aria-current', 'page');
+    else if (route.view === 'pages') pagesButton?.setAttribute('aria-current', 'page');
     else if (route.view === 'automations') automationButton.setAttribute('aria-current', 'page');
     else {
       botsToggle.setAttribute('aria-current', 'location');
@@ -537,11 +562,181 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
     });
   }
 
+  function formatPageTime(iso) {
+    if (!iso) return '';
+    const ts = Date.parse(iso);
+    if (!Number.isFinite(ts)) return '';
+    return new Date(ts).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
+  }
+
+  async function renderPagesView(hostNode, currentRevision) {
+    const view = el('section', null, 'ws-pages');
+    const toolbar = el('div', null, 'ws-inbox-toolbar');
+    const summaryLine = el('p', '正在加载页面…', 'station-meta');
+    const toolbarActions = el('div', null, 'station-actions');
+    toolbar.append(summaryLine, toolbarActions);
+
+    const controls = el('div', null, 'ws-pages-controls');
+    const searchInput = el('input');
+    searchInput.type = 'search';
+    searchInput.placeholder = '搜索页面标题或目录…';
+    searchInput.setAttribute('aria-label', '搜索页面');
+    const filterBar = el('div', null, 'ws-inbox-filters ws-pages-filters');
+    controls.append(searchInput, filterBar);
+
+    const listHost = el('div', null, 'ws-pages-groups');
+    view.append(toolbar, controls, listHost);
+    hostNode.replaceChildren(view);
+
+    let allPages = [];
+    let selectedFolder = '__all__';
+    let query = '';
+
+    function buildPageCard(page) {
+      const card = el('article', null, 'station-card ws-page-card');
+      const main = el('div', null, 'ws-page-main');
+      const titleLink = el('a', page.title, 'ws-page-title-link');
+      titleLink.href = '/pages/' + encodeURIComponent(page.id);
+      titleLink.target = '_blank';
+      titleLink.rel = 'noopener';
+
+      const meta = el('div', null, 'ws-page-meta');
+      if (page.folder) meta.append(el('span', page.folder, 'ws-pill ws-pill-info'));
+      const timeLabel = formatPageTime(page.updatedAt || page.createdAt);
+      if (timeLabel) meta.append(el('span', `更新于 ${timeLabel}`, 'station-meta'));
+      main.append(titleLink, meta);
+
+      const actions = el('div', null, 'station-actions ws-page-actions');
+      const openLink = el('a', '打开', 'station-primary ws-page-open');
+      openLink.href = '/pages/' + encodeURIComponent(page.id);
+      openLink.target = '_blank';
+      openLink.rel = 'noopener';
+
+      const shareBtn = el('button', '分享', 'station-page-share ws-page-share-btn');
+      shareBtn.type = 'button';
+      shareBtn.title = '生成 7 天安全分享链接并复制';
+      shareBtn.setAttribute('aria-label', `分享页面 ${page.title}`);
+      shareBtn.onclick = async (event) => {
+        event.stopPropagation();
+        if (shareBtn.disabled) return;
+        shareBtn.disabled = true;
+        shareBtn.dataset.active = '1';
+        shareBtn.textContent = '…';
+        try {
+          const data = await request('/api/pages/' + encodeURIComponent(page.id) + '/share', 'POST', { ttl: '7d' });
+          const url = new URL(data.url, location.origin).href;
+          const until = data.expiresAt ? new Date(data.expiresAt).toLocaleString('zh-CN', { hour12: false }) : '';
+          shareBtn.title = until ? `安全分享链接（有效至 ${until}）` : '安全分享链接';
+          try {
+            await navigator.clipboard.writeText(url);
+            shareBtn.textContent = '已复制';
+          } catch {
+            window.prompt('安全分享链接（7 天有效）', url);
+            shareBtn.textContent = '已生成';
+          }
+          setTimeout(() => { shareBtn.textContent = '分享'; delete shareBtn.dataset.active; }, 2000);
+        } catch (err) {
+          shareBtn.textContent = '失败';
+          shareBtn.title = err.message || '分享失败';
+          setTimeout(() => { shareBtn.textContent = '分享'; delete shareBtn.dataset.active; }, 2000);
+        } finally {
+          shareBtn.disabled = false;
+        }
+      };
+
+      actions.append(openLink, shareBtn);
+      card.append(main, actions);
+      return card;
+    }
+
+    function paintList() {
+      const folderNames = [];
+      let hasUngrouped = false;
+      for (const p of allPages) {
+        if (p.folder) {
+          if (!folderNames.includes(p.folder)) folderNames.push(p.folder);
+        } else {
+          hasUngrouped = true;
+        }
+      }
+      if (selectedFolder !== '__all__' && selectedFolder !== '__none__' && !folderNames.includes(selectedFolder)) {
+        selectedFolder = '__all__';
+      }
+
+      const filters = [['__all__', `全部（${allPages.length}）`], ...folderNames.map(f => [f, f])];
+      if (hasUngrouped && folderNames.length) filters.push(['__none__', '未归档']);
+      filterBar.replaceChildren();
+      for (const [key, label] of filters) {
+        const btn = el('button', label, 'ws-filter-btn' + (selectedFolder === key ? ' active' : ''));
+        btn.type = 'button';
+        btn.setAttribute('aria-pressed', String(selectedFolder === key));
+        btn.addEventListener('click', () => { selectedFolder = key; paintList(); });
+        filterBar.append(btn);
+      }
+
+      const q = query.trim().toLowerCase();
+      const filtered = allPages.filter(p => {
+        if (selectedFolder === '__none__' && p.folder) return false;
+        if (selectedFolder !== '__all__' && selectedFolder !== '__none__' && (p.folder || '') !== selectedFolder) return false;
+        if (q && !`${p.title || ''} ${p.folder || ''}`.toLowerCase().includes(q)) return false;
+        return true;
+      });
+
+      summaryLine.textContent = allPages.length
+        ? (filtered.length === allPages.length ? `共 ${allPages.length} 个已发布页面` : `显示 ${filtered.length} / ${allPages.length} 个页面`)
+        : '暂无已发布页面';
+
+      listHost.replaceChildren();
+      if (!filtered.length) {
+        listHost.append(el('p', allPages.length ? '没有匹配的页面。' : '暂无已发布的页面。', 'station-empty'));
+        return;
+      }
+
+      if (selectedFolder === '__all__' && folderNames.length > 0) {
+        const grouped = new Map();
+        for (const p of filtered) {
+          const key = p.folder || '';
+          if (!grouped.has(key)) grouped.set(key, []);
+          grouped.get(key).push(p);
+        }
+        for (const [folder, items] of grouped.entries()) {
+          const group = el('details', null, 'ws-inbox-section ws-inbox-collapsible');
+          group.open = true;
+          const head = el('summary', null, 'ws-inbox-section-head');
+          head.append(el('h3', `${folder || '未归档'}（${items.length}）`));
+          const bodyList = el('div', null, 'ws-pages-list');
+          for (const page of items) bodyList.append(buildPageCard(page));
+          group.append(head, bodyList);
+          listHost.append(group);
+        }
+      } else {
+        const bodyList = el('div', null, 'ws-pages-list');
+        for (const page of filtered) bodyList.append(buildPageCard(page));
+        listHost.append(bodyList);
+      }
+    }
+
+    async function loadPages() {
+      const data = await request('/api/pages');
+      if (currentRevision !== revision || !view.isConnected) return;
+      allPages = data.pages || [];
+      updatePagesBadge(allPages.length);
+      paintList();
+    }
+
+    searchInput.addEventListener('input', () => {
+      query = searchInput.value;
+      paintList();
+    });
+    toolbarActions.replaceChildren(action('刷新', loadPages));
+    await loadPages();
+  }
+
   function paint() {
     if (!route) return;
     const current = revision, view = route.view;
     const task = tasks.find(t => t.id === route.id), bot = bots.find(b => b.id === route.id);
-    heading.textContent = ({ inbox: 'Inbox', automations: 'Automations', bind: '绑定 Bot', detail: task?.title || '任务详情', bot: bot?.name || 'Bot' })[view];
+    heading.textContent = ({ inbox: 'Inbox', pages: 'Pages', automations: 'Automations', bind: '绑定 Bot', detail: task?.title || '任务详情', bot: bot?.name || 'Bot' })[view];
     tools.replaceChildren(button(depth < 2 ? '返回会话' : '返回', back));
     if (openDrawer) {
       const menu = button('☰', openDrawer);
@@ -556,8 +751,14 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
         jump,
         jumpByName,
         openTask: id => navigate({ view: 'detail', id }),
+        openPages: () => navigate({ view: 'pages' }),
         onCountsChange: updateInboxBadges,
       }).catch(e => {
+        if (current === revision) { showError(e.message); body.append(button('重试', () => paint())); }
+      });
+    } else if (view === 'pages') {
+      const content = el('div'); body.append(content);
+      void renderPagesView(content, current).catch(e => {
         if (current === revision) { showError(e.message); body.append(button('重试', () => paint())); }
       });
     } else if (view === 'automations') {
@@ -578,81 +779,8 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
   }
 
   if (inboxButton) inboxButton.onclick = () => { if (route?.view !== 'inbox') navigate({ view: 'inbox' }, inboxButton); else closeDrawer(); };
+  if (pagesButton) pagesButton.onclick = () => { if (route?.view !== 'pages') navigate({ view: 'pages' }, pagesButton); else closeDrawer(); };
   automationButton.onclick = () => { if (route?.view !== 'automations') navigate({ view: 'automations' }, automationButton); else closeDrawer(); };
-  const pagesToggle = document.getElementById('pagesToggle');
-  const pagesList = document.getElementById('stationPages');
-  let pagesRequest = 0;
-  async function setPagesOpen(open) {
-    const id = ++pagesRequest;
-    pagesList.hidden = !open;
-    pagesToggle.setAttribute('aria-expanded', String(!pagesList.hidden));
-    if (pagesList.hidden) return;
-    pagesList.textContent = '加载中…';
-    try {
-      const { pages } = await request('/api/pages');
-      if (id !== pagesRequest) return;
-      pagesList.replaceChildren();
-      const folders = new Map();
-      for (const page of pages) {
-        const name = page.folder || '';
-        if (name && !folders.has(name)) {
-          const folder = el('details', null, 'station-page-folder');
-          const label = el('summary', null, 'station-entry');
-          const arrow = el('span', null, 'station-chevron');
-          arrow.setAttribute('aria-hidden', 'true');
-          label.append(arrow, name);
-          folder.append(label);
-          folders.set(name, folder);
-          pagesList.append(folder);
-        }
-        const row = el('div', null, 'station-page-row');
-        const link = el('a', page.title, 'station-child');
-        link.href = '/pages/' + encodeURIComponent(page.id);
-        link.target = '_blank';
-        link.rel = 'noopener';
-        const shareBtn = el('button', '分享', 'station-page-share');
-        shareBtn.type = 'button';
-        shareBtn.title = '生成 7 天安全分享链接并复制';
-        shareBtn.setAttribute('aria-label', `分享页面 ${page.title}`);
-        shareBtn.onclick = async (event) => {
-          event.stopPropagation();
-          if (shareBtn.disabled) return;
-          shareBtn.disabled = true;
-          shareBtn.dataset.active = '1';
-          shareBtn.textContent = '…';
-          try {
-            const data = await request('/api/pages/' + encodeURIComponent(page.id) + '/share', {
-              method: 'POST',
-              body: JSON.stringify({ ttl: '7d' }),
-            });
-            const url = new URL(data.url, location.origin).href;
-            const until = data.expiresAt ? new Date(data.expiresAt).toLocaleString('zh-CN', { hour12: false }) : '';
-            shareBtn.title = until ? `安全分享链接（有效至 ${until}）` : '安全分享链接';
-            try {
-              await navigator.clipboard.writeText(url);
-              shareBtn.textContent = '已复制';
-            } catch {
-              window.prompt('安全分享链接（7 天有效）', url);
-              shareBtn.textContent = '已生成';
-            }
-            setTimeout(() => { shareBtn.textContent = '分享'; delete shareBtn.dataset.active; }, 2000);
-          } catch (error) {
-            shareBtn.textContent = '失败';
-            shareBtn.title = error.message || '分享失败';
-            setTimeout(() => { shareBtn.textContent = '分享'; delete shareBtn.dataset.active; }, 2000);
-          } finally {
-            shareBtn.disabled = false;
-          }
-        };
-        row.append(link, shareBtn);
-        (name ? folders.get(name) : pagesList).append(row);
-      }
-      if (!pages.length) pagesList.textContent = '暂无页面';
-    } catch (error) {
-      if (id === pagesRequest) pagesList.textContent = error.message;
-    }
-  }
-  pagesToggle.onclick = () => setPagesOpen(pagesList.hidden);
 
   botsToggle.onclick = () => {
     botsList.hidden = !botsList.hidden;
@@ -667,13 +795,13 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
     expanded.clear();
     botsList.hidden = true;
     botsToggle.setAttribute('aria-expanded', 'false');
-    void setPagesOpen(false);
-    pagesList.replaceChildren();
-    generation++; authenticated = owner; loaded = false; inflight = null; inboxPollInflight = null; tasks = []; bots = []; pendingRead++;
+    generation++; authenticated = owner; loaded = false; inflight = null; inboxPollInflight = null; pagesCountInflight = null; tasks = []; bots = []; pendingRead++;
     updateInboxBadges(null);
+    updatePagesBadge(0);
     renderBots(); clearInterval(timer);
     nav.hidden = !owner || legacy; automationButton.hidden = !owner;
     if (inboxButton) inboxButton.hidden = !owner;
+    if (pagesButton) pagesButton.hidden = !owner;
     document.getElementById('legacyStationEntry').hidden = !owner || !legacy;
     if (!owner || legacy) { if (route) close(); return; }
     const poll = () => {
@@ -681,6 +809,7 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
       void refresh().catch(() => {});
       void refreshPending();
       void refreshInboxCounts();
+      void refreshPagesCount();
     };
     poll(); timer = setInterval(poll, 30_000);
   }

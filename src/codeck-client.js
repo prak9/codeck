@@ -74,7 +74,7 @@ export const CLI_HELP = `Codeck：复用现有服务、授权和会话
   codeck proposal accept ID
   codeck proposal reject ID
   codeck inbox list
-  codeck inbox propose TITLE [--kind task|finding] [--summary TEXT] [--prompt TEXT | --file PROMPT.txt] [--evidence TEXT] [--provider codex|claude|qodercli] [--cwd /project] [--session NAME] [--bot NAME_OR_ID] [--dedupe-key KEY]
+  codeck inbox propose TITLE [--kind task|finding] [--summary TEXT] [--prompt TEXT | --file PROMPT.txt] [--evidence TEXT] [--url URL] [--source SOURCE] [--provider codex|claude|qodercli] [--cwd /project] [--session NAME] [--bot NAME_OR_ID] [--dedupe-key KEY]
   codeck inbox accept ID [--note TEXT] [--provider codex|claude|qodercli] [--cwd /project] [--session NAME] [--prompt TEXT]
   codeck inbox dismiss ID [--note TEXT]
   codeck page list [--folder NAME|/]
@@ -122,7 +122,7 @@ export function clientRequest(connection, endpoint, method = 'GET', body) {
 export async function runCodeck(argv, connection, { request = clientRequest, rpc = sessionRpc } = {}) {
   const [area, action, ...args] = argv.filter(a => a !== '--json');
   const positional = [], options = {};
-  const allowed = new Set(['layout', 'folder', 'file', 'record', 'repo', 'commit', 'evidence', 'provider', 'worktree', 'cwd', 'title', 'id', 'source-key', 'session', 'purpose', 'telegram', 'revision', 'in', 'at', 'reason', 'to', 'note', 'ttl', 'out', 'kind', 'summary', 'prompt', 'bot', 'dedupe-key']);
+  const allowed = new Set(['layout', 'folder', 'file', 'record', 'repo', 'commit', 'evidence', 'provider', 'worktree', 'cwd', 'title', 'id', 'source-key', 'session', 'purpose', 'telegram', 'revision', 'in', 'at', 'reason', 'to', 'note', 'ttl', 'out', 'kind', 'summary', 'prompt', 'bot', 'dedupe-key', 'url', 'source']);
   for (let i = 0; i < args.length; i++) {
     if (!args[i].startsWith('--')) { positional.push(args[i]); continue; }
     const key = args[i].slice(2), value = args[++i];
@@ -142,7 +142,7 @@ export async function runCodeck(argv, connection, { request = clientRequest, rpc
     'entity:timeline': [],
     'proposal:list': [], 'proposal:accept': [], 'proposal:reject': [],
     'inbox:list': [],
-    'inbox:propose': ['kind', 'summary', 'prompt', 'file', 'evidence', 'provider', 'cwd', 'session', 'bot', 'dedupe-key'],
+    'inbox:propose': ['kind', 'summary', 'prompt', 'file', 'evidence', 'url', 'source', 'provider', 'cwd', 'session', 'bot', 'dedupe-key'],
     'inbox:accept': ['note', 'provider', 'cwd', 'session', 'prompt'],
     'inbox:dismiss': ['note'],
     'review:list': [], 'review:run': [], 'review:show': [], 'review:approve': ['id'], 'review:reject': ['id'],
@@ -276,8 +276,9 @@ export async function runCodeck(argv, connection, { request = clientRequest, rpc
         summary: options.summary || '',
         prompt,
         evidence: options.evidence || '',
-        source: 'cli',
+        source: options.source || 'cli',
         dispatchMode,
+        ...(options.url ? { url: options.url } : {}),
         ...(options.bot ? { bot: options.bot } : {}),
         ...(options['dedupe-key'] ? { dedupeKey: options['dedupe-key'] } : {}),
         ...(hasProject ? { project: { provider: options.provider || 'codex', cwd: options.cwd || process.cwd() } } : {}),

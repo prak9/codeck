@@ -411,17 +411,54 @@ test('both terminal and remote views wire Inbox navigation and owner-only defaul
     fs.readFile(new URL('../public/workstation.css', import.meta.url), 'utf8'),
   ]);
   for (const [name, html] of [['index.html', indexHtml], ['remote.html', remoteHtml]]) {
+    assert.match(html, /class="station-primary-nav"/, `${name} promotes Inbox and Pages into primary top-level nav`);
     assert.match(html, /id="inboxButton"[^>]*hidden/, `${name} hides inboxButton by default for non-owner isolation`);
+    assert.match(html, /id="pagesButton"[^>]*hidden/, `${name} hides pagesButton by default for non-owner isolation`);
     assert.match(html, /id="inboxCountBadge"[^>]*hidden/, `${name} includes inbox count badge`);
     assert.match(html, /id="stationInboxBadge"[^>]*hidden/, `${name} includes workstation summary badge`);
   }
   assert.match(workstationJs, /renderInbox/);
   assert.match(workstationJs, /view === 'inbox'/);
+  assert.match(workstationJs, /view === 'pages'/);
   assert.match(workstationJs, /refreshInboxCounts/);
   assert.match(inboxJs, /\/api\/workstation\/inbox/);
   assert.match(inboxJs, /\/api\/workstation\/proposals/);
+  assert.match(inboxJs, /daily_report/);
   assert.match(workstationCss, /\.ws-inbox\s*\{/);
+  assert.match(workstationCss, /\.ws-pages\s*\{/);
   assert.match(workstationCss, /\.ws-update-row\s*\{/);
+});
+
+test('daily report proposals preserve page url via CLI and API while rejecting unsafe schemes', async (t) => {
+  const f = await createInboxFixture(t);
+  const okRes = await f.req('/proposals', 'POST', {
+    title: 'Joe 期货日报 · 2026-12-16',
+    kind: 'finding',
+    source: 'daily_report',
+    summary: '实盘净收益合计：+1,087.8 元',
+    url: '/pages/source-abc123',
+    dedupeKey: 'joe:daily:inbox:20261216',
+  });
+  assert.equal(okRes.status, 201);
+  const saved = await okRes.json();
+  assert.equal(saved.source, 'daily_report');
+  assert.equal(saved.dispatchConfig.url, '/pages/source-abc123');
+
+  const badRes = await f.req('/proposals', 'POST', {
+    title: '恶意链接',
+    kind: 'finding',
+    url: 'javascript:alert(1)',
+  });
+  assert.equal(badRes.status, 400);
+
+  const calls = [];
+  await runCodeck(
+    ['inbox', 'propose', 'Joe 期货日报 · 2026-12-17', '--kind', 'finding', '--source', 'daily_report', '--url', '/pages/p17', '--dedupe-key', 'joe:daily:inbox:20261217'],
+    {},
+    { request: async (_conn, endpoint, method, body) => { calls.push({ endpoint, method, body }); return { id: 'prop-17' }; } },
+  );
+  assert.equal(calls[0].body.url, '/pages/p17');
+  assert.equal(calls[0].body.source, 'daily_report');
 });
 
 test('dismiss-all clears pending proposals, approvals, and nightly reviews without resurrecting older dates', async (t) => {

@@ -53,6 +53,26 @@ function formatAge(timestamp) {
   return relativeTime.format(Math.round(hours / 24), 'day');
 }
 
+function safeLinkUrl(raw) {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) return trimmed;
+  try {
+    const parsed = new URL(trimmed);
+    return ['http:', 'https:'].includes(parsed.protocol) ? parsed.href : '';
+  } catch {
+    return '';
+  }
+}
+
+function proposalLinkUrl(proposal) {
+  const direct = safeLinkUrl(proposal?.dispatchConfig?.url);
+  if (direct) return direct;
+  const match = String(proposal?.evidence || '').match(/\/pages\/[a-zA-Z0-9_-]+/);
+  return match ? match[0] : '';
+}
+
 function formatDispatchSummary(proposal) {
   const cfg = proposal.dispatchConfig || {};
   if (proposal.dispatchMode === 'project') {
@@ -61,6 +81,9 @@ function formatDispatchSummary(proposal) {
   }
   if (proposal.dispatchMode === 'session') {
     return `派工：发送到会话 ${cfg.target?.session || '未指定'}`;
+  }
+  if (proposal.source === 'daily_report') {
+    return '期货日报 · 已归档至 Pages';
   }
   return proposal.kind === 'finding' ? '仅同步发现（可随时调整为派工任务）' : '暂未指定派工目标（仅标记采纳或展开调整派工）';
 }
@@ -359,14 +382,23 @@ export async function renderInbox(host, { token, jump, jumpByName, openTask, onC
     const head = el('div', null, 'ws-inbox-card-head');
     const titleWrap = el('div', null, 'ws-inbox-title-wrap');
     const isFinding = proposal.kind === 'finding';
+    const isDailyReport = proposal.source === 'daily_report';
+    const linkUrl = proposalLinkUrl(proposal);
     titleWrap.append(
-      el('span', isFinding ? '发现' : '待批准任务', 'ws-pill ' + (isFinding ? 'ws-pill-info' : 'ws-pill-accent')),
+      el('span', isDailyReport ? '期货日报' : (isFinding ? '发现' : '待批准任务'), 'ws-pill ' + (isFinding || isDailyReport ? 'ws-pill-info' : 'ws-pill-accent')),
       el('strong', proposal.title),
     );
     const actions = el('div', null, 'station-actions');
+    if (linkUrl) {
+      const openLink = el('a', isDailyReport ? '阅读完整日报 ↗' : '打开页面 ↗', 'station-primary');
+      openLink.href = linkUrl;
+      openLink.target = '_blank';
+      openLink.rel = 'noopener';
+      actions.append(openLink);
+    }
     const primaryLabel = proposal.dispatchMode !== 'none'
       ? (proposal.status === 'failed' ? '重试派工' : '批准并派工')
-      : (isFinding ? '知道了' : '批准');
+      : (isDailyReport ? '已读' : (isFinding ? '知道了' : '批准'));
     if (proposal.status !== 'dispatching') {
       actions.append(actionButton(primaryLabel, async () => {
         const result = await request(`/api/workstation/proposals/${encodeURIComponent(proposal.id)}/accept`, 'POST', {});
@@ -374,7 +406,7 @@ export async function renderInbox(host, { token, jump, jumpByName, openTask, onC
         const spawned = result.proposal?.dispatchResult?.sessionName;
         if (spawned) showNotice(`已批准并派工至会话 ${spawned}。`, false);
         else showNotice(`已处理「${proposal.title}」。`, false);
-      }, 'station-primary'));
+      }, linkUrl ? '' : 'station-primary'));
       actions.append(actionButton('忽略', async () => {
         await request(`/api/workstation/proposals/${encodeURIComponent(proposal.id)}/dismiss`, 'POST', {});
         await load();
@@ -393,12 +425,12 @@ export async function renderInbox(host, { token, jump, jumpByName, openTask, onC
 
     const metaParts = [
       formatDispatchSummary(proposal),
-      proposal.source && proposal.source !== 'manual' ? `来源 ${proposal.source}` : '',
+      proposal.source && !['manual', 'daily_report'].includes(proposal.source) ? `来源 ${proposal.source}` : '',
       `等待 ${formatAge(proposal.createdAt)}`,
     ].filter(Boolean);
     card.append(el('p', metaParts.join(' · '), 'station-meta'));
 
-    if (proposal.status !== 'dispatching') {
+    if (proposal.status !== 'dispatching' && !isDailyReport) {
       const adjust = el('details', null, 'ws-proposal-adjust');
       adjust.append(el('summary', '查看 / 调整派工配置'));
       const form = el('form');
@@ -518,6 +550,14 @@ export async function renderInbox(host, { token, jump, jumpByName, openTask, onC
     ].filter(Boolean).join(' · ');
     info.append(el('strong', proposal.title), el('span', meta, 'station-meta'));
     const actions = el('div', null, 'station-actions');
+    const linkUrl = proposalLinkUrl(proposal);
+    if (linkUrl) {
+      const openLink = el('a', proposal.source === 'daily_report' ? '打开日报 ↗' : '打开页面 ↗');
+      openLink.href = linkUrl;
+      openLink.target = '_blank';
+      openLink.rel = 'noopener';
+      actions.append(openLink);
+    }
     if (proposal.dispatchResult?.target) {
       actions.append(actionButton('打开执行会话', () => jump(proposal.dispatchResult.target)));
     } else if (proposal.dispatchResult?.sessionName) {
