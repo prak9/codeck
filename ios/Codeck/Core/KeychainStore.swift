@@ -17,10 +17,12 @@ enum AppAppearance: String, CaseIterable, Identifiable, Codable {
 }
 
 struct ServerVPNConfig: Codable, Equatable {
+    static let defaultAlivpnConnectURL = "shortcuts://run-shortcut?name=alivpn"
+
     var enabled: Bool = false
     var label: String = "阿里 VPN"
-    var disconnectURL: String = ""
-    var connectURL: String = "alilang://vpn/intranet"
+    var disconnectURL: String = "shadowrocket://disconnect"
+    var connectURL: String = ServerVPNConfig.defaultAlivpnConnectURL
     var probeURL: String = ""
     var autoSwitchOnUnreachable: Bool = true
 
@@ -48,8 +50,8 @@ struct ServerVPNConfig: Codable, Equatable {
     init(
         enabled: Bool = false,
         label: String = "阿里 VPN",
-        disconnectURL: String = "",
-        connectURL: String = "alilang://vpn/intranet",
+        disconnectURL: String = "shadowrocket://disconnect",
+        connectURL: String = ServerVPNConfig.defaultAlivpnConnectURL,
         probeURL: String = "",
         autoSwitchOnUnreachable: Bool = true
     ) {
@@ -67,7 +69,7 @@ struct ServerVPNConfig: Codable, Equatable {
         self.label = (try? container.decodeIfPresent(String.self, forKey: .label)) ?? "阿里 VPN"
         let rawDisconnect = (try? container.decodeIfPresent(String.self, forKey: .disconnectURL)) ?? ""
         self.disconnectURL = VPNHelper.sanitizeLegacyDisconnectURL(rawDisconnect)
-        self.connectURL = (try? container.decodeIfPresent(String.self, forKey: .connectURL)) ?? "alilang://vpn/intranet"
+        self.connectURL = (try? container.decodeIfPresent(String.self, forKey: .connectURL)) ?? ServerVPNConfig.defaultAlivpnConnectURL
         self.probeURL = (try? container.decodeIfPresent(String.self, forKey: .probeURL)) ?? ""
         self.autoSwitchOnUnreachable = (try? container.decodeIfPresent(Bool.self, forKey: .autoSwitchOnUnreachable)) ?? true
     }
@@ -76,7 +78,7 @@ struct ServerVPNConfig: Codable, Equatable {
         enabled: true,
         label: "阿里 VPN",
         disconnectURL: "shadowrocket://disconnect",
-        connectURL: "alilang://vpn/intranet",
+        connectURL: ServerVPNConfig.defaultAlivpnConnectURL,
         probeURL: "",
         autoSwitchOnUnreachable: true
     )
@@ -84,8 +86,8 @@ struct ServerVPNConfig: Codable, Equatable {
     static let alilangViaShortcut = ServerVPNConfig(
         enabled: true,
         label: "阿里 VPN",
-        disconnectURL: "shortcuts://x-callback-url/run-shortcut?name=关闭小火箭",
-        connectURL: "alilang://vpn/intranet",
+        disconnectURL: "",
+        connectURL: ServerVPNConfig.defaultAlivpnConnectURL,
         probeURL: "",
         autoSwitchOnUnreachable: true
     )
@@ -180,7 +182,24 @@ final class KeychainStore {
 
     func loadVault() -> ServerVault {
         if let data = readData(account: vaultAccount),
-           let vault = try? JSONDecoder().decode(ServerVault.self, from: data) {
+           var vault = try? JSONDecoder().decode(ServerVault.self, from: data) {
+            let migrationKey = "codeck.migratedAlivpnConnect.v1"
+            if !UserDefaults.standard.bool(forKey: migrationKey) {
+                var changed = false
+                for idx in vault.profiles.indices {
+                    if var vpn = vault.profiles[idx].vpnConfig,
+                       vpn.enabled,
+                       vpn.trimmedConnectURL.lowercased() == "alilang://vpn/intranet" {
+                        vpn.connectURL = ServerVPNConfig.defaultAlivpnConnectURL
+                        vault.profiles[idx].vpnConfig = vpn
+                        changed = true
+                    }
+                }
+                if changed {
+                    saveVault(vault)
+                }
+                UserDefaults.standard.set(true, forKey: migrationKey)
+            }
             return vault
         }
         if let legacyData = readData(account: legacyProfileAccount),

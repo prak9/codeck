@@ -819,9 +819,8 @@ final class ShellStore: NSObject, ObservableObject {
             isSwitchingVPN = false
             vpnStillActiveWarning = nil
             unreachableError = nil
-            Task {
-                await urlSession.reset()
-                activateCurrentServer(allowAutoVPN: false)
+            if let active = profile {
+                Task { await reconnectAfterVPNReturn(for: active) }
             }
         }
     }
@@ -911,13 +910,61 @@ final class ShellStore: NSObject, ObservableObject {
                   let active = profile else {
                 return
             }
-            connectionStatusText = "已返回 Codeck，正在连接「\(active.displayName)」…"
-            showNotice("正在重新连接「\(active.displayName)」…")
-            await urlSession.reset()
-            try? await Task.sleep(nanoseconds: 800_000_000)
-            guard active.id == activeProfileId else { return }
-            activateCurrentServer(allowAutoVPN: false)
+            await reconnectAfterVPNReturn(for: active)
         }
+    }
+
+    /// Reconnects smoothly after returning from Alilang / `alivpn` Shortcut. Retries reachability
+    /// up to 4 times (~4.2s total) so a brief VPN routing/DNS settle delay never shows a false error.
+    private func reconnectAfterVPNReturn(for active: ServerProfile) async {
+        pollTask?.cancel()
+        activationGeneration += 1
+        let gen = activationGeneration
+        cookiesReady = false
+        activeCookies = []
+        unreachableError = nil
+        vpnStillActiveWarning = nil
+        lastTLSFailedWithoutChallenge = false
+        connectionStatusText = "已返回 Codeck，正在连接「\(active.displayName)」…"
+        showNotice("已返回 Codeck，正在连接「\(active.displayName)」…")
+        await urlSession.reset()
+
+        let delays: [UInt64] = [600_000_000, 1_100_000_000, 1_200_000_000, 1_300_000_000]
+        var lastUnreachableReason = "连接超时"
+        for (idx, delay) in delays.enumerated() {
+            try? await Task.sleep(nanoseconds: delay)
+            guard gen == activationGeneration, active.id == activeProfileId else { return }
+            if idx > 0 {
+                connectionStatusText = "正在等待 VPN 内网就绪（第 \(idx + 1)/\(delays.count) 次检测）…"
+            }
+            let probe = await probeReachability(for: active)
+            guard gen == activationGeneration, active.id == activeProfileId else { return }
+            switch probe {
+            case .reachable:
+                serverReachable = true
+                connectionStatusText = "正在建立安全连接…"
+                await syncCookiesAndLoad(for: active, generation: gen)
+                await checkForUpdates(force: false)
+                guard gen == activationGeneration, active.id == activeProfileId, !isSwitchingVPN else { return }
+                startBackgroundPoll()
+                return
+            case .untrustedCertificate(let cert):
+                serverReachable = true
+                pendingCertChallenge = PendingCertChallenge(profileId: active.id, cert: cert)
+                return
+            case .tlsError(let reason):
+                serverReachable = true
+                let label = active.activeVPNConfig?.displayLabel ?? "VPN"
+                unreachableError = "已连通内网（\(label) 无需重连），但 TLS 证书校验失败：\(reason)"
+                return
+            case .unreachable(let reason):
+                lastUnreachableReason = reason
+            }
+        }
+        guard gen == activationGeneration, active.id == activeProfileId else { return }
+        serverReachable = false
+        let label = active.activeVPNConfig?.displayLabel ?? "VPN"
+        unreachableError = "未能连通「\(active.displayName)」（\(lastUnreachableReason)），请确认 \(label) 已连接成功。"
     }
 
     // MARK: - Lightweight Inbox Notifications & Release Check

@@ -117,11 +117,10 @@ jobs:
           now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
           notes = custom_notes or (
-              f"Codeck iOS v{version} (Build {build}) · 修复关闭 Shadowrocket 时直接退回桌面的问题\n"
-              "- 根因修复：将默认与历史已保存的 shadowrocket://close 全面迁移为 shadowrocket://disconnect?x-success=codeck://vpn-connect（去掉 autoclose=true）；避免 Shadowrocket 收到 close 指令后直接退回桌面导致看似 Codeck 退出\n"
-              "- 返回 Codeck 后静默轮询最长 4.5 秒验证旧 VPN 隧道与 127.0.0.1 代理真正关闭，再自动拉起阿里 VPN（alilang://vpn/intranet）\n"
-              "- 若检测到旧 VPN 仍未关闭（例如开启了按需连接），停留在 Codeck 页面不贸然跳转阿里郎，并提供「打开 Shadowrocket 手动关闭」（使用 shadowrocket://open，绝不退回桌面）与「直接连接阿里 VPN」按钮\n"
-              "- 延续「快捷指令全自动」预设与切换期间暂停后台轮询防唤醒"
+              f"Codeck iOS v{version} (Build {build}) · 默认串联 alivpn 快捷指令实现全自动切换与返回\n"
+              "- 将阿里 VPN 默认目标链接升级为 shortcuts://run-shortcut?name=alivpn（首次启动自动一次性迁移已保存的 alilang://vpn/intranet 配置，无需手动修改）\n"
+              "- 返回 Codeck（无论是通过 codeck://reload 还是快捷指令切回 App）新增 4 次平滑探测重试，避免阿里郎隧道刚建立时路由/DNS 晚半秒就绪导致误报离线\n"
+              "- 延续先通过 shadowrocket://disconnect 彻底断连并验证再拉起 alivpn 的零冲突切换流程，并提供「小火箭+alivpn」「仅 alivpn」「直连 alilang」三个快捷预设"
           )
 
           current_entry = {
