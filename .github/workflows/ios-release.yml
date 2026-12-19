@@ -117,10 +117,10 @@ jobs:
           now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
           notes = custom_notes or (
-              f"Codeck iOS v{version} (Build {build}) · 一键直通 alivpn 快捷指令全自动切换与返回\n"
-              "- 根因修复：默认与一次性升级迁移自动清空脆弱的 shadowrocket://disconnect 中间跳转，直接运行 shortcuts://run-shortcut?name=alivpn，避免小火箭后台被挂起时 URL Scheme 失效卡住第二步\n"
-              "- 支持切服务器或后台回前台发现未连内网时自动触发 alivpn（带 30 秒防循环冷却）\n"
-              "- 返回 Codeck 后去重防抖并自动平滑重试最多 5 次（约 6 秒）等待阿里郎内网路由与 DNS 就绪"
+              f"Codeck iOS v{version} (Build {build}) · 内置两段式断小火箭 + 串联 alivpn 快捷指令全自动返回\n"
+              "- 内置两段式自动断开 Shadowrocket：先发 shadowrocket://disconnect?x-success=codeck://vpn-connect；若 2.5 秒内未断开（如小火箭刚冷启动未响应）自动补发 shadowrocket://close?x-success=codeck://vpn-connect，不退桌面\n"
+              "- 严格双重断连校验：必须连续 2 次确认 127.0.0.1 代理与 VPN 隧道同时下线，才自动拉起你的 alivpn 快捷指令（仅需保留 4/5/6 步：连阿里郎 → 等待 → 返回 Codeck）\n"
+              "- 升级后自动一次性迁移已保存的阿里服务器为「内置断小火箭 + alivpn」组合，返回 Codeck 后平滑重试 5 次直至内网就绪"
           )
 
           current_entry = {

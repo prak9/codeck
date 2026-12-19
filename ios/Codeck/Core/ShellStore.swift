@@ -142,7 +142,7 @@ final class ShellStore: NSObject, ObservableObject {
     }()
 
     private enum PendingVPNStep {
-        case awaitingConnect(profileId: UUID, config: ServerVPNConfig, beforeSnapshot: VPNSnapshot, startedAt: Date)
+        case awaitingConnect(profileId: UUID, config: ServerVPNConfig, beforeSnapshot: VPNSnapshot, attempt: Int, startedAt: Date)
         case launchingConnect(profileId: UUID)
         case awaitingReturn(profileId: UUID, config: ServerVPNConfig, startedAt: Date)
     }
@@ -720,6 +720,7 @@ final class ShellStore: NSObject, ObservableObject {
                 profileId: target.id,
                 config: config,
                 beforeSnapshot: beforeSnapshot,
+                attempt: preferManualOpen ? 2 : 1,
                 startedAt: Date()
             )
             let opened = await VPNHelper.openExternalURL(disconnectURL)
@@ -864,7 +865,7 @@ final class ShellStore: NSObject, ObservableObject {
     private func advancePendingVPNStepIfNeeded(fromURLCallback: Bool) async {
         guard let step = pendingVPNStep else { return }
         switch step {
-        case .awaitingConnect(let profileId, let config, let beforeSnapshot, let startedAt):
+        case .awaitingConnect(let profileId, let config, let beforeSnapshot, let attempt, let startedAt):
             guard fromURLCallback || didEnterBackgroundForVPN else { return }
             didEnterBackgroundForVPN = false
             pollTask?.cancel()
@@ -880,33 +881,61 @@ final class ShellStore: NSObject, ObservableObject {
                 return
             }
 
-            // Wait up to 4.5s (without firing network traffic) for iOS NetworkExtension to finish
-            // tearing down the previous VPN tunnel so Alilang won't reject the connection.
-            connectionStatusText = "正在确认旧 VPN 已完全断开…"
-            var disconnected = VPNHelper.didDisconnect(before: beforeSnapshot, after: VPNHelper.vpnSnapshot())
-            if !disconnected {
-                for _ in 0..<18 {
+            // Silently verify old VPN teardown (zero network traffic so On-Demand won't re-trigger).
+            // Require 2 consecutive confirmed-off checks (250ms apart) to avoid transient flickers.
+            // Stage 1 (`disconnect`) waits up to 2.5s; if Shadowrocket was cold and didn't disconnect,
+            // automatically escalate to Stage 2 (`close?x-success=codeck://vpn-connect`) while warm!
+            connectionStatusText = attempt == 1
+                ? "正在确认 Shadowrocket 已完全断开…"
+                : "正在二次确认 Shadowrocket 已断开…"
+            let maxChecks = (attempt == 1) ? 10 : 18
+            var consecutiveOff = 0
+            var disconnected = false
+            for idx in 0..<maxChecks {
+                if idx > 0 {
                     try? await Task.sleep(nanoseconds: 250_000_000)
-                    guard case .launchingConnect(let currentId) = pendingVPNStep, currentId == profileId else { return }
-                    if VPNHelper.didDisconnect(before: beforeSnapshot, after: VPNHelper.vpnSnapshot()) {
+                }
+                guard case .launchingConnect(let currentId) = pendingVPNStep, currentId == profileId else { return }
+                if VPNHelper.didDisconnect(before: beforeSnapshot, after: VPNHelper.vpnSnapshot()) {
+                    consecutiveOff += 1
+                    if consecutiveOff >= 2 {
                         disconnected = true
                         break
                     }
+                } else {
+                    consecutiveOff = 0
                 }
             }
             guard case .launchingConnect(let currentId) = pendingVPNStep, currentId == profileId else { return }
 
             if !disconnected {
+                if attempt == 1,
+                   let stage2URL = VPNHelper.secondaryShadowrocketDisconnectURL(for: config.trimmedDisconnectURL) {
+                    connectionStatusText = "Shadowrocket 尚未断开，正在自动执行二次断开…"
+                    showNotice("正在自动二次断开 Shadowrocket…")
+                    didEnterBackgroundForVPN = false
+                    pendingVPNStep = .awaitingConnect(
+                        profileId: profileId,
+                        config: config,
+                        beforeSnapshot: beforeSnapshot,
+                        attempt: 2,
+                        startedAt: Date()
+                    )
+                    let openedStage2 = await VPNHelper.openExternalURL(stage2URL)
+                    if openedStage2 {
+                        return
+                    }
+                }
                 pendingVPNStep = nil
                 isSwitchingVPN = false
-                let msg = "检测到旧 VPN（Shadowrocket）仍未断开，此时直接连接 \(config.displayLabel) 会被拒绝。\n请先在 Shadowrocket 中手动关闭开关（若开启了「按需连接」请一并关闭），再返回继续。"
+                let msg = "检测到旧 VPN（Shadowrocket）仍未断开，此时直接连接 \(config.displayLabel) 会被拒绝。\n若小火箭开启了「按需连接」，请点下方打开小火箭手动关闭开关及按需连接后返回。"
                 vpnStillActiveWarning = msg
                 unreachableError = msg
                 return
             }
 
             connectionStatusText = "旧 VPN 已断开，正在跳转至 \(config.displayLabel)…"
-            try? await Task.sleep(nanoseconds: 450_000_000)
+            try? await Task.sleep(nanoseconds: 500_000_000)
             guard case .launchingConnect(let stillId) = pendingVPNStep, stillId == profileId else { return }
             await openConnectVPNURL(for: target, config: config)
 

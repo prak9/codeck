@@ -42,19 +42,20 @@ enum VPNHelper {
     }
 
     /// Returns true once the competing VPN present in `before` has demonstrably torn down:
-    /// either no VPN/proxy remains, the local proxy (Shadowrocket) turned off, or at least one
-    /// active tunnel interface disappeared (tolerant of persistent system `utun` interfaces).
+    /// - If `after` has no active VPN interfaces AND no active local proxy -> true.
+    /// - Otherwise (e.g., an unrelated OS `utun` persists), require BOTH:
+    ///   (1) if `before` had a local proxy (Shadowrocket 127.0.0.1), `after` must NOT have one;
+    ///   (2) if `before` had VPN tunnel interfaces, at least one interface must have disappeared.
     static func didDisconnect(before: VPNSnapshot, after: VPNSnapshot) -> Bool {
         if !before.isActive || !after.isActive {
             return true
         }
-        if before.hasLocalProxy && !after.hasLocalProxy {
-            return true
+        let proxyCleared = !before.hasLocalProxy || !after.hasLocalProxy
+        let ifaceDropped = before.vpnInterfaces.isEmpty || after.vpnInterfaces.isStrictSubset(of: before.vpnInterfaces)
+        if before.hasLocalProxy && !before.vpnInterfaces.isEmpty {
+            return proxyCleared && ifaceDropped
         }
-        if !before.vpnInterfaces.isEmpty && after.vpnInterfaces.isStrictSubset(of: before.vpnInterfaces) {
-            return true
-        }
-        return false
+        return proxyCleared && ifaceDropped && (before.hasLocalProxy || !before.vpnInterfaces.isEmpty)
     }
 
     private static func dictHasActiveProxy(_ dict: [String: Any]) -> Bool {
@@ -140,6 +141,24 @@ enum VPNHelper {
             return components.url ?? base
         }
         return base
+    }
+
+    /// Secondary Shadowrocket disconnect URL (`shadowrocket://close?x-success=codeck://vpn-connect`,
+    /// WITHOUT `autoclose=true`) used automatically as Stage 2 if Stage 1 (`disconnect`) did not
+    /// tear down the tunnel (e.g., when Shadowrocket was cold-started from suspension).
+    static func secondaryShadowrocketDisconnectURL(
+        for disconnectRaw: String,
+        callbackURL: String = "codeck://vpn-connect"
+    ) -> URL? {
+        guard let base = parseURL(disconnectRaw),
+              base.scheme?.lowercased() == "shadowrocket" else {
+            return nil
+        }
+        var components = URLComponents()
+        components.scheme = "shadowrocket"
+        components.host = "close"
+        components.queryItems = [URLQueryItem(name: "x-success", value: callbackURL)]
+        return components.url
     }
 
     /// Opens Shadowrocket UI cleanly (without `close`/`autoclose`/`x-success`) when automatic
