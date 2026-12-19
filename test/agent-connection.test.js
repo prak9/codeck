@@ -2151,3 +2151,170 @@ test('AGY V2 delta stream pushes full snapshot with deliveryConfirmations when q
 
   socket.close();
 });
+
+test('AGY prioritizes a proven-received resend over an unreceived prior receipt and retires superseded duplicates', async () => {
+  const agy = new FakeBackend('agy');
+  let sendCount = 0;
+  const hub = new AgentHub(new AgentRegistry({ agy }, {
+    sendTmuxMessage: async () => (++sendCount === 1 ? {} : { inputReceived: true }),
+  }));
+  const socket = new FakeSocket();
+  hub.handleConnection(socket);
+  const target = { provider: 'agy', threadId: 'c60ba95d-2835-453d-a440-f2a7317aaa00', tmuxSession: 'skills' };
+  const request = async (id, type, payload = {}) => {
+    send(socket, { id, type, ...target, ...payload });
+    await waitFor(() => socket.sent.some(message => message.id === id));
+    const reply = socket.sent.find(message => message.id === id);
+    assert.equal(reply.ok, true, reply.error);
+    return reply.result.thread;
+  };
+  const pending = thread => thread.turns.flatMap(turn => turn.items).filter(item => item.delivery);
+  const text = '这篇文章思想是否值得吸收：https://x.com/claudedevs/status/2133677663692947473';
+  agy.turns = [{
+    id: '206',
+    items: [
+      { id: 'agy-step-206', type: 'userMessage', content: [{ type: 'text', text: '旧问题' }] },
+      { id: 'agy-step-323', type: 'agentMessage', text: '旧回答' },
+    ],
+  }];
+  const base = { baselineVersion: 2, baselineTurnId: '206', baselineUserMessageId: 'agy-step-206', baselineLastItemId: 'agy-step-323' };
+  await request(1, 'sendSessionMessage', { commandId: 'cmd-unreceived', text, ...base, baselineMatchingTextCount: 0 });
+  await request(2, 'sendSessionMessage', { commandId: 'cmd-received', text, ...base, baselineMatchingTextCount: 1 });
+
+  // Only one actual copy arrives in AGY. The proven-received resend (cmd-received) must claim it
+  // instead of being stranded behind the unreceived attempt.
+  agy.turns.push({
+    id: '324',
+    items: [
+      { id: 'agy-step-324', type: 'userMessage', content: [{ type: 'text', text }] },
+      { id: 'agy-step-383', type: 'agentMessage', text: '值得吸收' },
+    ],
+  });
+  const afterMatch = await request(3, 'openThread');
+  assert.deepEqual(afterMatch.deliveryConfirmations, [{ commandId: 'cmd-received', itemId: 'agy-step-324' }]);
+  assert.deepEqual(pending(afterMatch).map(i => i.delivery.commandId), ['cmd-unreceived']);
+  assert.equal(pending(afterMatch)[0].delivery.status, 'accepted');
+
+  // Once a subsequent turn is answered and another turn starts, the superseded duplicate retires cleanly.
+  agy.turns.push({
+    id: '384',
+    items: [
+      { id: 'agy-step-384', type: 'userMessage', content: [{ type: 'text', text: '继续提炼方案' }] },
+      { id: 'agy-step-429', type: 'agentMessage', text: '重构方案如下' },
+    ],
+  });
+  agy.turns.push({
+    id: '430',
+    items: [{ id: 'agy-step-430', type: 'userMessage', content: [{ type: 'text', text: '确认' }] }],
+  });
+  const retired = await request(4, 'openThread');
+  assert.deepEqual(pending(retired), []);
+  assert.deepEqual(retired.dismissedDeliveryIds, ['cmd-unreceived']);
+  socket.close();
+});
+
+test('AGY retires a stranded received non-progress duplicate once later turns complete, and retires scrolled-out anchors', async () => {
+  const agy = new FakeBackend('agy');
+  const hub = new AgentHub(new AgentRegistry({ agy }, { sendTmuxMessage: async () => ({ inputReceived: true }) }));
+  const socket = new FakeSocket();
+  hub.handleConnection(socket);
+  const target = { provider: 'agy', threadId: 'c60ba95d-2835-453d-a440-f2a7317aaa00', tmuxSession: 'skills' };
+  const request = async (id, type, payload = {}) => {
+    send(socket, { id, type, ...target, ...payload });
+    await waitFor(() => socket.sent.some(message => message.id === id));
+    const reply = socket.sent.find(message => message.id === id);
+    assert.equal(reply.ok, true, reply.error);
+    return reply.result.thread;
+  };
+  const pending = thread => thread.turns.flatMap(turn => turn.items).filter(item => item.delivery).map(i => i.delivery.commandId);
+  const text = '分析这篇文章';
+  agy.turns = [{ id: '206', createdAt: 1_000, items: [{ id: 'agy-step-206', type: 'userMessage', content: [{ type: 'text', text: 'start' }] }] }];
+  await request(1, 'sendSessionMessage', {
+    commandId: 'cmd-stranded', text, baselineVersion: 2,
+    baselineTurnId: '206', baselineUserMessageId: 'agy-step-206', baselineMatchingTextCount: 1,
+  });
+  agy.turns.push(
+    { id: '324', createdAt: 2_000, items: [{ id: 'agy-step-324', type: 'userMessage', content: [{ type: 'text', text }] }, { id: 'agy-step-383', type: 'agentMessage', text: 'done' }] },
+    { id: '384', createdAt: 3_000, items: [{ id: 'agy-step-384', type: 'userMessage', content: [{ type: 'text', text: 'next 1' }] }, { id: 'agy-step-429', type: 'agentMessage', text: 'reply 1' }] },
+    { id: '430', createdAt: 4_000, items: [{ id: 'agy-step-430', type: 'userMessage', content: [{ type: 'text', text: 'next 2' }] }] },
+  );
+  const cleaned = await request(2, 'openThread');
+  assert.deepEqual(pending(cleaned), []);
+  assert.deepEqual(cleaned.dismissedDeliveryIds, ['cmd-stranded']);
+
+  // Stale-tab protection: pre-existing turns with createdAt < receipt.createdAt must NOT retire a fresh send,
+  // whereas 2+ post-send answered turns + a 3rd post-send turn (or anchor scrolling out of window) DO retire it.
+  const now = Date.now();
+  agy.turns = [
+    { id: '100', createdAt: now - 60_000, items: [{ id: 'u-100', type: 'userMessage', content: [{ type: 'text', text: 'old anchor' }] }] },
+    { id: '101', createdAt: now - 40_000, items: [{ id: 'u-101', type: 'userMessage', content: [{ type: 'text', text: 'pre 1' }] }, { id: 'a-101', type: 'agentMessage', text: 'r1' }] },
+    { id: '102', createdAt: now - 20_000, items: [{ id: 'u-102', type: 'userMessage', content: [{ type: 'text', text: 'pre 2' }] }, { id: 'a-102', type: 'agentMessage', text: 'r2' }] },
+    { id: '103', createdAt: now - 10_000, items: [{ id: 'u-103', type: 'userMessage', content: [{ type: 'text', text: 'pre 3' }] }] },
+  ];
+  await request(3, 'sendSessionMessage', {
+    commandId: 'cmd-stale-tab', text: 'fresh prompt', baselineVersion: 2,
+    baselineTurnId: '100', baselineUserMessageId: 'u-100', baselineMatchingTextCount: 0,
+  });
+  assert.deepEqual(pending(await request(4, 'openThread')), ['cmd-stale-tab'], 'pre-existing turns must not dismiss a fresh stale-tab send');
+
+  // Now 2 full post-send turns complete and a 3rd starts (e.g. fresh prompt was cancelled/edited).
+  const afterSend = Date.now() + 5_000;
+  agy.turns.push(
+    { id: '104', createdAt: afterSend, items: [{ id: 'u-104', type: 'userMessage', content: [{ type: 'text', text: 'other 1' }] }, { id: 'a-104', type: 'agentMessage', text: 'ok 1' }] },
+    { id: '105', createdAt: afterSend + 10_000, items: [{ id: 'u-105', type: 'userMessage', content: [{ type: 'text', text: 'other 2' }] }, { id: 'a-105', type: 'agentMessage', text: 'ok 2' }] },
+    { id: '106', createdAt: afterSend + 20_000, items: [{ id: 'u-106', type: 'userMessage', content: [{ type: 'text', text: 'other 3' }] }] },
+  );
+  const cancelledCleaned = await request(5, 'openThread');
+  assert.deepEqual(pending(cancelledCleaned), []);
+  assert.ok(cancelledCleaned.dismissedDeliveryIds.includes('cmd-stale-tab'));
+
+  // Anchor previously seen in-window then scrolled out of truncated window retires cleanly.
+  await request(6, 'sendSessionMessage', {
+    commandId: 'cmd-windowed', text: 'will scroll out', baselineVersion: 2,
+    baselineTurnId: '106', baselineUserMessageId: 'u-106', baselineMatchingTextCount: 0,
+  });
+  assert.deepEqual(pending(await request(7, 'openThread')), ['cmd-windowed']);
+  const origOpen = agy.openThread.bind(agy);
+  agy.openThread = async (threadId, options) => ({
+    thread: {
+      id: threadId, truncated: true, oldestTurnId: '200',
+      turns: [
+        { id: '200', createdAt: afterSend + 100_000, items: [{ id: 'u-200', type: 'userMessage', content: [{ type: 'text', text: 'later A' }] }, { id: 'a-200', type: 'agentMessage', text: 'done A' }] },
+        { id: '201', createdAt: afterSend + 110_000, items: [{ id: 'u-201', type: 'userMessage', content: [{ type: 'text', text: 'later B' }] }] },
+      ],
+    },
+  });
+  const scrolledOut = await request(8, 'openThread');
+  assert.deepEqual(pending(scrolledOut), []);
+  assert.ok(scrolledOut.dismissedDeliveryIds.includes('cmd-windowed'));
+  agy.openThread = origOpen;
+  socket.close();
+});
+
+test('AGY received receipt becomes dismissible after wait timeout without losing received status', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const feed = new FakeSnapshotFeed(), agy = new FakeBackend('agy');
+  const hub = new AgentHub(new AgentRegistry({ agy }, { sendTmuxMessage: async () => ({ inputReceived: true }) }), { threadFeed: feed });
+  const socket = new FakeSocket();
+  hub.handleConnection(socket, { streamVersion: 2 });
+  const target = { provider: 'agy', threadId: 'conversation', tmuxSession: 'skills' };
+  agy.turns = [{ id: 'turn', items: [{ id: 'anchor', type: 'userMessage', content: 'start' }] }];
+  send(socket, {
+    id: 1, type: 'sendSessionMessage', ...target, commandId: 'cmd-received-stale', text: 'work',
+    baselineVersion: 2, baselineUserMessageId: 'anchor', baselineTurnId: 'turn', baselineMatchingTextCount: 0,
+  });
+  await new Promise(setImmediate);
+  assert.equal(socket.sent.find(m => m.id === 1)?.ok, true);
+  const publish = sequence => feed.publish(target, {
+    kind: 'snapshot', sequence, epoch: 'test', snapshot: { thread: { id: target.threadId, turns: agy.turns } },
+  });
+  const latestDelivery = () => socket.sent.findLast(m => m.type === 'threadSnapshot').thread.turns.at(-1).items[0].delivery;
+  publish(1);
+  assert.equal(latestDelivery().status, 'received');
+  assert.equal(latestDelivery().dismissible, undefined);
+  t.mock.timers.tick(60_001);
+  publish(2);
+  assert.equal(latestDelivery().status, 'received');
+  assert.equal(latestDelivery().dismissible, true);
+  socket.close();
+});

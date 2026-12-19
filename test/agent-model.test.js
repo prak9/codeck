@@ -914,6 +914,43 @@ test('repeated accepted messages reconcile one at a time in transcript order', (
   assert.equal(bothActual.turns.some((turn) => turn.deliveryOnly), false);
 });
 
+test('userMessageDeliveryBaseline ignores unknown and unconfirmed prior deliveries on retry', () => {
+  const anchor = normalizeAgentThread('agy', {
+    id: 'skills-id',
+    turns: [{ id: '206', items: [{ id: 'agy-step-206', type: 'userMessage', content: [{ type: 'text', text: 'prev' }] }] }],
+  });
+  const text = '这篇文章思想是否值得吸收：https://x.com/claudedevs/status/2133677663692947473';
+  const unconfirmed = applyAcceptedUserMessage(anchor, {
+    commandId: 'cmd-unconfirmed', text, ...userMessageDeliveryBaseline(anchor, text),
+    submissionStatus: 'unconfirmed',
+  });
+  assert.equal(userMessageDeliveryBaseline(unconfirmed, text).baselineMatchingTextCount, 0);
+
+  const unknown = {
+    ...anchor,
+    turns: [
+      ...anchor.turns,
+      {
+        id: 'delivery-turn:cmd-unknown', status: 'completed', deliveryOnly: true,
+        items: [{
+          id: 'delivery:cmd-unknown', type: 'userMessage', content: [{ type: 'text', text }],
+          delivery: {
+            status: 'unknown', commandId: 'cmd-unknown', baselineVersion: 2,
+            baselineUserMessageId: 'agy-step-206', baselineTurnId: '206', baselineMatchingTextCount: 0,
+          },
+        }],
+      },
+    ],
+  };
+  assert.equal(userMessageDeliveryBaseline(unknown, text).baselineMatchingTextCount, 0);
+
+  const received = applyAcceptedUserMessage(anchor, {
+    commandId: 'cmd-received', text, ...userMessageDeliveryBaseline(anchor, text),
+    inputReceived: true,
+  });
+  assert.equal(userMessageDeliveryBaseline(received, text).baselineMatchingTextCount, 1);
+});
+
 test('a sparse server echo cannot erase the stable delivery anchor', () => {
   const base = normalizeAgentThread('codex', {
     id: 'thread-1',

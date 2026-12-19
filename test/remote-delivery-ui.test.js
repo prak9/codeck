@@ -288,3 +288,26 @@ test('AGY client refresh settles coalesced newline-joined user messages without 
     ['delivery:cmd-2'],
   );
 });
+
+test('AGY received delivery exposes a manual dismiss control once stale and the session is idle', () => {
+  const makeNode = (status, dismissible) => {
+    const state = { provider: 'agy', thread: { id: 'skills-id', tmux: { name: 'skills', status } } };
+    const context = vm.createContext({
+      state, autonomyDisplayText, userMessageText: () => 'hello',
+      dismissDelivery() {},
+      element: (tag, className, text) => ({
+        tag, className, text, children: [], listeners: [],
+        append(node) { this.children.push(node); },
+        addEventListener(type, fn) { this.listeners.push({ type, fn }); },
+      }),
+    });
+    load(context, 'itemNode');
+    return context.itemNode({
+      id: 'delivery:cmd-1', type: 'userMessage',
+      delivery: { status: 'received', commandId: 'cmd-1', ...(dismissible ? { dismissible: true } : {}) },
+    });
+  };
+  assert.equal(makeNode('done', false).children.some(child => child.className === 'delivery-dismiss'), false);
+  assert.equal(makeNode('working', true).children.some(child => child.className === 'delivery-dismiss'), false);
+  assert.equal(makeNode('done', true).children.some(child => child.className === 'delivery-dismiss'), true);
+});

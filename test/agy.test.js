@@ -87,7 +87,28 @@ test('AGY history pages preserve public errors in order and keep internal retrie
     assert.equal(older.truncated, false);
     assert.deepEqual(older.turns[0].items.map(i => i.text || i.content[0].text), ['A','E','B']);
     assert.notEqual(older.turns[0].status, 'failed', 'a subsequent public reply supersedes the failure');
+    assert.equal(latest.turns[0].createdAt, undefined);
     assert.throws(() => backend.openThread('../other'), /无效/);
+  } finally { await fs.rm(root, { recursive: true, force: true }); }
+});
+
+test('AGY history extracts step_type=14 creation timestamps from protobuf metadata', async () => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const { AgyAgentBackend } = await import('../src/agy-agent-backend.js');
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'codeck-agy-ts-'));
+  const id = '22222222-3333-4444-5555-666666666666';
+  try {
+    const db = new DatabaseSync(path.join(root, id + '.db'));
+    try {
+      db.exec('CREATE TABLE steps(idx INTEGER PRIMARY KEY,step_type INTEGER,step_format INTEGER,step_payload BLOB)');
+      // field 5 (metadata) -> field 1 (Timestamp: seconds=1797666042, nanos=88466520) + field 19 -> field 2 "A"
+      const payload = Buffer.from('2a0d0a0b08fae998d90610d8c8972a9a0103120141', 'hex');
+      db.prepare('INSERT INTO steps VALUES(0,14,0,?)').run(payload);
+    } finally { db.close(); }
+    const backend = new AgyAgentBackend(root);
+    const { thread } = backend.openThread(id, { turnLimit: 5 });
+    assert.equal(thread.turns.length, 1);
+    assert.equal(thread.turns[0].createdAt, 1797666042088);
   } finally { await fs.rm(root, { recursive: true, force: true }); }
 });
 

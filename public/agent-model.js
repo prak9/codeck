@@ -319,6 +319,8 @@ export function userMessageDeliveryBaseline(thread, text) {
     item.delivery?.baselineVersion === 2
     && item.delivery.baselineUserMessageId === baselineUserMessageId
     && item.delivery.baselineTurnId === baselineTurnId
+    && item.delivery.status !== 'unknown'
+    && item.delivery.submissionStatus !== 'unconfirmed'
     && userMessageText(item) === text
   )).length;
   const lastItem = asArray(thread?.turns).filter(turn => !turn.deliveryOnly && !turn.localOnly)

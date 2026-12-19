@@ -121,16 +121,67 @@ function sessionMessageReceiptResolved(thread, receipt) {
     && usersAfterDeliveryBaseline(thread, receipt) === null;
 }
 
-function supersededAgyProgressCheck(thread, receipt) {
-  if (receipt.provider !== 'agy' || !isProgressPrompt(receipt.text) || !(receipt.baselineMatchingTextCount > 0)
-    || !(receipt.baselineUserMessageId || receipt.baselineTurnId)
+function turnHasAgentReply(turn) {
+  return Array.isArray(turn?.items) && turn.items.some(item => (
+    (item.type === 'agentMessage' && item.text?.trim())
+    || item.type === 'agentError'
+  ));
+}
+
+function rebalanceAgyReceiptOrdinals(receipts) {
+  const groups = new Map();
+  for (const receipt of receipts) {
+    if (receipt.baselineVersion !== 2) continue;
+    const key = JSON.stringify([receipt.baselineUserMessageId || null, receipt.baselineTurnId || null, receipt.text]);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(receipt);
+  }
+  for (const group of groups.values()) {
+    if (group.length < 2) continue;
+    const received = group.filter(receipt => receipt.inputReceived);
+    const unreceived = group.filter(receipt => !receipt.inputReceived);
+    if (!received.length || !unreceived.length) continue;
+    const ordinals = group.map(receipt => receipt.baselineMatchingTextCount).sort((a, b) => a - b);
+    const ordered = [...received, ...unreceived];
+    for (let i = 0; i < ordered.length; i += 1) {
+      ordered[i].baselineMatchingTextCount = ordinals[i];
+    }
+  }
+}
+
+function supersededAgyReceipt(thread, receipt) {
+  if (receipt.provider !== 'agy' || !(receipt.baselineUserMessageId || receipt.baselineTurnId)
     || thread.historyLoading || thread.historyError || thread.historyStale) return false;
-  let answered = false;
-  for (const { item, turn } of usersAfterDeliveryBaseline(thread, receipt) || []) {
-    if (userMessageMatchCount('agy', userMessageText(item), receipt.text) > 0) {
-      answered ||= turn.items.some(reply => reply.type === 'agentMessage' && reply.text?.trim());
-    } else if (answered) {
-      return true;
+  const after = usersAfterDeliveryBaseline(thread, receipt);
+  if (after === null) {
+    if (!thread.truncated || !Array.isArray(thread.turns) || thread.turns.length < 2) return false;
+    const oldestCreatedAt = thread.turns[0]?.createdAt;
+    const windowMovedPast = Boolean(receipt.anchorSeenInWindow)
+      || (!receipt.restored && Number.isSafeInteger(oldestCreatedAt)
+        && Number.isSafeInteger(receipt.createdAt) && oldestCreatedAt > receipt.createdAt);
+    return windowMovedPast && thread.turns.some(turnHasAgentReply);
+  }
+  let answeredMatch = false;
+  let answeredNonMatchAfterMatch = false;
+  let postSendAnsweredNonMatch = 0;
+  for (const { item, turn } of after) {
+    const matched = userMessageMatchCount('agy', userMessageText(item), receipt.text) > 0;
+    if (matched) {
+      answeredMatch ||= turnHasAgentReply(turn);
+      continue;
+    }
+    if (receipt.baselineMatchingTextCount > 0 && answeredMatch) {
+      if (isProgressPrompt(receipt.text)) return true;
+      if (answeredNonMatchAfterMatch) return true;
+      answeredNonMatchAfterMatch ||= turnHasAgentReply(turn);
+    } else if (receipt.baselineMatchingTextCount === 0) {
+      const afterSend = receipt.restored
+        || !Number.isSafeInteger(turn.createdAt)
+        || !Number.isSafeInteger(receipt.createdAt)
+        || turn.createdAt > receipt.createdAt;
+      if (!afterSend) continue;
+      if (postSendAnsweredNonMatch >= 2) return true;
+      if (turnHasAgentReply(turn)) postSendAnsweredNonMatch += 1;
     }
   }
   return false;
@@ -151,6 +202,7 @@ function sessionMessageReceiptItem(receipt) {
       ...(receipt.baselineLastItemId ? { baselineLastItemId: receipt.baselineLastItemId } : {}),
       baselineMatchingTextCount: receipt.baselineMatchingTextCount,
       ...(receipt.inputWasQueued ? { inputWasQueued: true } : {}),
+      ...(receipt.dismissible ? { dismissible: true } : {}),
     },
   };
 }
@@ -956,13 +1008,15 @@ export class AgentHub {
     while (this.sessionMessageReceipts.size >= SESSION_MESSAGE_RECEIPT_LIMIT) {
       this.sessionMessageReceipts.delete(this.sessionMessageReceipts.keys().next().value);
     }
-    const stored = { provider, ...receipt, expiresAt: Date.now() + SESSION_MESSAGE_RECEIPT_TTL_MS };
+    const now = Date.now();
+    const stored = { provider, createdAt: now, ...receipt, expiresAt: now + SESSION_MESSAGE_RECEIPT_TTL_MS };
     this.sessionMessageReceipts.set(receipt.commandId, stored);
     this.#markReceiptSubscriptionsDirty(provider, receipt.threadId);
-    if (provider === 'agy' && !stored.inputReceived && !stored.confirmationTimedOut) {
+    if (provider === 'agy' && !stored.confirmationTimedOut && !stored.dismissible) {
       setTimeout(() => {
         if (this.sessionMessageReceipts.get(stored.commandId) !== stored) return;
-        stored.confirmationTimedOut = true;
+        if (stored.inputReceived) stored.dismissible = true;
+        else stored.confirmationTimedOut = true;
         this.#markReceiptSubscriptionsDirty(provider, stored.threadId);
         this.#invalidateThreadSubscription({ provider, threadId: stored.threadId, tmuxSession: stored.tmuxSession });
       }, AGY_CONFIRMATION_WAIT_MS).unref();
@@ -974,9 +1028,19 @@ export class AgentHub {
     let thread = result?.thread;
     if (!thread) return result;
     this.#pruneSessionMessageReceipts();
-    const pending = [];
+    const targetReceipts = [];
     for (const [commandId, receipt] of this.sessionMessageReceipts) {
       if (receipt.provider !== provider || receipt.threadId !== threadId) continue;
+      targetReceipts.push([commandId, receipt]);
+    }
+    if (provider === 'agy' && targetReceipts.length > 1) {
+      rebalanceAgyReceiptOrdinals(targetReceipts.map(([, receipt]) => receipt));
+    }
+    const pending = [];
+    for (const [commandId, receipt] of targetReceipts) {
+      if (provider === 'agy' && usersAfterDeliveryBaseline(thread, receipt) !== null) {
+        receipt.anchorSeenInWindow = true;
+      }
       if (sessionMessageReceiptResolved(thread, receipt)) {
         if (provider === 'agy') {
           const matched = matchingUserAfterDeliveryBaseline(thread, {
@@ -993,7 +1057,7 @@ export class AgentHub {
           }
         }
         this.sessionMessageReceipts.delete(commandId);
-      } else if (supersededAgyProgressCheck(thread, receipt)) {
+      } else if (supersededAgyReceipt(thread, receipt)) {
         this.#dismissDelivery(provider, threadId, commandId);
       } else {
         if (provider === 'qodercli' && thread.receivedDeliveryIds?.includes(commandId)) receipt.inputReceived = true;

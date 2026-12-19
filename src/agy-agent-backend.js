@@ -36,6 +36,15 @@ function stepField(bytes, wanted, wireType = 2) {
   return null;
 }
 
+function stepCreatedAtMs(bytes) {
+  const metadata = stepField(bytes, 5, 2);
+  const ts = metadata && stepField(metadata, 1, 2);
+  const seconds = ts && stepField(ts, 1, 0);
+  if (!Number.isSafeInteger(seconds) || seconds <= 0) return undefined;
+  const nanos = stepField(ts, 2, 0);
+  return seconds * 1000 + (Number.isSafeInteger(nanos) && nanos > 0 ? Math.floor(nanos / 1_000_000) : 0);
+}
+
 export class AgyAgentBackend extends EventEmitter {
   label = 'Antigravity';
   capabilities = { structuredTranscript: true, directTmuxInput: true, liveEvents: false,
@@ -79,7 +88,10 @@ export class AgyAgentBackend extends EventEmitter {
           const payload = stepField(row.step_payload, user ? 19 : 20);
           const body = payload && stepField(payload, user ? 2 : 1);
           const text = body && Buffer.from(body).toString('utf8');
-          if (user) turns.push({ id: String(row.idx), items: [] });
+          if (user) {
+            const createdAt = stepCreatedAtMs(row.step_payload);
+            turns.push({ id: String(row.idx), ...(createdAt ? { createdAt } : {}), items: [] });
+          }
           if (!text) continue;
           turns.at(-1).items.push(user
             ? { id: itemId, type: 'userMessage', content: [{ type: 'text', text }] }

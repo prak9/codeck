@@ -31,7 +31,7 @@ import {
   turnErrorText,
   userMessageDeliveryBaseline,
   userMessageText,
-} from './agent-model.js?v=57';
+} from './agent-model.js?v=58';
 import { reconcileChildOrder } from './keyed-children.js?v=1';
 import { composerControlState, composerSubmitAction, createComposerRequestGate, draftAfterSuccessfulSend, sessionStatusAfterSend } from './remote-composer.js?v=7';
 import { attachmentMessage, validateAttachmentSelection } from './remote-attachments.js?v=2';
@@ -2047,7 +2047,11 @@ function itemNode(item, turn) {
         ? '提交未确认，可再次发送'
         : '等待 Agent 确认'));
     }
-    if ((item.delivery?.status === 'unknown' || (item.delivery?.status === 'accepted' && item.delivery.submissionStatus === 'unconfirmed')) && item.id?.startsWith('delivery:') && state.thread?.tmux?.name) {
+    if (item.id?.startsWith('delivery:')
+      && (item.delivery?.status === 'unknown'
+        || (item.delivery?.status === 'accepted' && item.delivery.submissionStatus === 'unconfirmed')
+        || (item.delivery?.status === 'received' && item.delivery.dismissible && state.provider === 'agy' && state.thread?.tmux?.status === 'done'))
+      && state.thread?.tmux?.name) {
       const target = { provider: state.provider, threadId: state.thread.id, tmuxSession: state.thread.tmux.name };
       const button = element('button', 'delivery-dismiss', '清除此提示');
       button.type = 'button'; button.title = '只清理未知回执，不重发消息、不删除对话记录';
@@ -2624,12 +2628,12 @@ function renderThread() {
   const existingTurnNodes = new Map([...turnContainer.children]
     .filter((node) => node.dataset.turnId)
     .map((node) => [node.dataset.turnId, node]));
-  const agyWorking = state.provider === 'agy' && state.thread?.tmux?.status === 'working';
+  const agyStatus = state.provider === 'agy' ? (state.thread?.tmux?.status || '') : '';
   const nodes = (state.thread?.turns || []).map((turn) => {
     const node = existingTurnNodes.get(turn.id);
-    if (node?._codeckTurn === turn && (!turn.deliveryOnly || node._codeckAgyWorking === agyWorking)) return node;
+    if (node?._codeckTurn === turn && (!turn.deliveryOnly || node._codeckAgyStatus === agyStatus)) return node;
     const rendered = renderTurn(turn);
-    rendered._codeckAgyWorking = agyWorking;
+    rendered._codeckAgyStatus = agyStatus;
     return rendered;
   });
   // 首帧只带尾部若干轮 (打开 1.2MB 的会话原本要 73ms), 更早的按需再取。
