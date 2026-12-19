@@ -87,8 +87,10 @@ enum VPNHelper {
         return nil
     }
 
-    /// Sanitizes legacy v2.0.5 default `shadowrocket://close?autoclose=true` which bounced back
-    /// before Shadowrocket finished stopping its VPN tunnel.
+    /// Migrates legacy `shadowrocket://close` / `shadowrocket://close?autoclose=true` to
+    /// `shadowrocket://disconnect`. In Shadowrocket, `close` exits/suspends the app straight to
+    /// the iOS Home Screen when invoked without a callback (appearing as if Codeck exited),
+    /// whereas `disconnect` stops the VPN tunnel cleanly.
     static func sanitizeLegacyDisconnectURL(_ raw: String) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let url = parseURL(trimmed),
@@ -98,24 +100,35 @@ enum VPNHelper {
         }
         let host = (components.host ?? "").lowercased()
         guard host == "close" || host == "disconnect" else { return trimmed }
-        let items = components.queryItems ?? []
-        let hasCustomCallback = items.contains { $0.name.lowercased() == "x-success" }
-        let hasAutoclose = items.contains { $0.name.lowercased() == "autoclose" }
-        guard hasAutoclose && !hasCustomCallback else { return trimmed }
-        let remaining = items.filter { $0.name.lowercased() != "autoclose" }
-        components.queryItems = remaining.isEmpty ? nil : remaining
-        return components.url?.absoluteString ?? "shadowrocket://\(host)"
+        let items = (components.queryItems ?? []).filter { $0.name.lowercased() != "autoclose" }
+        components.host = "disconnect"
+        components.queryItems = items.isEmpty ? nil : items
+        return components.url?.absoluteString ?? "shadowrocket://disconnect"
     }
 
-    /// Prepares the disconnect URL without injecting instant bounce-back parameters into
-    /// `shadowrocket://` (instant `autoclose=true&x-success=...` switches back to Codeck before
-    /// iOS NetworkExtension finishes tearing down the tunnel, causing Alilang to reject the switch).
-    /// For Apple Shortcuts `shortcuts://x-callback-url/...`, ensures `x-success=codeck://vpn-connect`
-    /// is present so Shortcuts automatically returns after `设定 VPN` completes.
+    /// Prepares the disconnect URL:
+    /// - For `shadowrocket://disconnect`: attaches `x-success=codeck://vpn-connect` (WITHOUT
+    ///   `autoclose=true`) so Shadowrocket disconnects and returns to Codeck instead of exiting
+    ///   to the Home Screen, while Codeck waits up to 4.5s verifying the tunnel actually dropped.
+    /// - For Apple Shortcuts `shortcuts://x-callback-url/...`: attaches `x-success=codeck://vpn-connect`
+    ///   so Shortcuts automatically returns after `设定 VPN` completes.
     static func prepareDisconnectURL(_ raw: String, callbackURL: String = "codeck://vpn-connect") -> URL? {
         let sanitized = sanitizeLegacyDisconnectURL(raw)
         guard let base = parseURL(sanitized) else { return nil }
         let scheme = base.scheme?.lowercased() ?? ""
+        if scheme == "shadowrocket",
+           var components = URLComponents(url: base, resolvingAgainstBaseURL: false) {
+            let host = (components.host ?? "").lowercased()
+            if host == "disconnect" {
+                var items = (components.queryItems ?? []).filter { $0.name.lowercased() != "autoclose" }
+                if !items.contains(where: { $0.name.lowercased() == "x-success" }) {
+                    items.append(URLQueryItem(name: "x-success", value: callbackURL))
+                }
+                components.queryItems = items
+                return components.url ?? base
+            }
+            return base
+        }
         if scheme == "shortcuts",
            base.host?.lowercased() == "x-callback-url",
            var components = URLComponents(url: base, resolvingAgainstBaseURL: false) {
@@ -129,14 +142,25 @@ enum VPNHelper {
         return base
     }
 
+    /// Opens Shadowrocket UI cleanly (without `close`/`autoclose`/`x-success`) when automatic
+    /// disconnect did not tear down the tunnel (e.g., Connect On Demand is enabled) so the user
+    /// can flip the switch manually and tap `◀ Codeck` to continue.
+    static func manualOpenURL(for disconnectRaw: String) -> URL? {
+        guard let base = parseURL(disconnectRaw) else { return nil }
+        if base.scheme?.lowercased() == "shadowrocket" {
+            return URL(string: "shadowrocket://open")
+        }
+        return prepareDisconnectURL(disconnectRaw)
+    }
+
     static func isShortcutURL(_ raw: String) -> Bool {
         parseURL(raw)?.scheme?.lowercased() == "shortcuts"
     }
 
     @MainActor
     static func openExternalURL(_ url: URL) async -> Bool {
-        // Wait briefly on cold launch until the foreground scene is active so UIApplication.open succeeds.
-        for _ in 0..<10 {
+        // Wait briefly on cold launch or return transition until the foreground scene is active.
+        for _ in 0..<20 {
             if UIApplication.shared.applicationState == .active { break }
             try? await Task.sleep(nanoseconds: 100_000_000)
         }

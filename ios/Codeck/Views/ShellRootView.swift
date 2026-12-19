@@ -88,7 +88,7 @@ struct ShellRootView: View {
                                     webError = nil
                                     store.relaunchDisconnectStep()
                                 } label: {
-                                    Label("去关闭旧 VPN（再自动切 \(vpn.displayLabel)）", systemImage: "power.circle.fill")
+                                    Label("打开 Shadowrocket 手动关闭", systemImage: "power.circle.fill")
                                 }
                                 .buttonStyle(.borderedProminent)
                                 .controlSize(.regular)

@@ -75,7 +75,7 @@ struct ServerVPNConfig: Codable, Equatable {
     static let alilangAfterShadowrocket = ServerVPNConfig(
         enabled: true,
         label: "阿里 VPN",
-        disconnectURL: "shadowrocket://close",
+        disconnectURL: "shadowrocket://disconnect",
         connectURL: "alilang://vpn/intranet",
         probeURL: "",
         autoSwitchOnUnreachable: true

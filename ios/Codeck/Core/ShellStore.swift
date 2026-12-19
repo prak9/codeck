@@ -567,7 +567,7 @@ final class ShellStore: NSObject, ObservableObject {
         vpnStillActiveWarning = nil
         unreachableError = nil
         Task {
-            await launchVPNFlow(for: target, config: vpn, isAutomatic: false, forceDisconnectStep: true)
+            await launchVPNFlow(for: target, config: vpn, isAutomatic: false, forceDisconnectStep: true, preferManualOpen: true)
         }
     }
 
@@ -684,7 +684,8 @@ final class ShellStore: NSObject, ObservableObject {
         for target: ServerProfile,
         config: ServerVPNConfig,
         isAutomatic: Bool,
-        forceDisconnectStep: Bool = false
+        forceDisconnectStep: Bool = false,
+        preferManualOpen: Bool = false
     ) async {
         pollTask?.cancel()
         if isAutomatic {
@@ -698,14 +699,21 @@ final class ShellStore: NSObject, ObservableObject {
         let beforeSnapshot = VPNHelper.vpnSnapshot()
         let disconnectRaw = config.trimmedDisconnectURL
 
+        let disconnectURL: URL? = preferManualOpen
+            ? VPNHelper.manualOpenURL(for: disconnectRaw)
+            : VPNHelper.prepareDisconnectURL(disconnectRaw)
+
         if !disconnectRaw.isEmpty && (forceDisconnectStep || beforeSnapshot.isActive),
-           let disconnectURL = VPNHelper.prepareDisconnectURL(disconnectRaw) {
-            if VPNHelper.isShortcutURL(disconnectRaw) {
+           let disconnectURL {
+            if preferManualOpen {
+                connectionStatusText = "已打开 Shadowrocket，请手动关闭顶部开关（以及按需连接），再点左上角「◀ Codeck」返回以连接 \(config.displayLabel)…"
+                showNotice("请手动关闭旧 VPN 后点左上角返回 Codeck")
+            } else if VPNHelper.isShortcutURL(disconnectRaw) {
                 connectionStatusText = "正在通过快捷指令关闭旧 VPN，完成后自动连接 \(config.displayLabel)…"
                 showNotice("正在通过快捷指令断开旧 VPN…")
             } else {
-                connectionStatusText = "正在打开 Shadowrocket 关闭旧 VPN；确认开关已关后点左上角「◀ Codeck」返回，将自动连接 \(config.displayLabel)…"
-                showNotice("正在关闭旧 VPN，确认断开后点左上角返回 Codeck")
+                connectionStatusText = "正在断开旧 VPN，确认断开后将自动跳转至 \(config.displayLabel)…"
+                showNotice("正在断开旧 VPN，随后自动打开 \(config.displayLabel)")
             }
             pendingVPNStep = .awaitingConnect(
                 profileId: target.id,
@@ -859,12 +867,12 @@ final class ShellStore: NSObject, ObservableObject {
                 return
             }
 
-            // Wait up to 4.0s (without firing network traffic) for iOS NetworkExtension to finish
+            // Wait up to 4.5s (without firing network traffic) for iOS NetworkExtension to finish
             // tearing down the previous VPN tunnel so Alilang won't reject the connection.
             connectionStatusText = "正在确认旧 VPN 已完全断开…"
             var disconnected = VPNHelper.didDisconnect(before: beforeSnapshot, after: VPNHelper.vpnSnapshot())
             if !disconnected {
-                for _ in 0..<16 {
+                for _ in 0..<18 {
                     try? await Task.sleep(nanoseconds: 250_000_000)
                     guard case .launchingConnect(let currentId) = pendingVPNStep, currentId == profileId else { return }
                     if VPNHelper.didDisconnect(before: beforeSnapshot, after: VPNHelper.vpnSnapshot()) {

@@ -10,7 +10,7 @@ struct OnboardingView: View {
     @State private var allowInsecureTLS = false
     @State private var vpnEnabled = false
     @State private var vpnLabel = "阿里 VPN"
-    @State private var vpnDisconnectURL = "shadowrocket://close"
+    @State private var vpnDisconnectURL = "shadowrocket://disconnect"
     @State private var vpnConnectURL = "alilang://vpn/intranet"
     @State private var vpnProbeURL = ""
     @State private var vpnAutoSwitch = true
@@ -94,7 +94,7 @@ struct OnboardingView: View {
                                 HStack(spacing: 8) {
                                     Button("阿里 VPN（先关小火箭）") {
                                         vpnLabel = "阿里 VPN"
-                                        vpnDisconnectURL = "shadowrocket://close"
+                                        vpnDisconnectURL = "shadowrocket://disconnect"
                                         vpnConnectURL = "alilang://vpn/intranet"
                                         vpnAutoSwitch = true
                                         allowInsecureTLS = true
@@ -120,7 +120,7 @@ struct OnboardingView: View {
                                     .padding(11)
                                     .background(CodeckTheme.elevated(scheme), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
 
-                                TextField("先关闭旧 VPN 链接（可选，如 shadowrocket://close）", text: $vpnDisconnectURL)
+                                TextField("先关闭旧 VPN 链接（可选，如 shadowrocket://disconnect）", text: $vpnDisconnectURL)
                                     .textInputAutocapitalization(.never)
                                     .autocorrectionDisabled()
                                     .font(.footnote)
@@ -254,7 +254,7 @@ struct ServerEditorSheet: View {
     @State private var allowInsecureTLS = false
     @State private var vpnEnabled = false
     @State private var vpnLabel = "阿里 VPN"
-    @State private var vpnDisconnectURL = "shadowrocket://close"
+    @State private var vpnDisconnectURL = "shadowrocket://disconnect"
     @State private var vpnConnectURL = "alilang://vpn/intranet"
     @State private var vpnProbeURL = ""
     @State private var vpnAutoSwitch = true
@@ -301,7 +301,7 @@ struct ServerEditorSheet: View {
                             HStack(spacing: 8) {
                                 Button("先关小火箭") {
                                     vpnLabel = "阿里 VPN"
-                                    vpnDisconnectURL = "shadowrocket://close"
+                                    vpnDisconnectURL = "shadowrocket://disconnect"
                                     vpnConnectURL = "alilang://vpn/intranet"
                                     vpnAutoSwitch = true
                                     allowInsecureTLS = true
@@ -339,7 +339,7 @@ struct ServerEditorSheet: View {
                             .autocorrectionDisabled()
                             .keyboardType(.URL)
 
-                        TextField("先关闭旧 VPN（可选，如 shadowrocket://close）", text: $vpnDisconnectURL)
+                        TextField("先关闭旧 VPN（可选，如 shadowrocket://disconnect）", text: $vpnDisconnectURL)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                             .keyboardType(.URL)

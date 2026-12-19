@@ -117,11 +117,11 @@ jobs:
           now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
           notes = custom_notes or (
-              f"Codeck iOS v{version} (Build {build}) · 修复关闭 Shadowrocket 后秒切回导致阿里 VPN 被拒\n"
-              "- 根因修复：不再给 shadowrocket:// 强行拼接 autoclose=true 与 x-success=codeck://vpn-connect，避免 Shadowrocket 尚未完成断连就被立刻切回（并自动清理旧版已保存配置中的 autoclose=true）\n"
-              "- 切换 VPN 期间全面暂停后台 Inbox 轮询，杜绝提前发包唤醒 Shadowrocket「按需连接」自动重连\n"
-              "- 返回 Codeck 后新增最长 4 秒的系统 VPN/本地代理快照轮询验证，确认旧 VPN 真正断开后再拉起阿里 VPN；若检测到仍未断开则拦截跳转并给出重试/直接连接按钮\n"
-              "- 新增「快捷指令全自动」预设（配合 iOS 原生「设定 VPN」可免点返回全自动关闭小火箭及按需连接）"
+              f"Codeck iOS v{version} (Build {build}) · 修复关闭 Shadowrocket 时直接退回桌面的问题\n"
+              "- 根因修复：将默认与历史已保存的 shadowrocket://close 全面迁移为 shadowrocket://disconnect?x-success=codeck://vpn-connect（去掉 autoclose=true）；避免 Shadowrocket 收到 close 指令后直接退回桌面导致看似 Codeck 退出\n"
+              "- 返回 Codeck 后静默轮询最长 4.5 秒验证旧 VPN 隧道与 127.0.0.1 代理真正关闭，再自动拉起阿里 VPN（alilang://vpn/intranet）\n"
+              "- 若检测到旧 VPN 仍未关闭（例如开启了按需连接），停留在 Codeck 页面不贸然跳转阿里郎，并提供「打开 Shadowrocket 手动关闭」（使用 shadowrocket://open，绝不退回桌面）与「直接连接阿里 VPN」按钮\n"
+              "- 延续「快捷指令全自动」预设与切换期间暂停后台轮询防唤醒"
           )
 
           current_entry = {
