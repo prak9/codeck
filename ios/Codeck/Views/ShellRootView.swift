@@ -83,14 +83,34 @@ struct ShellRootView: View {
                             .padding(.horizontal, 28)
 
                         if let vpn = store.profile?.activeVPNConfig {
-                            Button {
-                                webError = nil
-                                store.triggerManualVPNSwitch()
-                            } label: {
-                                Label("切换至 \(vpn.displayLabel)", systemImage: "arrow.triangle.2.circlepath.circle.fill")
+                            if store.vpnStillActiveWarning != nil {
+                                Button {
+                                    webError = nil
+                                    store.relaunchDisconnectStep()
+                                } label: {
+                                    Label("去关闭旧 VPN（再自动切 \(vpn.displayLabel)）", systemImage: "power.circle.fill")
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.regular)
+
+                                Button {
+                                    webError = nil
+                                    store.forceOpenTargetVPNDirectly()
+                                } label: {
+                                    Label("已确认关闭，直接连 \(vpn.displayLabel)", systemImage: "network.badge.shield.half.filled")
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                            } else {
+                                Button {
+                                    webError = nil
+                                    store.triggerManualVPNSwitch()
+                                } label: {
+                                    Label("切换至 \(vpn.displayLabel)", systemImage: "arrow.triangle.2.circlepath.circle.fill")
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.regular)
                             }
-                            .buttonStyle(.borderedProminent)
-                            .controlSize(.regular)
                         }
 
                         if store.profile?.allowInsecureTLS != true {

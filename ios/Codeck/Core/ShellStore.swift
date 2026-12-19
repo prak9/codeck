@@ -103,6 +103,7 @@ final class ShellStore: NSObject, ObservableObject {
     @Published var serverReachable = true
     @Published var connectionStatusText = "正在建立安全连接…"
     @Published var isSwitchingVPN = false
+    @Published var vpnStillActiveWarning: String?
     @Published var unreachableError: String?
     @Published var lastTLSFailedWithoutChallenge = false
     @Published var pendingCertChallenge: PendingCertChallenge?
@@ -141,7 +142,7 @@ final class ShellStore: NSObject, ObservableObject {
     }()
 
     private enum PendingVPNStep {
-        case awaitingConnect(profileId: UUID, config: ServerVPNConfig, startedAt: Date)
+        case awaitingConnect(profileId: UUID, config: ServerVPNConfig, beforeSnapshot: VPNSnapshot, startedAt: Date)
         case launchingConnect(profileId: UUID)
         case awaitingReturn(profileId: UUID, config: ServerVPNConfig, startedAt: Date)
     }
@@ -291,7 +292,7 @@ final class ShellStore: NSObject, ObservableObject {
         var cleanedVPN = rawProfile.vpnConfig
         if var vpn = cleanedVPN {
             vpn.label = vpn.label.trimmingCharacters(in: .whitespacesAndNewlines)
-            vpn.disconnectURL = vpn.disconnectURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            vpn.disconnectURL = VPNHelper.sanitizeLegacyDisconnectURL(vpn.disconnectURL)
             vpn.connectURL = vpn.connectURL.trimmingCharacters(in: .whitespacesAndNewlines)
             vpn.probeURL = vpn.probeURL.trimmingCharacters(in: .whitespacesAndNewlines)
             cleanedVPN = vpn
@@ -432,6 +433,7 @@ final class ShellStore: NSObject, ObservableObject {
         pendingVPNStep = nil
         didEnterBackgroundForVPN = false
         isSwitchingVPN = false
+        vpnStillActiveWarning = nil
         unreachableError = nil
         pendingCertChallenge = nil
         lastAutoVPNJumpAt[target.id] = nil
@@ -457,6 +459,7 @@ final class ShellStore: NSObject, ObservableObject {
             pendingVPNStep = nil
             didEnterBackgroundForVPN = false
             isSwitchingVPN = false
+            vpnStillActiveWarning = nil
             unreachableError = nil
             pendingCertChallenge = nil
             activeProfileId = fallback.id
@@ -474,6 +477,7 @@ final class ShellStore: NSObject, ObservableObject {
         pendingVPNStep = nil
         didEnterBackgroundForVPN = false
         isSwitchingVPN = false
+        vpnStillActiveWarning = nil
         unreachableError = nil
         pendingCertChallenge = nil
         lastAutoVPNJumpAt.removeAll()
@@ -493,12 +497,14 @@ final class ShellStore: NSObject, ObservableObject {
 
     func activateCurrentServer(allowAutoVPN: Bool = true) {
         guard let active = profile else { return }
+        pollTask?.cancel()
         configureTLS(for: active)
         activationGeneration += 1
         let gen = activationGeneration
         cookiesReady = false
         activeCookies = []
         isSwitchingVPN = false
+        vpnStillActiveWarning = nil
         unreachableError = nil
         lastTLSFailedWithoutChallenge = false
         connectionStatusText = active.activeVPNConfig != nil
@@ -536,8 +542,9 @@ final class ShellStore: NSObject, ObservableObject {
             connectionStatusText = "正在建立安全连接…"
             await syncCookiesAndLoad(for: active, generation: gen)
             await checkForUpdates(force: false)
+            guard gen == activationGeneration, active.id == activeProfileId, !isSwitchingVPN else { return }
+            startBackgroundPoll()
         }
-        startBackgroundPoll()
     }
 
     func reloadWebView() {
@@ -545,12 +552,33 @@ final class ShellStore: NSObject, ObservableObject {
         pendingVPNStep = nil
         didEnterBackgroundForVPN = false
         isSwitchingVPN = false
+        vpnStillActiveWarning = nil
         unreachableError = nil
         Task {
             if !serverReachable {
                 await urlSession.reset()
             }
             activateCurrentServer(allowAutoVPN: false)
+        }
+    }
+
+    func relaunchDisconnectStep() {
+        guard let target = profile, let vpn = target.activeVPNConfig else { return }
+        vpnStillActiveWarning = nil
+        unreachableError = nil
+        Task {
+            await launchVPNFlow(for: target, config: vpn, isAutomatic: false, forceDisconnectStep: true)
+        }
+    }
+
+    func forceOpenTargetVPNDirectly() {
+        guard let target = profile, let vpn = target.activeVPNConfig else { return }
+        pollTask?.cancel()
+        vpnStillActiveWarning = nil
+        unreachableError = nil
+        isSwitchingVPN = true
+        Task {
+            await openConnectVPNURL(for: target, config: vpn)
         }
     }
 
@@ -652,22 +680,39 @@ final class ShellStore: NSObject, ObservableObject {
         }
     }
 
-    private func launchVPNFlow(for target: ServerProfile, config: ServerVPNConfig, isAutomatic: Bool) async {
+    private func launchVPNFlow(
+        for target: ServerProfile,
+        config: ServerVPNConfig,
+        isAutomatic: Bool,
+        forceDisconnectStep: Bool = false
+    ) async {
+        pollTask?.cancel()
         if isAutomatic {
             lastAutoVPNJumpAt[target.id] = Date()
         }
         isSwitchingVPN = true
+        vpnStillActiveWarning = nil
         unreachableError = nil
         didEnterBackgroundForVPN = false
 
-        let hasOtherVPN = VPNHelper.hasActiveSystemVPN()
+        let beforeSnapshot = VPNHelper.vpnSnapshot()
         let disconnectRaw = config.trimmedDisconnectURL
 
-        if !disconnectRaw.isEmpty && hasOtherVPN,
-           let disconnectURL = VPNHelper.decorateDisconnectURL(disconnectRaw) {
-            connectionStatusText = "检测到当前已开启其他 VPN，正在先关闭并切换至 \(config.displayLabel)…"
-            pendingVPNStep = .awaitingConnect(profileId: target.id, config: config, startedAt: Date())
-            showNotice("正在先关闭当前 VPN，随后自动打开 \(config.displayLabel)")
+        if !disconnectRaw.isEmpty && (forceDisconnectStep || beforeSnapshot.isActive),
+           let disconnectURL = VPNHelper.prepareDisconnectURL(disconnectRaw) {
+            if VPNHelper.isShortcutURL(disconnectRaw) {
+                connectionStatusText = "正在通过快捷指令关闭旧 VPN，完成后自动连接 \(config.displayLabel)…"
+                showNotice("正在通过快捷指令断开旧 VPN…")
+            } else {
+                connectionStatusText = "正在打开 Shadowrocket 关闭旧 VPN；确认开关已关后点左上角「◀ Codeck」返回，将自动连接 \(config.displayLabel)…"
+                showNotice("正在关闭旧 VPN，确认断开后点左上角返回 Codeck")
+            }
+            pendingVPNStep = .awaitingConnect(
+                profileId: target.id,
+                config: config,
+                beforeSnapshot: beforeSnapshot,
+                startedAt: Date()
+            )
             let opened = await VPNHelper.openExternalURL(disconnectURL)
             if !opened {
                 // Disconnect app unavailable or cancelled: fall back directly to target VPN URL
@@ -682,6 +727,8 @@ final class ShellStore: NSObject, ObservableObject {
     }
 
     private func openConnectVPNURL(for target: ServerProfile, config: ServerVPNConfig) async {
+        pollTask?.cancel()
+        vpnStillActiveWarning = nil
         guard let connectURL = VPNHelper.parseURL(config.trimmedConnectURL) else {
             isSwitchingVPN = false
             pendingVPNStep = nil
@@ -762,6 +809,7 @@ final class ShellStore: NSObject, ObservableObject {
             pendingVPNStep = nil
             didEnterBackgroundForVPN = false
             isSwitchingVPN = false
+            vpnStillActiveWarning = nil
             unreachableError = nil
             Task {
                 await urlSession.reset()
@@ -775,7 +823,11 @@ final class ShellStore: NSObject, ObservableObject {
         switch phase {
         case .active:
             if !isLocked {
-                startBackgroundPoll()
+                // Never fire background network polling while mid-VPN-switch, otherwise
+                // Shadowrocket "Connect On Demand" can be woken back up immediately.
+                if pendingVPNStep == nil && !isSwitchingVPN {
+                    startBackgroundPoll()
+                }
                 Task { await advancePendingVPNStepIfNeeded(fromURLCallback: false) }
             }
         case .background:
@@ -791,10 +843,11 @@ final class ShellStore: NSObject, ObservableObject {
     private func advancePendingVPNStepIfNeeded(fromURLCallback: Bool) async {
         guard let step = pendingVPNStep else { return }
         switch step {
-        case .awaitingConnect(let profileId, let config, let startedAt):
+        case .awaitingConnect(let profileId, let config, let beforeSnapshot, let startedAt):
             guard fromURLCallback || didEnterBackgroundForVPN else { return }
             didEnterBackgroundForVPN = false
-            guard Date().timeIntervalSince(startedAt) < 90 else {
+            pollTask?.cancel()
+            guard Date().timeIntervalSince(startedAt) < 120 else {
                 pendingVPNStep = nil
                 isSwitchingVPN = false
                 return
@@ -805,9 +858,35 @@ final class ShellStore: NSObject, ObservableObject {
                 isSwitchingVPN = false
                 return
             }
-            connectionStatusText = "旧 VPN 已断开，正在跳转至 \(config.displayLabel)…"
-            try? await Task.sleep(nanoseconds: 550_000_000)
+
+            // Wait up to 4.0s (without firing network traffic) for iOS NetworkExtension to finish
+            // tearing down the previous VPN tunnel so Alilang won't reject the connection.
+            connectionStatusText = "正在确认旧 VPN 已完全断开…"
+            var disconnected = VPNHelper.didDisconnect(before: beforeSnapshot, after: VPNHelper.vpnSnapshot())
+            if !disconnected {
+                for _ in 0..<16 {
+                    try? await Task.sleep(nanoseconds: 250_000_000)
+                    guard case .launchingConnect(let currentId) = pendingVPNStep, currentId == profileId else { return }
+                    if VPNHelper.didDisconnect(before: beforeSnapshot, after: VPNHelper.vpnSnapshot()) {
+                        disconnected = true
+                        break
+                    }
+                }
+            }
             guard case .launchingConnect(let currentId) = pendingVPNStep, currentId == profileId else { return }
+
+            if !disconnected {
+                pendingVPNStep = nil
+                isSwitchingVPN = false
+                let msg = "检测到旧 VPN（Shadowrocket）仍未断开，此时直接连接 \(config.displayLabel) 会被拒绝。\n请先在 Shadowrocket 中手动关闭开关（若开启了「按需连接」请一并关闭），再返回继续。"
+                vpnStillActiveWarning = msg
+                unreachableError = msg
+                return
+            }
+
+            connectionStatusText = "旧 VPN 已断开，正在跳转至 \(config.displayLabel)…"
+            try? await Task.sleep(nanoseconds: 450_000_000)
+            guard case .launchingConnect(let stillId) = pendingVPNStep, stillId == profileId else { return }
             await openConnectVPNURL(for: target, config: config)
 
         case .launchingConnect:
@@ -818,6 +897,7 @@ final class ShellStore: NSObject, ObservableObject {
             didEnterBackgroundForVPN = false
             pendingVPNStep = nil
             isSwitchingVPN = false
+            vpnStillActiveWarning = nil
             guard Date().timeIntervalSince(startedAt) < 180,
                   profileId == activeProfileId,
                   let active = profile else {
@@ -826,7 +906,7 @@ final class ShellStore: NSObject, ObservableObject {
             connectionStatusText = "已返回 Codeck，正在连接「\(active.displayName)」…"
             showNotice("正在重新连接「\(active.displayName)」…")
             await urlSession.reset()
-            try? await Task.sleep(nanoseconds: 450_000_000)
+            try? await Task.sleep(nanoseconds: 800_000_000)
             guard active.id == activeProfileId else { return }
             activateCurrentServer(allowAutoVPN: false)
         }

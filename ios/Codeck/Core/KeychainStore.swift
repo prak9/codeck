@@ -65,7 +65,8 @@ struct ServerVPNConfig: Codable, Equatable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         self.enabled = (try? container.decodeIfPresent(Bool.self, forKey: .enabled)) ?? false
         self.label = (try? container.decodeIfPresent(String.self, forKey: .label)) ?? "阿里 VPN"
-        self.disconnectURL = (try? container.decodeIfPresent(String.self, forKey: .disconnectURL)) ?? ""
+        let rawDisconnect = (try? container.decodeIfPresent(String.self, forKey: .disconnectURL)) ?? ""
+        self.disconnectURL = VPNHelper.sanitizeLegacyDisconnectURL(rawDisconnect)
         self.connectURL = (try? container.decodeIfPresent(String.self, forKey: .connectURL)) ?? "alilang://vpn/intranet"
         self.probeURL = (try? container.decodeIfPresent(String.self, forKey: .probeURL)) ?? ""
         self.autoSwitchOnUnreachable = (try? container.decodeIfPresent(Bool.self, forKey: .autoSwitchOnUnreachable)) ?? true
@@ -74,7 +75,16 @@ struct ServerVPNConfig: Codable, Equatable {
     static let alilangAfterShadowrocket = ServerVPNConfig(
         enabled: true,
         label: "阿里 VPN",
-        disconnectURL: "shadowrocket://close?autoclose=true",
+        disconnectURL: "shadowrocket://close",
+        connectURL: "alilang://vpn/intranet",
+        probeURL: "",
+        autoSwitchOnUnreachable: true
+    )
+
+    static let alilangViaShortcut = ServerVPNConfig(
+        enabled: true,
+        label: "阿里 VPN",
+        disconnectURL: "shortcuts://x-callback-url/run-shortcut?name=关闭小火箭",
         connectURL: "alilang://vpn/intranet",
         probeURL: "",
         autoSwitchOnUnreachable: true

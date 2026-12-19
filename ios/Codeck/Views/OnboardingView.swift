@@ -10,7 +10,7 @@ struct OnboardingView: View {
     @State private var allowInsecureTLS = false
     @State private var vpnEnabled = false
     @State private var vpnLabel = "阿里 VPN"
-    @State private var vpnDisconnectURL = "shadowrocket://close?autoclose=true"
+    @State private var vpnDisconnectURL = "shadowrocket://close"
     @State private var vpnConnectURL = "alilang://vpn/intranet"
     @State private var vpnProbeURL = ""
     @State private var vpnAutoSwitch = true
@@ -94,7 +94,7 @@ struct OnboardingView: View {
                                 HStack(spacing: 8) {
                                     Button("阿里 VPN（先关小火箭）") {
                                         vpnLabel = "阿里 VPN"
-                                        vpnDisconnectURL = "shadowrocket://close?autoclose=true"
+                                        vpnDisconnectURL = "shadowrocket://close"
                                         vpnConnectURL = "alilang://vpn/intranet"
                                         vpnAutoSwitch = true
                                         allowInsecureTLS = true
@@ -254,7 +254,7 @@ struct ServerEditorSheet: View {
     @State private var allowInsecureTLS = false
     @State private var vpnEnabled = false
     @State private var vpnLabel = "阿里 VPN"
-    @State private var vpnDisconnectURL = "shadowrocket://close?autoclose=true"
+    @State private var vpnDisconnectURL = "shadowrocket://close"
     @State private var vpnConnectURL = "alilang://vpn/intranet"
     @State private var vpnProbeURL = ""
     @State private var vpnAutoSwitch = true
@@ -299,9 +299,19 @@ struct ServerEditorSheet: View {
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                             HStack(spacing: 8) {
-                                Button("阿里 VPN（先关小火箭）") {
+                                Button("先关小火箭") {
                                     vpnLabel = "阿里 VPN"
-                                    vpnDisconnectURL = "shadowrocket://close?autoclose=true"
+                                    vpnDisconnectURL = "shadowrocket://close"
+                                    vpnConnectURL = "alilang://vpn/intranet"
+                                    vpnAutoSwitch = true
+                                    allowInsecureTLS = true
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+
+                                Button("快捷指令全自动") {
+                                    vpnLabel = "阿里 VPN"
+                                    vpnDisconnectURL = "shortcuts://x-callback-url/run-shortcut?name=关闭小火箭"
                                     vpnConnectURL = "alilang://vpn/intranet"
                                     vpnAutoSwitch = true
                                     allowInsecureTLS = true
@@ -344,7 +354,7 @@ struct ServerEditorSheet: View {
                 } header: {
                     Text("VPN 自动切换")
                 } footer: {
-                    Text("切换到该服务器时会先快速检测连通性；若未连上对应 VPN 且当前开着其他 VPN（如 Shadowrocket），会先触发关闭旧 VPN 再自动打开 alilang://vpn/intranet，连好返回 Codeck 后自动重连。若已在内网或已连好 VPN，则直接进入不跳转。")
+                    Text("切到该服务器不可达时，若检测到旧 VPN 仍在运行：默认先跳 Shadowrocket 断开（不强制秒退回，避免未断开就被阿里 VPN 拒绝），确认关闭后点左上角返回 Codeck 即验证断开并自动打开 alilang://vpn/intranet。若想免点返回全自动关闭（并同时关「按需连接」），可在「快捷指令」建一个「关闭小火箭」指令（动作：设定 VPN → 关闭按需连接/断开 Shadowrocket），再选「快捷指令全自动」预设。")
                 }
 
                 if let errorMessage {
