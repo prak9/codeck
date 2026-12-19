@@ -4,24 +4,38 @@ import UIKit
 
 struct VPNSnapshot: Equatable {
     let vpnInterfaces: Set<String>
-    let hasLocalProxy: Bool
+    let hasLoopbackProxy: Bool
+    let loopbackProxyEndpoint: String?
 
-    var isActive: Bool {
-        !vpnInterfaces.isEmpty || hasLocalProxy
+    /// Shadowrocket specifically registers a local loopback HTTP/HTTPS/SOCKS proxy on
+    /// `127.0.0.1` / `localhost` / `::1` whenever its tunnel is connected.
+    /// Checking generic `utun*` interfaces alone causes false positives on iOS system
+    /// interfaces (Wi-Fi Calling, iCloud Private Relay, WireGuard, Alilang), which would
+    /// mistakenly invoke Shadowrocket when it is NOT connected.
+    var isShadowrocketConnected: Bool {
+        hasLoopbackProxy
+    }
+
+    var diagnosticSummary: String {
+        let sr = hasLoopbackProxy
+            ? "Shadowrocket 已连接（\(loopbackProxyEndpoint ?? "127.0.0.1")）"
+            : "Shadowrocket 未连接"
+        let ifaces = vpnInterfaces.isEmpty ? "无" : vpnInterfaces.sorted().joined(separator: ",")
+        return "\(sr) · 系统隧道接口：\(ifaces)"
     }
 }
 
 enum VPNHelper {
-    /// Reads `CFNetworkCopySystemProxySettings()` to capture both active VPN tunnel interfaces
-    /// (`utun*`/`tun*`/`tap*`/`ppp*`/`ipsec*`) and local proxy flags (Shadowrocket registers a
-    /// local HTTP/SOCKS proxy on `127.0.0.1` whenever its tunnel is running).
+    /// Reads `CFNetworkCopySystemProxySettings()` to detect specifically whether Shadowrocket's
+    /// local loopback proxy (`127.0.0.1` / `localhost` / `::1`) is active, alongside any scoped
+    /// tunnel interfaces for diagnostics.
     static func vpnSnapshot() -> VPNSnapshot {
         guard let cfDict = CFNetworkCopySystemProxySettings()?.takeRetainedValue() as? [String: Any] else {
-            return VPNSnapshot(vpnInterfaces: [], hasLocalProxy: false)
+            return VPNSnapshot(vpnInterfaces: [], hasLoopbackProxy: false, loopbackProxyEndpoint: nil)
         }
         let vpnPrefixes = ["tap", "tun", "ppp", "ipsec", "utun"]
         var interfaces = Set<String>()
-        var hasProxy = Self.dictHasActiveProxy(cfDict)
+        var endpoint = Self.loopbackProxyEndpoint(in: cfDict)
 
         if let scoped = cfDict["__SCOPED__"] as? [String: Any] {
             for (key, value) in scoped {
@@ -29,49 +43,58 @@ enum VPNHelper {
                 if vpnPrefixes.contains(where: { lower.hasPrefix($0) }) {
                     interfaces.insert(lower)
                 }
-                if let sub = value as? [String: Any], Self.dictHasActiveProxy(sub) {
-                    hasProxy = true
+                if endpoint == nil, let sub = value as? [String: Any] {
+                    endpoint = Self.loopbackProxyEndpoint(in: sub)
                 }
             }
         }
-        return VPNSnapshot(vpnInterfaces: interfaces, hasLocalProxy: hasProxy)
+        return VPNSnapshot(
+            vpnInterfaces: interfaces,
+            hasLoopbackProxy: endpoint != nil,
+            loopbackProxyEndpoint: endpoint
+        )
     }
 
-    static func hasActiveSystemVPN() -> Bool {
-        vpnSnapshot().isActive
+    static func isShadowrocketConnected() -> Bool {
+        vpnSnapshot().isShadowrocketConnected
     }
 
-    /// Returns true once the competing VPN present in `before` has demonstrably torn down:
-    /// - If `after` has no active VPN interfaces AND no active local proxy -> true.
-    /// - Otherwise (e.g., an unrelated OS `utun` persists), require BOTH:
-    ///   (1) if `before` had a local proxy (Shadowrocket 127.0.0.1), `after` must NOT have one;
-    ///   (2) if `before` had VPN tunnel interfaces, at least one interface must have disappeared.
-    static func didDisconnect(before: VPNSnapshot, after: VPNSnapshot) -> Bool {
-        if !before.isActive || !after.isActive {
-            return true
+    static func diagnosticSummary() -> String {
+        vpnSnapshot().diagnosticSummary
+    }
+
+    private static func isLoopbackHost(_ raw: String?) -> Bool {
+        guard let host = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !host.isEmpty else {
+            return false
         }
-        let proxyCleared = !before.hasLocalProxy || !after.hasLocalProxy
-        let ifaceDropped = before.vpnInterfaces.isEmpty || after.vpnInterfaces.isStrictSubset(of: before.vpnInterfaces)
-        if before.hasLocalProxy && !before.vpnInterfaces.isEmpty {
-            return proxyCleared && ifaceDropped
-        }
-        return proxyCleared && ifaceDropped && (before.hasLocalProxy || !before.vpnInterfaces.isEmpty)
+        return host == "127.0.0.1" || host == "localhost" || host == "::1"
     }
 
-    private static func dictHasActiveProxy(_ dict: [String: Any]) -> Bool {
+    private static func loopbackProxyEndpoint(in dict: [String: Any]) -> String? {
         let httpOn = (dict["HTTPEnable"] as? NSNumber)?.boolValue ?? false
+        if httpOn, let host = dict["HTTPProxy"] as? String, isLoopbackHost(host) {
+            let port = (dict["HTTPPort"] as? NSNumber)?.intValue
+            return port.map { "\(host):\($0)" } ?? host
+        }
         let httpsOn = (dict["HTTPSEnable"] as? NSNumber)?.boolValue ?? false
+        if httpsOn, let host = dict["HTTPSProxy"] as? String, isLoopbackHost(host) {
+            let port = (dict["HTTPSPort"] as? NSNumber)?.intValue
+            return port.map { "\(host):\($0)" } ?? host
+        }
         let socksOn = (dict["SOCKSEnable"] as? NSNumber)?.boolValue ?? false
-        if httpOn || httpsOn || socksOn {
-            return true
+        if socksOn, let host = dict["SOCKSProxy"] as? String, isLoopbackHost(host) {
+            let port = (dict["SOCKSPort"] as? NSNumber)?.intValue
+            return port.map { "\(host):\($0)" } ?? host
         }
-        if let host = dict["HTTPProxy"] as? String, !host.isEmpty {
-            return true
+        let pacOn = (dict["ProxyAutoConfigEnable"] as? NSNumber)?.boolValue ?? false
+        if pacOn, let pac = dict["ProxyAutoConfigURLString"] as? String {
+            let lower = pac.lowercased()
+            if lower.contains("127.0.0.1") || lower.contains("localhost") || lower.contains("::1") {
+                return "PAC(127.0.0.1)"
+            }
         }
-        if let host = dict["SOCKSProxy"] as? String, !host.isEmpty {
-            return true
-        }
-        return false
+        return nil
     }
 
     static func parseURL(_ raw: String) -> URL? {
@@ -89,9 +112,7 @@ enum VPNHelper {
     }
 
     /// Migrates legacy `shadowrocket://close` / `shadowrocket://close?autoclose=true` to
-    /// `shadowrocket://disconnect`. In Shadowrocket, `close` exits/suspends the app straight to
-    /// the iOS Home Screen when invoked without a callback (appearing as if Codeck exited),
-    /// whereas `disconnect` stops the VPN tunnel cleanly.
+    /// `shadowrocket://disconnect`.
     static func sanitizeLegacyDisconnectURL(_ raw: String) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let url = parseURL(trimmed),
@@ -107,12 +128,10 @@ enum VPNHelper {
         return components.url?.absoluteString ?? "shadowrocket://disconnect"
     }
 
-    /// Prepares the disconnect URL:
-    /// - For `shadowrocket://disconnect`: attaches `x-success=codeck://vpn-connect` (WITHOUT
-    ///   `autoclose=true`) so Shadowrocket disconnects and returns to Codeck instead of exiting
-    ///   to the Home Screen, while Codeck waits up to 4.5s verifying the tunnel actually dropped.
-    /// - For Apple Shortcuts `shortcuts://x-callback-url/...`: attaches `x-success=codeck://vpn-connect`
-    ///   so Shortcuts automatically returns after `设定 VPN` completes.
+    /// Prepares the disconnect URL (invoked ONLY when Shadowrocket is verified connected):
+    /// - For `shadowrocket://disconnect`: attaches `x-success=codeck://vpn-connect` (WITHOUT `autoclose=true`)
+    ///   so Shadowrocket stops the tunnel and returns cleanly to Codeck.
+    /// - For `shortcuts://x-callback-url/...`: attaches `x-success=codeck://vpn-connect`.
     static func prepareDisconnectURL(_ raw: String, callbackURL: String = "codeck://vpn-connect") -> URL? {
         let sanitized = sanitizeLegacyDisconnectURL(raw)
         guard let base = parseURL(sanitized) else { return nil }
@@ -143,27 +162,7 @@ enum VPNHelper {
         return base
     }
 
-    /// Secondary Shadowrocket disconnect URL (`shadowrocket://close?x-success=codeck://vpn-connect`,
-    /// WITHOUT `autoclose=true`) used automatically as Stage 2 if Stage 1 (`disconnect`) did not
-    /// tear down the tunnel (e.g., when Shadowrocket was cold-started from suspension).
-    static func secondaryShadowrocketDisconnectURL(
-        for disconnectRaw: String,
-        callbackURL: String = "codeck://vpn-connect"
-    ) -> URL? {
-        guard let base = parseURL(disconnectRaw),
-              base.scheme?.lowercased() == "shadowrocket" else {
-            return nil
-        }
-        var components = URLComponents()
-        components.scheme = "shadowrocket"
-        components.host = "close"
-        components.queryItems = [URLQueryItem(name: "x-success", value: callbackURL)]
-        return components.url
-    }
-
-    /// Opens Shadowrocket UI cleanly (without `close`/`autoclose`/`x-success`) when automatic
-    /// disconnect did not tear down the tunnel (e.g., Connect On Demand is enabled) so the user
-    /// can flip the switch manually and tap `◀ Codeck` to continue.
+    /// Opens Shadowrocket UI cleanly (`shadowrocket://open`) when the user chooses manual close.
     static func manualOpenURL(for disconnectRaw: String) -> URL? {
         guard let base = parseURL(disconnectRaw) else { return nil }
         if base.scheme?.lowercased() == "shadowrocket" {
@@ -178,7 +177,6 @@ enum VPNHelper {
 
     @MainActor
     static func openExternalURL(_ url: URL) async -> Bool {
-        // Wait briefly on cold launch or return transition until the foreground scene is active.
         for _ in 0..<20 {
             if UIApplication.shared.applicationState == .active { break }
             try? await Task.sleep(nanoseconds: 100_000_000)

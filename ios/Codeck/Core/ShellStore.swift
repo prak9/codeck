@@ -142,8 +142,8 @@ final class ShellStore: NSObject, ObservableObject {
     }()
 
     private enum PendingVPNStep {
-        case awaitingConnect(profileId: UUID, config: ServerVPNConfig, beforeSnapshot: VPNSnapshot, attempt: Int, startedAt: Date)
-        case launchingConnect(profileId: UUID)
+        case awaitingShadowrocketDisconnect(profileId: UUID, config: ServerVPNConfig, startedAt: Date)
+        case verifyingShadowrocketDisconnect(profileId: UUID)
         case awaitingReturn(profileId: UUID, config: ServerVPNConfig, startedAt: Date)
     }
 
@@ -509,35 +509,19 @@ final class ShellStore: NSObject, ObservableObject {
         unreachableError = nil
         lastTLSFailedWithoutChallenge = false
         connectionStatusText = active.activeVPNConfig != nil
-            ? "正在检测服务器与 \(active.activeVPNConfig!.displayLabel)…"
+            ? "正在检测 VPN 状态与「\(active.displayName)」…"
             : "正在建立安全连接…"
 
         Task {
             if let vpn = active.activeVPNConfig {
-                let probe = await probeReachability(for: active)
-                guard gen == activationGeneration, active.id == activeProfileId else { return }
-                switch probe {
-                case .reachable:
-                    serverReachable = true
-                case .untrustedCertificate(let cert):
-                    // TCP reached the server -> VPN is already connected! Do NOT jump to VPN; prompt for cert trust.
-                    serverReachable = true
-                    pendingCertChallenge = PendingCertChallenge(profileId: active.id, cert: cert)
-                    return
-                case .tlsError(let reason):
-                    // TLS handshake failed after TCP connected -> VPN is already connected! Offer allow-unknown-cert.
-                    serverReachable = true
-                    unreachableError = "已连通内网（\(vpn.displayLabel) 无需重连），但 TLS 证书校验失败：\(reason)"
-                    return
-                case .unreachable(let reason):
-                    serverReachable = false
-                    if allowAutoVPN && vpn.autoSwitchOnUnreachable && canAutoJumpVPN(for: active.id) {
-                        await launchVPNFlow(for: active, config: vpn, isAutomatic: true)
-                        return
-                    }
-                    unreachableError = "未能连通「\(active.displayName)」（\(reason)），请确认 \(vpn.displayLabel) 已连接。"
-                    return
-                }
+                await runFixedVPNCheckFlow(
+                    for: active,
+                    config: vpn,
+                    generation: gen,
+                    allowAutoSwitch: allowAutoVPN && vpn.autoSwitchOnUnreachable && canAutoJumpVPN(for: active.id),
+                    isAutomatic: true
+                )
+                return
             }
             guard gen == activationGeneration, active.id == activeProfileId else { return }
             connectionStatusText = "正在建立安全连接…"
@@ -545,6 +529,82 @@ final class ShellStore: NSObject, ObservableObject {
             await checkForUpdates(force: false)
             guard gen == activationGeneration, active.id == activeProfileId, !isSwitchingVPN else { return }
             startBackgroundPoll()
+        }
+    }
+
+    /// Fixed 2-step VPN pipeline:
+    /// Step 1: Check whether Shadowrocket VPN is connected (`127.0.0.1` loopback proxy); ONLY if connected, disconnect it once.
+    /// Step 2: Check whether Alilang VPN / target server is already reachable; ONLY if NOT connected, continue to `connectURL` (`alivpn`).
+    private func runFixedVPNCheckFlow(
+        for active: ServerProfile,
+        config: ServerVPNConfig,
+        generation gen: Int,
+        allowAutoSwitch: Bool,
+        isAutomatic: Bool
+    ) async {
+        // Step 1: Check if Shadowrocket VPN is currently connected.
+        let disconnectRaw = config.trimmedDisconnectURL
+        if allowAutoSwitch,
+           !disconnectRaw.isEmpty,
+           VPNHelper.isShadowrocketConnected(),
+           let disconnectURL = VPNHelper.prepareDisconnectURL(disconnectRaw) {
+            if isAutomatic {
+                lastAutoVPNJumpAt[active.id] = Date()
+            }
+            await launchShadowrocketDisconnectOnce(for: active, config: config, url: disconnectURL, preferManualOpen: false)
+            return
+        }
+
+        // Step 2: Shadowrocket is NOT connected -> check if Alilang VPN / intranet server is already connected.
+        await runStep2CheckAlivpnAndProceed(
+            for: active,
+            config: config,
+            generation: gen,
+            allowLaunchConnect: allowAutoSwitch,
+            isAutomatic: isAutomatic
+        )
+    }
+
+    private func runStep2CheckAlivpnAndProceed(
+        for active: ServerProfile,
+        config: ServerVPNConfig,
+        generation gen: Int,
+        allowLaunchConnect: Bool,
+        isAutomatic: Bool
+    ) async {
+        guard gen == activationGeneration, active.id == activeProfileId else { return }
+        connectionStatusText = "正在检测 \(config.displayLabel) 是否已连接…"
+        let probe = await probeReachability(for: active)
+        guard gen == activationGeneration, active.id == activeProfileId else { return }
+
+        switch probe {
+        case .reachable:
+            serverReachable = true
+            isSwitchingVPN = false
+            connectionStatusText = "已连通 \(config.displayLabel)，正在加载…"
+            await syncCookiesAndLoad(for: active, generation: gen)
+            await checkForUpdates(force: false)
+            guard gen == activationGeneration, active.id == activeProfileId, !isSwitchingVPN else { return }
+            startBackgroundPoll()
+        case .untrustedCertificate(let cert):
+            serverReachable = true
+            isSwitchingVPN = false
+            pendingCertChallenge = PendingCertChallenge(profileId: active.id, cert: cert)
+        case .tlsError(let reason):
+            serverReachable = true
+            isSwitchingVPN = false
+            unreachableError = "已连通内网（\(config.displayLabel) 无需重连），但 TLS 证书校验失败：\(reason)"
+        case .unreachable(let reason):
+            serverReachable = false
+            if allowLaunchConnect {
+                if isAutomatic {
+                    lastAutoVPNJumpAt[active.id] = Date()
+                }
+                await openConnectVPNURL(for: active, config: config)
+            } else {
+                isSwitchingVPN = false
+                unreachableError = "未能连通「\(active.displayName)」（\(reason)），请确认 \(config.displayLabel) 已连接。\n（\(VPNHelper.diagnosticSummary())）"
+            }
         }
     }
 
@@ -567,8 +627,11 @@ final class ShellStore: NSObject, ObservableObject {
         guard let target = profile, let vpn = target.activeVPNConfig else { return }
         vpnStillActiveWarning = nil
         unreachableError = nil
+        guard let manualURL = VPNHelper.manualOpenURL(for: vpn.trimmedDisconnectURL) ?? URL(string: "shadowrocket://open") else {
+            return
+        }
         Task {
-            await launchVPNFlow(for: target, config: vpn, isAutomatic: false, forceDisconnectStep: true, preferManualOpen: true)
+            await launchShadowrocketDisconnectOnce(for: target, config: vpn, url: manualURL, preferManualOpen: true)
         }
     }
 
@@ -578,38 +641,35 @@ final class ShellStore: NSObject, ObservableObject {
         vpnStillActiveWarning = nil
         unreachableError = nil
         isSwitchingVPN = true
+        activationGeneration += 1
+        let gen = activationGeneration
         Task {
-            await openConnectVPNURL(for: target, config: vpn)
+            await runStep2CheckAlivpnAndProceed(
+                for: target,
+                config: vpn,
+                generation: gen,
+                allowLaunchConnect: true,
+                isAutomatic: false
+            )
         }
     }
 
     func triggerManualVPNSwitch(for targetProfile: ServerProfile? = nil) {
         guard let target = targetProfile ?? profile,
               let vpn = target.activeVPNConfig else { return }
+        pollTask?.cancel()
+        activationGeneration += 1
+        let gen = activationGeneration
+        unreachableError = nil
+        vpnStillActiveWarning = nil
         Task {
-            // Always verify first: if the VPN/intranet server is already reachable, skip jumping!
-            connectionStatusText = "正在检测 \(vpn.displayLabel) 是否已连接…"
-            unreachableError = nil
-            let probe = await probeReachability(for: target)
-            guard target.id == activeProfileId else { return }
-            switch probe {
-            case .reachable:
-                serverReachable = true
-                showNotice("检测到 \(vpn.displayLabel) 已连接，无需重复跳转")
-                activateCurrentServer(allowAutoVPN: false)
-                return
-            case .untrustedCertificate(let cert):
-                serverReachable = true
-                showNotice("检测到 \(vpn.displayLabel) 已连接，请先允许未知证书")
-                pendingCertChallenge = PendingCertChallenge(profileId: target.id, cert: cert)
-                return
-            case .tlsError(let reason):
-                serverReachable = true
-                unreachableError = "检测到 \(vpn.displayLabel) 已连接，无需重连；但 TLS 证书校验失败：\(reason)"
-                return
-            case .unreachable:
-                await launchVPNFlow(for: target, config: vpn, isAutomatic: false)
-            }
+            await runFixedVPNCheckFlow(
+                for: target,
+                config: vpn,
+                generation: gen,
+                allowAutoSwitch: true,
+                isAutomatic: false
+            )
         }
     }
 
@@ -681,59 +741,47 @@ final class ShellStore: NSObject, ObservableObject {
         }
     }
 
-    private func launchVPNFlow(
+    private func launchShadowrocketDisconnectOnce(
         for target: ServerProfile,
         config: ServerVPNConfig,
-        isAutomatic: Bool,
-        forceDisconnectStep: Bool = false,
-        preferManualOpen: Bool = false
+        url disconnectURL: URL,
+        preferManualOpen: Bool
     ) async {
         pollTask?.cancel()
-        if isAutomatic {
-            lastAutoVPNJumpAt[target.id] = Date()
-        }
         isSwitchingVPN = true
         vpnStillActiveWarning = nil
         unreachableError = nil
         didEnterBackgroundForVPN = false
 
-        let beforeSnapshot = VPNHelper.vpnSnapshot()
-        let disconnectRaw = config.trimmedDisconnectURL
-
-        let disconnectURL: URL? = preferManualOpen
-            ? VPNHelper.manualOpenURL(for: disconnectRaw)
-            : VPNHelper.prepareDisconnectURL(disconnectRaw)
-
-        if !disconnectRaw.isEmpty && (forceDisconnectStep || beforeSnapshot.isActive),
-           let disconnectURL {
-            if preferManualOpen {
-                connectionStatusText = "已打开 Shadowrocket，请手动关闭顶部开关（以及按需连接），再点左上角「◀ Codeck」返回以连接 \(config.displayLabel)…"
-                showNotice("请手动关闭旧 VPN 后点左上角返回 Codeck")
-            } else if VPNHelper.isShortcutURL(disconnectRaw) {
-                connectionStatusText = "正在通过快捷指令关闭旧 VPN，完成后自动连接 \(config.displayLabel)…"
-                showNotice("正在通过快捷指令断开旧 VPN…")
-            } else {
-                connectionStatusText = "正在断开旧 VPN，确认断开后将自动跳转至 \(config.displayLabel)…"
-                showNotice("正在断开旧 VPN，随后自动打开 \(config.displayLabel)")
-            }
-            pendingVPNStep = .awaitingConnect(
-                profileId: target.id,
-                config: config,
-                beforeSnapshot: beforeSnapshot,
-                attempt: preferManualOpen ? 2 : 1,
-                startedAt: Date()
-            )
-            let opened = await VPNHelper.openExternalURL(disconnectURL)
-            if !opened {
-                // Disconnect app unavailable or cancelled: fall back directly to target VPN URL
-                pendingVPNStep = nil
-                didEnterBackgroundForVPN = false
-                await openConnectVPNURL(for: target, config: config)
-            }
-            return
+        if preferManualOpen {
+            connectionStatusText = "已打开 Shadowrocket，请手动关闭顶部开关（以及按需连接），再点左上角「◀ Codeck」返回以继续…"
+            showNotice("请手动关闭 Shadowrocket 后点左上角返回 Codeck")
+        } else if VPNHelper.isShortcutURL(disconnectURL.absoluteString) {
+            connectionStatusText = "检测到 Shadowrocket 已连接，正在通过快捷指令关闭…"
+            showNotice("检测到小火箭已连接，正在断开…")
+        } else {
+            connectionStatusText = "检测到 Shadowrocket 已连接，正在断开后检测 \(config.displayLabel)…"
+            showNotice("检测到 Shadowrocket 已连接，正在关闭…")
         }
-
-        await openConnectVPNURL(for: target, config: config)
+        pendingVPNStep = .awaitingShadowrocketDisconnect(
+            profileId: target.id,
+            config: config,
+            startedAt: Date()
+        )
+        let opened = await VPNHelper.openExternalURL(disconnectURL)
+        if !opened {
+            pendingVPNStep = nil
+            didEnterBackgroundForVPN = false
+            activationGeneration += 1
+            let gen = activationGeneration
+            await runStep2CheckAlivpnAndProceed(
+                for: target,
+                config: config,
+                generation: gen,
+                allowLaunchConnect: true,
+                isAutomatic: false
+            )
+        }
     }
 
     private func openConnectVPNURL(for target: ServerProfile, config: ServerVPNConfig) async {
@@ -865,7 +913,7 @@ final class ShellStore: NSObject, ObservableObject {
     private func advancePendingVPNStepIfNeeded(fromURLCallback: Bool) async {
         guard let step = pendingVPNStep else { return }
         switch step {
-        case .awaitingConnect(let profileId, let config, let beforeSnapshot, let attempt, let startedAt):
+        case .awaitingShadowrocketDisconnect(let profileId, let config, let startedAt):
             guard fromURLCallback || didEnterBackgroundForVPN else { return }
             didEnterBackgroundForVPN = false
             pollTask?.cancel()
@@ -874,29 +922,24 @@ final class ShellStore: NSObject, ObservableObject {
                 isSwitchingVPN = false
                 return
             }
-            pendingVPNStep = .launchingConnect(profileId: profileId)
+            pendingVPNStep = .verifyingShadowrocketDisconnect(profileId: profileId)
             guard let target = profiles.first(where: { $0.id == profileId }) else {
                 pendingVPNStep = nil
                 isSwitchingVPN = false
                 return
             }
 
-            // Silently verify old VPN teardown (zero network traffic so On-Demand won't re-trigger).
-            // Require 2 consecutive confirmed-off checks (250ms apart) to avoid transient flickers.
-            // Stage 1 (`disconnect`) waits up to 2.5s; if Shadowrocket was cold and didn't disconnect,
-            // automatically escalate to Stage 2 (`close?x-success=codeck://vpn-connect`) while warm!
-            connectionStatusText = attempt == 1
-                ? "正在确认 Shadowrocket 已完全断开…"
-                : "正在二次确认 Shadowrocket 已断开…"
-            let maxChecks = (attempt == 1) ? 10 : 18
+            // Wait silently (no network requests!) up to 4.5s for Shadowrocket's 127.0.0.1 proxy to disappear.
+            // Never fire a second Shadowrocket URL command automatically (re-sending can toggle it back ON!).
+            connectionStatusText = "正在确认 Shadowrocket 已完全断开…"
             var consecutiveOff = 0
             var disconnected = false
-            for idx in 0..<maxChecks {
+            for idx in 0..<18 {
                 if idx > 0 {
                     try? await Task.sleep(nanoseconds: 250_000_000)
                 }
-                guard case .launchingConnect(let currentId) = pendingVPNStep, currentId == profileId else { return }
-                if VPNHelper.didDisconnect(before: beforeSnapshot, after: VPNHelper.vpnSnapshot()) {
+                guard case .verifyingShadowrocketDisconnect(let currentId) = pendingVPNStep, currentId == profileId else { return }
+                if !VPNHelper.isShadowrocketConnected() {
                     consecutiveOff += 1
                     if consecutiveOff >= 2 {
                         disconnected = true
@@ -906,40 +949,32 @@ final class ShellStore: NSObject, ObservableObject {
                     consecutiveOff = 0
                 }
             }
-            guard case .launchingConnect(let currentId) = pendingVPNStep, currentId == profileId else { return }
+            guard case .verifyingShadowrocketDisconnect(let currentId) = pendingVPNStep, currentId == profileId else { return }
+            pendingVPNStep = nil
 
             if !disconnected {
-                if attempt == 1,
-                   let stage2URL = VPNHelper.secondaryShadowrocketDisconnectURL(for: config.trimmedDisconnectURL) {
-                    connectionStatusText = "Shadowrocket 尚未断开，正在自动执行二次断开…"
-                    showNotice("正在自动二次断开 Shadowrocket…")
-                    didEnterBackgroundForVPN = false
-                    pendingVPNStep = .awaitingConnect(
-                        profileId: profileId,
-                        config: config,
-                        beforeSnapshot: beforeSnapshot,
-                        attempt: 2,
-                        startedAt: Date()
-                    )
-                    let openedStage2 = await VPNHelper.openExternalURL(stage2URL)
-                    if openedStage2 {
-                        return
-                    }
-                }
-                pendingVPNStep = nil
                 isSwitchingVPN = false
-                let msg = "检测到旧 VPN（Shadowrocket）仍未断开，此时直接连接 \(config.displayLabel) 会被拒绝。\n若小火箭开启了「按需连接」，请点下方打开小火箭手动关闭开关及按需连接后返回。"
+                let msg = "检测到 Shadowrocket 仍处于连接状态，为防止阿里 VPN 拒绝或反向开关，已暂停自动跳转。\n请点下方打开 Shadowrocket 手动关闭开关（以及按需连接）后返回。\n（\(VPNHelper.diagnosticSummary())）"
                 vpnStillActiveWarning = msg
                 unreachableError = msg
                 return
             }
 
-            connectionStatusText = "旧 VPN 已断开，正在跳转至 \(config.displayLabel)…"
-            try? await Task.sleep(nanoseconds: 500_000_000)
-            guard case .launchingConnect(let stillId) = pendingVPNStep, stillId == profileId else { return }
-            await openConnectVPNURL(for: target, config: config)
+            // Step 1 complete (Shadowrocket verified OFF). Now run Step 2: check if Alilang VPN is already connected.
+            connectionStatusText = "Shadowrocket 已断开，正在检测 \(config.displayLabel)…"
+            try? await Task.sleep(nanoseconds: 450_000_000)
+            guard target.id == activeProfileId else { return }
+            activationGeneration += 1
+            let gen = activationGeneration
+            await runStep2CheckAlivpnAndProceed(
+                for: target,
+                config: config,
+                generation: gen,
+                allowLaunchConnect: true,
+                isAutomatic: false
+            )
 
-        case .launchingConnect:
+        case .verifyingShadowrocketDisconnect:
             return
 
         case .awaitingReturn(let profileId, _, let startedAt):

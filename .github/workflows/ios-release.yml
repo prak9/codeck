@@ -117,10 +117,11 @@ jobs:
           now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
           notes = custom_notes or (
-              f"Codeck iOS v{version} (Build {build}) · 内置两段式断小火箭 + 串联 alivpn 快捷指令全自动返回\n"
-              "- 内置两段式自动断开 Shadowrocket：先发 shadowrocket://disconnect?x-success=codeck://vpn-connect；若 2.5 秒内未断开（如小火箭刚冷启动未响应）自动补发 shadowrocket://close?x-success=codeck://vpn-connect，不退桌面\n"
-              "- 严格双重断连校验：必须连续 2 次确认 127.0.0.1 代理与 VPN 隧道同时下线，才自动拉起你的 alivpn 快捷指令（仅需保留 4/5/6 步：连阿里郎 → 等待 → 返回 Codeck）\n"
-              "- 升级后自动一次性迁移已保存的阿里服务器为「内置断小火箭 + alivpn」组合，返回 Codeck 后平滑重试 5 次直至内网就绪"
+              f"Codeck iOS v{version} (Build {build}) · 修复未连小火箭时被误触发反向开启的问题，固定严格两步流程\n"
+              "- 根因修复：不再用系统通用 utun* 接口误判 Shadowrocket 在线（iOS Wi-Fi 通话/iCloud/阿里郎自身都会带 utun），改为精准检测 Shadowrocket 的本地回环代理（127.0.0.1 / localhost / ::1）\n"
+              "- 移除二次补发指令，彻底杜绝把已关闭的 Shadowrocket 反向切回开启\n"
+              "- 固定两步流程：1. 精准检测 Shadowrocket 已连接才关闭一次并确认断开；2. 探测阿里 VPN / 内网是否已连通，未连通才调用 alivpn 快捷指令连阿里郎并自动切回 Codeck\n"
+              "- 服务器编辑页与提示中直接展示实时 VPN 检测诊断（小火箭连接状态与本地代理端口）"
           )
 
           current_entry = {

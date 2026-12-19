@@ -354,7 +354,7 @@ struct ServerEditorSheet: View {
                 } header: {
                     Text("VPN 自动切换")
                 } footer: {
-                    Text("默认内置两段式自动断开小火箭（先 shadowrocket://disconnect，未断开自动补发 shadowrocket://close 回调），连续两次确认 127.0.0.1 代理与 VPN 隧道均已下线后，再自动调用快捷指令 alivpn 连阿里 VPN 并切回 Codeck。")
+                    Text("固定两步流程：1. 精准检测 Shadowrocket 本地代理（127.0.0.1）是否连接，仅在已连接时关闭一次（未连接绝不触碰小火箭）；2. 检测阿里 VPN / 内网是否已连通，未连通才调用 alivpn 快捷指令连阿里郎并自动切回 Codeck。\n当前检测：\(VPNHelper.diagnosticSummary())")
                 }
 
                 if let errorMessage {
