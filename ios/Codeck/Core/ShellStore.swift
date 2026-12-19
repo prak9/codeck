@@ -150,6 +150,7 @@ final class ShellStore: NSObject, ObservableObject {
     private var pendingVPNStep: PendingVPNStep?
     private var didEnterBackgroundForVPN = false
     private var lastAutoVPNJumpAt: [UUID: Date] = [:]
+    private var lastVPNReturnStartedAt: Date?
     private var activationGeneration: Int = 0
     private var pollTask: Task<Void, Never>?
     private var notifiedKeys: Set<String> = []
@@ -620,7 +621,7 @@ final class ShellStore: NSObject, ObservableObject {
     }
 
     private func canAutoJumpVPN(for profileId: UUID) -> Bool {
-        if let last = lastAutoVPNJumpAt[profileId], Date().timeIntervalSince(last) < 15 {
+        if let last = lastAutoVPNJumpAt[profileId], Date().timeIntervalSince(last) < 30 {
             return false
         }
         return true
@@ -745,10 +746,15 @@ final class ShellStore: NSObject, ObservableObject {
             unreachableError = "VPN 跳转链接格式无效，请在服务器配置中检查。"
             return
         }
-        connectionStatusText = "正在打开 \(config.displayLabel)，连好后返回 Codeck 将自动加载…"
+        if VPNHelper.isShortcutURL(config.trimmedConnectURL) {
+            connectionStatusText = "正在运行快捷指令切换 \(config.displayLabel)，完成后将自动返回 Codeck…"
+            showNotice("正在自动切换 \(config.displayLabel)…")
+        } else {
+            connectionStatusText = "正在打开 \(config.displayLabel)，连好后返回 Codeck 将自动加载…"
+            showNotice("未检测到 \(config.displayLabel)，正在跳转连接…")
+        }
         didEnterBackgroundForVPN = false
         pendingVPNStep = .awaitingReturn(profileId: target.id, config: config, startedAt: Date())
-        showNotice("未检测到 \(config.displayLabel)，正在跳转连接…")
         let opened = await VPNHelper.openExternalURL(connectURL)
         if !opened {
             isSwitchingVPN = false
@@ -826,16 +832,24 @@ final class ShellStore: NSObject, ObservableObject {
     }
 
     func handleScenePhase(_ phase: ScenePhase) {
-        guard profile != nil else { return }
+        guard let active = profile else { return }
         switch phase {
         case .active:
             if !isLocked {
-                // Never fire background network polling while mid-VPN-switch, otherwise
-                // Shadowrocket "Connect On Demand" can be woken back up immediately.
-                if pendingVPNStep == nil && !isSwitchingVPN {
-                    startBackgroundPoll()
+                if pendingVPNStep != nil {
+                    Task { await advancePendingVPNStepIfNeeded(fromURLCallback: false) }
+                } else if !isSwitchingVPN {
+                    if !cookiesReady,
+                       unreachableError != nil,
+                       let vpn = active.activeVPNConfig,
+                       vpn.autoSwitchOnUnreachable,
+                       canAutoJumpVPN(for: active.id) {
+                        // Returning to Codeck on an offline VPN server -> probe & auto-switch cleanly.
+                        activateCurrentServer(allowAutoVPN: true)
+                    } else {
+                        startBackgroundPoll()
+                    }
                 }
-                Task { await advancePendingVPNStepIfNeeded(fromURLCallback: false) }
             }
         case .background:
             if pendingVPNStep != nil {
@@ -915,8 +929,12 @@ final class ShellStore: NSObject, ObservableObject {
     }
 
     /// Reconnects smoothly after returning from Alilang / `alivpn` Shortcut. Retries reachability
-    /// up to 4 times (~4.2s total) so a brief VPN routing/DNS settle delay never shows a false error.
+    /// up to 5 times (~6.0s total) so a brief VPN routing/DNS settle delay never shows a false error.
     private func reconnectAfterVPNReturn(for active: ServerProfile) async {
+        if let last = lastVPNReturnStartedAt, Date().timeIntervalSince(last) < 1.5 {
+            return
+        }
+        lastVPNReturnStartedAt = Date()
         pollTask?.cancel()
         activationGeneration += 1
         let gen = activationGeneration
@@ -929,7 +947,7 @@ final class ShellStore: NSObject, ObservableObject {
         showNotice("已返回 Codeck，正在连接「\(active.displayName)」…")
         await urlSession.reset()
 
-        let delays: [UInt64] = [600_000_000, 1_100_000_000, 1_200_000_000, 1_300_000_000]
+        let delays: [UInt64] = [500_000_000, 1_000_000_000, 1_200_000_000, 1_500_000_000, 1_800_000_000]
         var lastUnreachableReason = "连接超时"
         for (idx, delay) in delays.enumerated() {
             try? await Task.sleep(nanoseconds: delay)

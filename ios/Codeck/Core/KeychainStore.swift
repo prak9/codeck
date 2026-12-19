@@ -21,7 +21,7 @@ struct ServerVPNConfig: Codable, Equatable {
 
     var enabled: Bool = false
     var label: String = "阿里 VPN"
-    var disconnectURL: String = "shadowrocket://disconnect"
+    var disconnectURL: String = ""
     var connectURL: String = ServerVPNConfig.defaultAlivpnConnectURL
     var probeURL: String = ""
     var autoSwitchOnUnreachable: Bool = true
@@ -50,7 +50,7 @@ struct ServerVPNConfig: Codable, Equatable {
     init(
         enabled: Bool = false,
         label: String = "阿里 VPN",
-        disconnectURL: String = "shadowrocket://disconnect",
+        disconnectURL: String = "",
         connectURL: String = ServerVPNConfig.defaultAlivpnConnectURL,
         probeURL: String = "",
         autoSwitchOnUnreachable: Bool = true
@@ -77,7 +77,7 @@ struct ServerVPNConfig: Codable, Equatable {
     static let alilangAfterShadowrocket = ServerVPNConfig(
         enabled: true,
         label: "阿里 VPN",
-        disconnectURL: "shadowrocket://disconnect",
+        disconnectURL: "",
         connectURL: ServerVPNConfig.defaultAlivpnConnectURL,
         probeURL: "",
         autoSwitchOnUnreachable: true
@@ -183,16 +183,26 @@ final class KeychainStore {
     func loadVault() -> ServerVault {
         if let data = readData(account: vaultAccount),
            var vault = try? JSONDecoder().decode(ServerVault.self, from: data) {
-            let migrationKey = "codeck.migratedAlivpnConnect.v1"
+            let migrationKey = "codeck.migratedAlivpnDirect.v2"
             if !UserDefaults.standard.bool(forKey: migrationKey) {
                 var changed = false
                 for idx in vault.profiles.indices {
-                    if var vpn = vault.profiles[idx].vpnConfig,
-                       vpn.enabled,
-                       vpn.trimmedConnectURL.lowercased() == "alilang://vpn/intranet" {
-                        vpn.connectURL = ServerVPNConfig.defaultAlivpnConnectURL
-                        vault.profiles[idx].vpnConfig = vpn
-                        changed = true
+                    if var vpn = vault.profiles[idx].vpnConfig, vpn.enabled {
+                        let connectLower = vpn.trimmedConnectURL.lowercased()
+                        if connectLower == "alilang://vpn/intranet" || connectLower == ServerVPNConfig.defaultAlivpnConnectURL {
+                            if vpn.connectURL != ServerVPNConfig.defaultAlivpnConnectURL {
+                                vpn.connectURL = ServerVPNConfig.defaultAlivpnConnectURL
+                                changed = true
+                            }
+                            let discLower = vpn.trimmedDisconnectURL.lowercased()
+                            if discLower.hasPrefix("shadowrocket://") {
+                                // Let the `alivpn` Shortcut handle Shadowrocket disconnect natively via iOS `设定 VPN`
+                                // instead of invoking flaky shadowrocket:// URL schemes first.
+                                vpn.disconnectURL = ""
+                                changed = true
+                            }
+                            vault.profiles[idx].vpnConfig = vpn
+                        }
                     }
                 }
                 if changed {
