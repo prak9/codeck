@@ -19,6 +19,8 @@ let codexCache = { expires: 0, names: new Map(), starts: [], writers: [], histor
 const codexPaneSessions = new Map();
 const codexRolloutMetadata = new Map();
 const claudeTranscriptIndexes = new Map();
+const qoderTranscriptIndexes = new Map();
+const codexRolloutFileIndexes = new Map();
 const codexHistoryIndexes = new WeakMap();
 let clockTicksPromise;
 
@@ -759,6 +761,107 @@ function refreshClaudeTranscriptIndex(index, claudeHome, now) {
   for (const id of index.slugs.keys()) {
     if (!files.has(id)) index.slugs.delete(id);
   }
+}
+
+function statMtimeMs(file) {
+  try {
+    const stat = fs.statSync(file);
+    return Number.isFinite(stat.mtimeMs) && stat.mtimeMs > 0 ? Math.floor(stat.mtimeMs) : null;
+  } catch {
+    return null;
+  }
+}
+
+function cachedTranscriptFile(indexes, home, id, now, scan) {
+  let index = indexes.get(home);
+  if (!index) {
+    index = { files: new Map(), nextScanAt: 0 };
+    indexes.set(home, index);
+  }
+  let file = index.files.get(id);
+  if (!file && now >= index.nextScanAt) {
+    index.files = scan(home);
+    index.nextScanAt = now + CLAUDE_TRANSCRIPT_MISS_TTL_MS;
+    file = index.files.get(id);
+  }
+  if (!file) return null;
+  const mtime = statMtimeMs(file);
+  if (mtime == null) {
+    index.files.delete(id);
+    if (now >= index.nextScanAt) {
+      index.files = scan(home);
+      index.nextScanAt = now + CLAUDE_TRANSCRIPT_MISS_TTL_MS;
+      const refreshed = index.files.get(id);
+      return refreshed ? statMtimeMs(refreshed) : null;
+    }
+    return null;
+  }
+  return mtime;
+}
+
+export function resolveAgentSessionMtime(agent, env = process.env, now = Date.now()) {
+  const kind = agent?.kind;
+  const rawId = typeof agent?.id === 'string' ? agent.id.trim() : '';
+  if (!kind || !rawId || !new RegExp(`^${UUID}$`, 'i').test(rawId)) return null;
+  const id = rawId.toLowerCase();
+
+  if (kind === 'agy') {
+    const conversationsDir = env.AGY_CONVERSATIONS_DIR
+      || path.join(env.HOME || os.homedir(), '.gemini/antigravity-cli/conversations');
+    const dbFile = path.join(conversationsDir, `${rawId}.db`);
+    const dbMtime = statMtimeMs(dbFile);
+    let walMtime = null;
+    try {
+      const walStat = fs.statSync(`${dbFile}-wal`);
+      // Only treat WAL mtime as an active interaction when WAL holds uncommitted bytes;
+      // 0-byte WAL files and -shm files are touched by read-only readers.
+      if (walStat.size > 0 && Number.isFinite(walStat.mtimeMs) && walStat.mtimeMs > 0) {
+        walMtime = Math.floor(walStat.mtimeMs);
+      }
+    } catch { /* No active WAL file. */ }
+    if (dbMtime == null && walMtime == null) return null;
+    return Math.max(dbMtime || 0, walMtime || 0);
+  }
+
+  if (kind === 'codex') {
+    const codexHome = env.CODEX_HOME || path.join(env.HOME || os.homedir(), '.codex');
+    return cachedTranscriptFile(codexRolloutFileIndexes, codexHome, id, now, (home) => {
+      const map = new Map();
+      const files = walkFiles(path.join(home, 'sessions'), (name) => name.startsWith('rollout-') && name.endsWith('.jsonl'));
+      for (const file of files) {
+        const parsed = parseRolloutFilename(path.basename(file));
+        if (parsed?.id) map.set(parsed.id.toLowerCase(), file);
+      }
+      return map;
+    });
+  }
+
+  if (kind === 'claude') {
+    const claudeHome = env.CLAUDE_CONFIG_DIR || path.join(env.HOME || os.homedir(), '.claude');
+    const index = claudeTranscriptIndex(claudeHome);
+    let file = index.files.get(id);
+    if (!file && now >= index.nextScanAt) {
+      refreshClaudeTranscriptIndex(index, claudeHome, now);
+      file = index.files.get(id);
+    }
+    if (!file) return null;
+    const mtime = statMtimeMs(file);
+    if (mtime == null) {
+      index.files.delete(id);
+      index.slugs.delete(id);
+    }
+    return mtime;
+  }
+
+  if (kind === 'qodercli') {
+    const qoderHome = env.QODER_CONFIG_DIR || path.join(env.HOME || os.homedir(), env.QODER_CONFIG_DIR_NAME || '.qoder');
+    return cachedTranscriptFile(qoderTranscriptIndexes, qoderHome, id, now, (home) => new Map(
+      walkFiles(path.join(home, 'projects'), (name) => new RegExp(`^${UUID}\\.jsonl$`, 'i').test(name))
+        .map((file) => [path.basename(file, '.jsonl').toLowerCase(), file]),
+    ));
+  }
+
+  return null;
 }
 
 function findClaudeSlug(sessionId, claudeHome, now = Date.now()) {

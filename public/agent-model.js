@@ -256,6 +256,7 @@ export function tmuxSessionsToThreads(sessions) {
         ...(session.createdAt != null ? { createdAt: session.createdAt } : {}),
         title: session.agent?.name || session.name,
         activityAt: session.activityAt,
+        ...(session.interactionAt != null ? { interactionAt: session.interactionAt } : {}),
         ...(session.checkpoint ? { checkpoint: session.checkpoint } : {}),
         status: session.status === 'working' || session.status === 'background'
           ? session.status

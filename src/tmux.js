@@ -3,7 +3,7 @@ import { execFile } from 'node:child_process';
 import { access, constants, realpath } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { promisify } from 'node:util';
-import { detectPaneAgents } from './agents.js';
+import { detectPaneAgents, resolveAgentSessionMtime } from './agents.js';
 import { clampTerminalGrid } from '../public/terminal-utils.js';
 import { parseQoderQuestion, QoderQuestionTracker } from './qoder-question.js';
 import { agyCommandMenu } from './agy-command-menu.js';
@@ -832,6 +832,18 @@ export function resolveAgentBackgroundState({ agent, screenSignals }) {
   return (agent.kind === 'claude' || agent.kind === 'qodercli' || agent.kind === 'agy') && Boolean(screenSignals?.background);
 }
 
+export function sessionInteractionTime(session) {
+  return Number(session?.interactionAt) || Number(session?.activityAt) || Number(session?.createdAt) || 0;
+}
+
+export function sortSessionsByInteraction(sessions) {
+  return [...(sessions || [])].sort((a, b) => (
+    sessionInteractionTime(b) - sessionInteractionTime(a)
+    || Number(b?.createdAt || 0) - Number(a?.createdAt || 0)
+    || String(a?.name || '').localeCompare(String(b?.name || ''))
+  ));
+}
+
 export async function listSessions({ refreshAgentIdentities = false, refreshPaneSession = null } = {}) {
   try {
     const [{ stdout }, { stdout: paneOutput }] = await Promise.all([
@@ -891,7 +903,7 @@ export async function listSessions({ refreshAgentIdentities = false, refreshPane
       if (!screenBySession.has(session)) screenActivity.delete(session);
     }
 
-    return parsedSessions
+    const entries = parsedSessions
       .map((session) => {
         const detectedAgent = resolvedAgents.get(session.name) || null;
         const agentKind = agentKindBySession.get(session.name) || null;
@@ -926,16 +938,21 @@ export async function listSessions({ refreshAgentIdentities = false, refreshPane
         const paneScreen = paneScreenCache.get(session.name);
         if (paneScreen) paneScreen.working = Boolean(detectedAgent && (hasRunningProcess || question || commandMenu
           || (agentKind === 'agy' && hasBackgroundProcess)));
+        const fileMtime = agent?.id ? resolveAgentSessionMtime(agent, process.env, now) : null;
+        const interactionAt = fileMtime ?? Math.max(Number(session.activityAt) || 0, Number(session.createdAt) || 0);
+        const activityAt = fileMtime ?? session.activityAt;
         return {
           ...session,
+          activityAt,
+          interactionAt,
           agent,
           paneId: paneBySession.get(session.name)?.paneId,
           ...(shellLiveOutput ? { liveOutput: shellLiveOutput } : {}),
           currentCommand: paneCommandBySession.get(session.name) || 'bash',
           hasRunningProcess,
         };
-      })
-      .sort((a, b) => Number(b.createdAt) - Number(a.createdAt) || a.name.localeCompare(b.name));
+      });
+    return sortSessionsByInteraction(entries);
   } catch (error) {
     if (error.code === 1) return [];
     throw error;

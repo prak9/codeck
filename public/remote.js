@@ -31,7 +31,7 @@ import {
   turnErrorText,
   userMessageDeliveryBaseline,
   userMessageText,
-} from './agent-model.js?v=58';
+} from './agent-model.js?v=59';
 import { reconcileChildOrder } from './keyed-children.js?v=1';
 import { composerControlState, composerSubmitAction, createComposerRequestGate, draftAfterSuccessfulSend, sessionStatusAfterSend } from './remote-composer.js?v=7';
 import { attachmentMessage, validateAttachmentSelection } from './remote-attachments.js?v=2';
@@ -71,7 +71,8 @@ import {
   saveHiddenSessionPrefixes,
   saveSessionFolderPrefixes,
   setSessionFolderExpanded,
-} from './session-visibility.js?v=2';
+  sortSessionsByInteraction,
+} from './session-visibility.js?v=3';
 import {
   SIDEBAR_HIDDEN_STORAGE_KEY,
   applySidebarHidden,
@@ -900,11 +901,15 @@ function updateThreadActivity(provider, threadId, status) {
   const thread = matches.length === 1 ? matches[0] : findTmuxThreadTarget(matches, state.thread);
   if (thread?.tmux && !thread.tmux.name) {
     thread.tmux.status = status;
-    thread.tmux.activityAt = Date.now();
+    const nowTs = Date.now();
+    thread.tmux.activityAt = nowTs;
+    thread.tmux.interactionAt = nowTs;
   }
   if (state.provider === provider && state.thread?.id === threadId && state.thread.tmux && !state.thread.tmux.name) {
     state.thread.tmux.status = status;
-    state.thread.tmux.activityAt = Date.now();
+    const nowTs = Date.now();
+    state.thread.tmux.activityAt = nowTs;
+    state.thread.tmux.interactionAt = nowTs;
   }
   if (thread) renderThreadList();
 }
@@ -1515,7 +1520,8 @@ function renderThreadList() {
   const focusedTmuxSession = focusedThread?.dataset.tmuxSession;
   const focusedProgress = Boolean(document.activeElement?.closest?.('.thread-progress-button'));
   const focusedFolder = document.activeElement?.closest?.('[data-session-folder]')?.dataset.sessionFolder;
-  const { visible, hidden } = sessionVisibilityPartition();
+  const { visible: rawVisible, hidden } = sessionVisibilityPartition();
+  const visible = sortSessionsByInteraction(rawVisible);
   syncSessionVisibilityButton(hidden.length);
   if ($('#sessionVisibilityDialog').open) updateSessionVisibilitySummary();
   if (!visible.length) {
@@ -2998,7 +3004,9 @@ async function submitComposer({ explicitInterrupt = false, presetText = null } =
             ));
           }
           state.thread.tmux.status = nextStatus;
-          state.thread.tmux.activityAt = Date.now();
+          const sentAt = Date.now();
+          state.thread.tmux.activityAt = sentAt;
+          state.thread.tmux.interactionAt = sentAt;
         }
         const listedThread = findTmuxThreadTarget(state.threads, {
           id: targetThreadId,
@@ -3007,7 +3015,9 @@ async function submitComposer({ explicitInterrupt = false, presetText = null } =
         });
         if (listedThread?.tmux) {
           listedThread.tmux.status = nextStatus;
-          listedThread.tmux.activityAt = Date.now();
+          const sentAt = Date.now();
+          listedThread.tmux.activityAt = sentAt;
+          listedThread.tmux.interactionAt = sentAt;
         }
         if (stillActive) state.threadRefreshUntil = workingAfterSend && !sentPendingSession
           ? Date.now() + 10_000

@@ -283,6 +283,7 @@ function tmuxThreads(provider, sessions, threads) {
         name: session.name,
         title: session.agent.name || session.name,
         activityAt: session.activityAt,
+        ...(session.interactionAt != null ? { interactionAt: session.interactionAt } : {}),
         ...(session.checkpoint ? { checkpoint: session.checkpoint } : {}),
         status: resolveSessionStatus(session),
         available,

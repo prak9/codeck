@@ -51,7 +51,8 @@ import {
   saveHiddenSessionPrefixes,
   saveSessionFolderPrefixes,
   setSessionFolderExpanded,
-} from './session-visibility.js?v=2';
+  sortSessionsByInteraction,
+} from './session-visibility.js?v=3';
 import {
   SIDEBAR_HIDDEN_STORAGE_KEY,
   applySidebarHidden,
@@ -745,7 +746,8 @@ function renderSessions({ force = false } = {}) {
   const scrollTop = list.scrollTop;
   const focusedSession = document.activeElement?.closest?.('[data-session]')?.dataset.session;
   const focusedFolder = document.activeElement?.closest?.('[data-session-folder]')?.dataset.sessionFolder;
-  const { visible, hidden } = sessionVisibilityPartition();
+  const { visible: rawVisible, hidden } = sessionVisibilityPartition();
+  const visible = sortSessionsByInteraction(rawVisible);
   syncSessionVisibilityButton(hidden.length);
   if ($('#sessionVisibilityDialog').open) updateSessionVisibilitySummary();
   if (!visible.length) {
