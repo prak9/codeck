@@ -78,3 +78,26 @@ test('shared handoff payload normalizer and status formatter handle cross-provid
   assert.match(msg, /继承 2 份工作文件/);
   assert.match(msg, /1 项任务、1 个 Bot/);
 });
+
+test('createAuthorizedApiClient binds default globalThis.fetch to globalThis (no browser Illegal invocation) and app.js initializes api before first use', async (t) => {
+  const originalFetch = globalThis.fetch;
+  let receivedThis = null;
+  globalThis.fetch = async function strictBrowserFetch() {
+    receivedThis = this;
+    if (this !== globalThis) throw new TypeError("Failed to execute 'fetch' on 'Window': Illegal invocation");
+    return new Response(JSON.stringify({ sessions: [] }), { status: 200 });
+  };
+  t.after(() => { globalThis.fetch = originalFetch; });
+
+  const api = createAuthorizedApiClient({ getToken: () => 'tok' });
+  const result = await api('/api/sessions');
+  assert.deepEqual(result, { sessions: [] });
+  assert.equal(receivedThis, globalThis);
+
+  const fs = await import('node:fs');
+  const appSource = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  const apiDeclPos = appSource.indexOf('const apiClient = createAuthorizedApiClient(');
+  const firstUsePos = appSource.indexOf('bindTerminalTurnImages(');
+  assert.ok(apiDeclPos > 0 && firstUsePos > 0 && apiDeclPos < firstUsePos,
+    'app.js must initialize apiClient before bindTerminalTurnImages to avoid TDZ ReferenceError on load');
+});

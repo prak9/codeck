@@ -70,7 +70,7 @@ import {
   migrateOwnerToken,
   normalizeHandoffRequest,
   websocketProtocolToken,
-} from './session-client-core.js?v=1';
+} from './session-client-core.js?v=2';
 
 let outputHistory;
 let workfilesPanel;
@@ -174,6 +174,10 @@ function localInputEnabled() {
   catch { return false; }
 }
 
+const apiClient = createAuthorizedApiClient({ getToken: () => state.token });
+function api(path, options = {}) {
+  return apiClient(path, options);
+}
 const TERMINAL_KEY_HINT = '回车发送 · \u2303J 换行 · @ Tab Esc 直达 CLI';
 const PROGRESS_PROMPT = AUTONOMY_PROGRESS_PROMPT;
 const terminalTurnImages = bindTerminalTurnImages({
@@ -387,8 +391,6 @@ async function submitTerminalVoiceDraft() {
     syncTerminalVoiceControls();
   }
 }
-
-const api = createAuthorizedApiClient({ getToken: () => state.token });
 
 function shellQuotePath(value) {
   return `'${String(value).replaceAll("'", "'\\\\''")}'`;

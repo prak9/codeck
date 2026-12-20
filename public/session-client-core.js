@@ -115,13 +115,14 @@ export function migrateOwnerToken(localStore, sessionStore) {
   return localStore?.getItem?.('codeck-token') || '';
 }
 
-export function createAuthorizedApiClient({ getToken, fetchImpl = globalThis.fetch } = {}) {
+export function createAuthorizedApiClient({ getToken, fetchImpl = null } = {}) {
   return async function api(path, options = {}) {
     const token = typeof getToken === 'function' ? getToken() : '';
-    const response = await fetchImpl(path, {
+    const init = {
       ...options,
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}`, ...options.headers },
-    });
+    };
+    const response = await (fetchImpl ? fetchImpl(path, init) : globalThis.fetch(path, init));
     if (response.status === 401) throw new Error('UNAUTHORIZED');
     if (!response.ok) {
       const body = await response.json().catch(() => ({}));

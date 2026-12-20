@@ -89,7 +89,7 @@ import {
   normalizeHandoffRequest,
   providerDetails as sharedProviderDetails,
   websocketProtocolToken,
-} from './session-client-core.js?v=1';
+} from './session-client-core.js?v=2';
 
 const $ = (selector) => document.querySelector(selector);
 const SESSION_LIST_FALLBACK_MS = 30_000;
