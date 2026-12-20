@@ -35,6 +35,27 @@ codeck page revoke source-ID
 codeck bot create codeckbot --session codeckbot
 codeck bot bind-telegram codeckbot --telegram @codeckbot
 codeck bot show codeckbot
+codeck bot soul codeckbot
+codeck bot soul codeckbot --file /tmp/SOUL.md
+codeck bot soul-backups codeckbot
+```
+
+### 跨引擎交接、节点健康与多引擎决策会诊
+
+```sh
+# 跨引擎热交接（支持显式 --fallback，绝不静默降级）
+codeck session handoff research --provider codex --fallback claude,qodercli --note "切到 Codex 跑回归"
+
+# 查看本机健康状态（CPU/内存/僵尸 pane/孤立 worktree/CLI 可用性）
+codeck health --refresh
+
+# 按需多引擎并行决策会诊并发布只读 Codeck Page
+codeck council run --title "存储架构评审" --file /tmp/brief.md --providers codex,claude,agy --publish --folder council
+codeck council list
+codeck council show council-ID
+
+# 批准夜间复盘提案并原子写入 Bot SOUL.md（写入前自动备份）
+codeck review approve 2026-12-20 --id P1 --apply-soul
 ```
 
 `codeck bot list` 列出 Bot 名称、主会话和 ID。同名 Bot 用 ID 指定。用户名也可以替换为 Telegram 的数字 ID。要解除绑定，使用 `codeck bot unbind-telegram codeckbot --telegram @codeckbot`。这些命令复用网页的主账号权限，绑定和解绑都只操作指定关系。接入新 Telegram 账号见[配置指南](telegram.md#绑定工作台-bot)。

@@ -2,6 +2,10 @@ import { WorkstationStore } from './workstation-store.js';
 import { mountWorkstationRoutes } from './workstation-routes.js';
 import { createWorkstationAutomations } from './workstation-automations.js';
 import { createWorkstationInbox } from './workstation-inbox.js';
+import { createControlPlane, mountControlPlaneRoutes } from './control-plane.js';
+import { createBotSoulStore } from './bot-soul.js';
+import { createNodeHealthMonitor, mountNodeHealthRoutes } from './node-health.js';
+import { createDecisionCouncil, mountDecisionCouncilRoutes } from './decision-council.js';
 import { createMobileReleaseService, mountMobileApiRoutes, mountMobilePublicRoutes } from './mobile-releases.js';
 import { mountWorkstationActions } from './workstation-actions.js';
 import { createHistorySearch } from './history-search.js';
@@ -87,6 +91,7 @@ const pageStore = createPageStore(path.join(dataDir, 'pages'));
 const mobileReleases = createMobileReleaseService({ directory: path.join(dataDir, 'ios-releases') });
 const alwaysOnStore = new AlwaysOnStore(path.join(dataDir, 'super-agent.db'));
 const workstation = new WorkstationStore(alwaysOnStore.db);
+const botSoulStore = createBotSoulStore({ directory: path.join(dataDir, 'bots'), workstation });
 const alwaysOnMemory = createMemoryStore({ directory: path.join(dataDir, 'memory') });
 const alwaysOnOutbox = createOutboxDispatcher({
   store: alwaysOnStore,
@@ -430,12 +435,15 @@ app.post('/api/sessions/:name/handoff', ownerOnly, async (req, res, next) => {
       client: body.client || body.provider,
       cwd: body.cwd,
       note: body.note,
+      fallbackProviders: Array.isArray(body.fallbackProviders) ? body.fallbackProviders : [],
+      rebind: body.rebind !== false,
     }, {
       listSessions,
       createSession,
       killSession,
       checkpoints,
       workfiles,
+      workstation,
       openThread: (provider, threadId, options) => agentRegistry.openThread(provider, threadId, options),
       invalidateSessions: () => invalidateSessionSnapshots().catch(() => {}),
       capturePane: async (name) => {
@@ -687,8 +695,21 @@ const conditionalTasks = await createConditionalTasks({
     });
   },
 });
+const healthMonitor = createNodeHealthMonitor({
+  listSessions: async () => (await sessionSnapshotForAuth({ owner: true })).sessions,
+  worktreeRoot: path.join(dataDir, 'worktrees'),
+});
+mountNodeHealthRoutes(app, { ownerOnly, healthMonitor });
+const decisionCouncil = createDecisionCouncil({
+  directory: path.join(dataDir, 'council'),
+  pageStore,
+  healthMonitor,
+});
+mountDecisionCouncilRoutes(app, { ownerOnly, council: decisionCouncil });
 const workstationAutomations = createWorkstationAutomations({
   store: alwaysOnStore, tracking: workstation, listSessions, scriptDirectory: path.join(dataDir, 'automation-scripts'),
+  healthMonitor,
+  botSoulStore,
   send: ({ target, text, commandId }) => sessionRpc({ url: `https://127.0.0.1:${port}`, token: accessToken, ca: String(tls.cert) },
     { type: 'sendSessionMessage', ...target, text, commandId }),
   wake: scopeKey => alwaysOnRuntime.wake(scopeKey),
@@ -805,6 +826,8 @@ const nightlyReviewStore = createNightlyReviewStore({
   proposedDir: path.join(os.homedir(), '.gemini', 'config', 'memory', 'proposed'),
   listSessions,
   openThread: (provider, threadId, options) => agentRegistry.openThread(provider, threadId, options),
+  workstation,
+  botSoulStore,
 });
 app.get('/api/nightly-reviews', ownerOnly, async (_req, res, next) => {
   try { res.json({ reviews: await nightlyReviewStore.list() }); }
@@ -825,8 +848,11 @@ app.get('/api/nightly-reviews/:date', ownerOnly, async (req, res, next) => {
 });
 app.post('/api/nightly-reviews/:date/decisions', ownerOnly, async (req, res, next) => {
   try {
-    const { id, status } = req.body || {};
-    res.json(await nightlyReviewStore.decide(req.params.date, id, status));
+    const { id, status, applyToSoul, note } = req.body || {};
+    res.json(await nightlyReviewStore.decide(req.params.date, id, status, {
+      applyToSoul: Boolean(applyToSoul),
+      note: typeof note === 'string' ? note : '',
+    }));
   } catch (error) { next(error); }
 });
 
@@ -857,6 +883,7 @@ const workstationInbox = createWorkstationInbox({
   workstation,
   alwaysOnStore,
   nightlyReviewStore,
+  botSoulStore,
   interactions: sessionActions,
   send: ({ target, text, commandId }) => sessionRpc({ url: `https://127.0.0.1:${port}`, token: accessToken, ca: String(tls.cert) },
     { type: 'sendSessionMessage', ...target, text, commandId }),
@@ -864,8 +891,21 @@ const workstationInbox = createWorkstationInbox({
 });
 
 mountWorkstationRoutes(workstationRouter, { store: workstation, workfiles, sessions: listSessions, ownerOnly, base: '',
+  botSoulStore,
   telegramChannels: () => telegram?.channels || [] });
 mountWorkstationActions(workstationRouter, { ownerOnly, interactions: sessionActions, automations: workstationAutomations, conditionalTasks, inbox: workstationInbox });
+const controlPlane = createControlPlane({
+  listSessions: async () => (await sessionSnapshotForAuth({ owner: true })).sessions,
+  workstation,
+  workstationInbox,
+  workstationAutomations,
+  conditionalTasks,
+  alwaysOnStore,
+  pageStore,
+  botSoulStore,
+  healthMonitor,
+});
+mountControlPlaneRoutes(app, { ownerOnly, controlPlane, base: '/api/workstation' });
 
 function startConfiguredTelegram() {
   if (process.env.CODECK_TELEGRAM_CONFIG) {

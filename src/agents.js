@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { detectAgentKindFromCommandLine } from './provider-registry.js';
 
 const exec = promisify(execFile);
 const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
@@ -95,12 +96,7 @@ function warnProcessListUnparsed() {
 }
 
 export function agentKindFromCommand(command) {
-  if (/(?:^|[ /])codex(?:\s|$)/i.test(command) && !/(?:^|\s)app-server(?:\s|$)/i.test(command)) return 'codex';
-  if (/(?:^|[ /])claude(?:\s|$)/i.test(command)) return 'claude';
-  if (/(?:^|[ /])agy(?:\s|$)/i.test(command)
-    && !/(?:^|[ /])agy\s+(?:acp|mic-serve|remote-control|update|install|help|models|agents?|mcp|plugins?|changelog)(?:\s|$)/i.test(command)) return 'agy';
-  if (/(?:^|[ /])qodercli(?:\s|$)/i.test(command)) return 'qodercli';
-  return null;
+  return detectAgentKindFromCommandLine(command);
 }
 
 export function parseResumedSessionId(command) {

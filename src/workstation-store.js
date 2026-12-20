@@ -197,6 +197,101 @@ export class WorkstationStore {
     if (!this.db.prepare('DELETE FROM workstation_bots WHERE id = ?').run(id).changes) throw workstationError(404, 'Bot 不存在');
   }
 
+  recordHandoff(sourceSession, targetSession, {
+    fromProvider = '',
+    toProvider = '',
+    reset = true,
+    now = Date.now(),
+  } = {}) {
+    if (!sourceSession?.name || !targetSession?.name) {
+      return { reboundTasks: 0, reboundBots: 0, pendingBotRebinds: [] };
+    }
+    const matchesSourceTarget = (target) => Boolean(
+      target
+      && target.session === sourceSession.name
+      && (!Number.isSafeInteger(sourceSession.createdAt) || target.createdAt === sourceSession.createdAt)
+      && (!sourceSession.agent?.id || target.threadId === sourceSession.agent.id),
+    );
+    const hasNewCanonicalTarget = Boolean(
+      Number.isSafeInteger(targetSession.createdAt)
+      && targetSession.createdAt > 0
+      && (toProvider || targetSession.agent?.kind)
+      && targetSession.agent?.id,
+    );
+    const nextCanonical = hasNewCanonicalTarget
+      ? canonicalTarget({
+        session: targetSession.name,
+        createdAt: targetSession.createdAt,
+        provider: toProvider || targetSession.agent.kind,
+        threadId: targetSession.agent.id,
+      })
+      : null;
+
+    const summary = fromProvider && toProvider && fromProvider !== toProvider
+      ? `会话交接（${fromProvider} → ${toProvider}，${reset ? '原地重置' : `新建 ${targetSession.name}`}）`
+      : `会话交接（${reset ? '原地重置' : `新建 ${targetSession.name}`}）`;
+
+    let reboundTasks = 0;
+    let reboundBots = 0;
+    const pendingBotRebinds = [];
+
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const taskRows = this.db.prepare("SELECT * FROM workstation_tasks WHERE status IN ('planned', 'active')").all();
+      for (const row of taskRows) {
+        const target = JSON.parse(row.target);
+        if (!matchesSourceTarget(target)) continue;
+        const updates = JSON.parse(row.updates || '[]');
+        updates.push({
+          status: row.status,
+          progress: summary,
+          at: now,
+          handoff: {
+            fromSession: sourceSession.name,
+            toSession: targetSession.name,
+            fromProvider: fromProvider || target.provider,
+            toProvider: toProvider || targetSession.agent?.kind || target.provider,
+            reset: Boolean(reset),
+          },
+        });
+        this.db.prepare('UPDATE workstation_tasks SET updates = ?, updated_at = ? WHERE id = ?')
+          .run(JSON.stringify(updates), now, row.id);
+        if (nextCanonical) {
+          this.db.prepare(`INSERT INTO workstation_runs(id,task_id,target,status,summary,created_at,updated_at)
+            VALUES(?,?,?,?,?,?,?)`).run(`handoff:${randomUUID()}`, row.id, JSON.stringify(nextCanonical), 'handed_off', summary, now, now);
+        }
+        reboundTasks += 1;
+      }
+
+      const botRows = this.db.prepare('SELECT * FROM workstation_bots').all();
+      for (const row of botRows) {
+        const target = JSON.parse(row.target);
+        if (!matchesSourceTarget(target)) continue;
+        if (nextCanonical) {
+          const nextStored = JSON.stringify(nextCanonical);
+          const collision = this.db.prepare('SELECT id FROM workstation_bots WHERE target = ? AND id != ?').get(nextStored, row.id);
+          if (!collision) {
+            this.db.prepare('UPDATE workstation_bots SET target = ? WHERE id = ?').run(nextStored, row.id);
+            reboundBots += 1;
+            continue;
+          }
+        }
+        pendingBotRebinds.push({
+          botId: row.id,
+          botName: row.name,
+          targetSession: targetSession.name,
+          targetProvider: toProvider || targetSession.agent?.kind || target.provider,
+        });
+      }
+      this.db.exec('COMMIT');
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+
+    return { reboundTasks, reboundBots, pendingBotRebinds };
+  }
+
   trackTask({ title, target, anchor, botId, status = 'planned' }) {
     title = field(title, '标题', 256);
     anchor = field(anchor, '来源', 2048);

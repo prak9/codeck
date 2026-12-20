@@ -1,3 +1,11 @@
+import {
+  clampDecisionIndex,
+  classifyDiffLines,
+  nextDecisionIndex,
+  resolveQuickDecisionShortcut,
+} from './inbox-quick-decisions.js?v=1';
+import { createSpeechInput, mergeSpeechDraft } from './remote-speech.js?v=7';
+
 const relativeTime = new Intl.RelativeTimeFormat('zh-CN', { numeric: 'auto' });
 
 const providerNames = {
@@ -129,6 +137,108 @@ export async function renderInbox(host, { token, jump, jumpByName, openTask, onC
   let todosOpen = false;
   let updatesOpen = false;
   let recentOpen = false;
+  let focusedDecisionIndex = 0;
+  let autoAdvance = true;
+  let activeDecisionDeck = [];
+
+  function syncFocusedDecisionCard() {
+    focusedDecisionIndex = clampDecisionIndex(focusedDecisionIndex, activeDecisionDeck.length);
+    activeDecisionDeck.forEach((entry, idx) => {
+      entry.card.classList.toggle('ws-decision-focused', idx === focusedDecisionIndex);
+    });
+    const counter = view.querySelector('.ws-deck-counter');
+    if (counter) {
+      counter.textContent = activeDecisionDeck.length
+        ? `当前焦点 ${focusedDecisionIndex + 1} / ${activeDecisionDeck.length}`
+        : '';
+    }
+  }
+
+  function registerDecisionCard(card, { accept = null, skip = null } = {}) {
+    const idx = activeDecisionDeck.length;
+    activeDecisionDeck.push({ card, accept, skip });
+    card.addEventListener('pointerdown', () => {
+      focusedDecisionIndex = idx;
+      syncFocusedDecisionCard();
+    });
+    return card;
+  }
+
+  function createQuickNoteControl(placeholder = '可选短评 / 语音备注…') {
+    const row = el('div', null, 'ws-quick-note-row');
+    const input = el('input', null, 'ws-quick-note-input');
+    input.type = 'text';
+    input.placeholder = placeholder;
+    input.setAttribute('aria-label', placeholder);
+    row.append(input);
+    let baseDraft = '';
+    const speech = createSpeechInput({
+      scope: window,
+      lang: document.documentElement.lang || navigator.language || 'zh-CN',
+      onListeningChange: (listening) => {
+        micBtn.classList.toggle('listening', listening);
+        micBtn.setAttribute('aria-pressed', String(listening));
+        micBtn.textContent = listening ? '⏹' : '🎤';
+      },
+      onTranscript: ({ transcript }) => {
+        input.value = mergeSpeechDraft(baseDraft, transcript);
+      },
+      onError: (msg) => showNotice(msg),
+    });
+    const micBtn = el('button', '🎤', 'ws-quick-mic-btn');
+    micBtn.type = 'button';
+    micBtn.setAttribute('aria-label', '语音备注');
+    micBtn.title = '语音输入备注';
+    if (speech.supported) {
+      micBtn.addEventListener('click', () => {
+        if (speech.active) {
+          speech.stop();
+          return;
+        }
+        baseDraft = input.value;
+        speech.start();
+      });
+      row.append(micBtn);
+    }
+    return {
+      node: row,
+      value: () => input.value.trim(),
+    };
+  }
+
+  function renderSoulDiffBlock(unifiedDiff) {
+    const pre = el('pre', null, 'ws-soul-diff');
+    pre.setAttribute('aria-label', 'SOUL.md 变更预览');
+    for (const line of classifyDiffLines(unifiedDiff)) {
+      pre.append(el('span', `${line.text}\n`, `ws-diff-line ws-diff-${line.kind}`));
+    }
+    return pre;
+  }
+
+  function onQuickKeyDown(event) {
+    if (!view.isConnected) {
+      window.removeEventListener('keydown', onQuickKeyDown);
+      return;
+    }
+    if (viewMode !== 'inbox' || !activeDecisionDeck.length || !todosOpen) return;
+    const action = resolveQuickDecisionShortcut(event);
+    if (!action) return;
+    event.preventDefault();
+    if (action === 'next' || action === 'prev') {
+      focusedDecisionIndex = nextDecisionIndex(focusedDecisionIndex, activeDecisionDeck.length, action);
+      syncFocusedDecisionCard();
+      activeDecisionDeck[focusedDecisionIndex]?.card?.scrollIntoView?.({ block: 'nearest' });
+      return;
+    }
+    const current = activeDecisionDeck[clampDecisionIndex(focusedDecisionIndex, activeDecisionDeck.length)];
+    if (!current) return;
+    if (action === 'accept' && typeof current.accept === 'function') {
+      void current.accept();
+    } else if (action === 'skip' && typeof current.skip === 'function') {
+      void current.skip();
+    }
+  }
+  window.addEventListener('keydown', onQuickKeyDown);
 
   function showNotice(message, isError = true) {
     notice.hidden = !message;
@@ -366,7 +476,14 @@ export async function renderInbox(host, { token, jump, jumpByName, openTask, onC
       foot.append(actionButton('打开原会话', () => jump(item.target, item.anchor || ''), 'station-secondary'));
       card.append(foot);
     }
-    return card;
+    return registerDecisionCard(card, {
+      accept: !item.actionable
+        ? () => jump(item.target, item.anchor || '')
+        : item.kind === 'approval'
+          ? () => sendAnswer({ decision: 'accept' })
+          : (item.options?.length ? () => sendAnswer({ answer: item.options[0] }) : null),
+      skip: item.actionable && item.kind === 'approval' ? () => sendAnswer({ decision: 'decline' }) : null,
+    });
   }
 
   function renderApprovalCard(item) {
@@ -375,21 +492,31 @@ export async function renderInbox(host, { token, jump, jumpByName, openTask, onC
     const meta = el('div', null, 'ws-inbox-title-wrap');
     meta.append(
       el('span', '风控审批', 'ws-pill ws-pill-warn'),
+      el('span', '★ 推荐批准', 'ws-pill ws-pill-recommend'),
       el('strong', item.summary),
     );
+    const noteCtrl = createQuickNoteControl('审批备注（可选，支持语音）…');
     const actions = el('div', null, 'station-actions');
-    const resolve = async decision => {
-      await request(`/api/always-on/approvals/${encodeURIComponent(item.id)}/resolve`, 'POST', { decision });
+    const resolve = async (decision) => {
+      const decisionNote = noteCtrl.value();
+      await request(`/api/always-on/approvals/${encodeURIComponent(item.id)}/resolve`, 'POST', {
+        decision,
+        ...(decisionNote ? { decisionNote } : {}),
+      });
+      if (!autoAdvance) focusedDecisionIndex = 0;
       await load();
     };
     actions.append(
-      actionButton('批准', () => resolve('approved'), 'station-primary'),
+      actionButton('★ 批准', () => resolve('approved'), 'station-primary'),
       actionButton('拒绝', () => resolve('rejected'), 'station-secondary'),
     );
     head.append(meta, actions);
     const sub = [item.sessionName || item.scopeKey, item.action?.kind, formatAge(item.createdAt)].filter(Boolean).join(' · ');
-    card.append(head, el('p', sub, 'station-meta'));
-    return card;
+    card.append(head, el('p', sub, 'station-meta'), noteCtrl.node);
+    return registerDecisionCard(card, {
+      accept: () => resolve('approved'),
+      skip: () => resolve('rejected'),
+    });
   }
 
   function renderProposalCard(proposal) {
@@ -422,20 +549,29 @@ export async function renderInbox(host, { token, jump, jumpByName, openTask, onC
     }
     const hasPrimaryJump = Boolean(linkUrl || sourceSession);
     const primaryLabel = proposal.dispatchMode !== 'none'
-      ? (proposal.status === 'failed' ? '重试派工' : '批准并派工')
-      : (isSignalCard ? '已读' : (isFinding ? '知道了' : '批准'));
+      ? (proposal.status === 'failed' ? '重试派工' : '★ 批准并派工')
+      : (isSignalCard ? '★ 已读' : (isFinding ? '★ 知道了' : '★ 批准'));
+    const noteCtrl = proposal.status !== 'dispatching' && !isSignalCard
+      ? createQuickNoteControl('快速决定短评（可选，支持语音）…')
+      : null;
+    const doAccept = async () => {
+      const note = noteCtrl ? noteCtrl.value() : '';
+      const result = await request(`/api/workstation/proposals/${encodeURIComponent(proposal.id)}/accept`, 'POST', note ? { note } : {});
+      if (!autoAdvance) focusedDecisionIndex = 0;
+      await load();
+      const spawned = result.proposal?.dispatchResult?.sessionName;
+      if (spawned) showNotice(`已批准并派工至会话 ${spawned}。`, false);
+      else showNotice(`已处理「${proposal.title}」。`, false);
+    };
+    const doDismiss = async () => {
+      const note = noteCtrl ? noteCtrl.value() : '';
+      await request(`/api/workstation/proposals/${encodeURIComponent(proposal.id)}/dismiss`, 'POST', note ? { note } : {});
+      if (!autoAdvance) focusedDecisionIndex = 0;
+      await load();
+    };
     if (proposal.status !== 'dispatching') {
-      actions.append(actionButton(primaryLabel, async () => {
-        const result = await request(`/api/workstation/proposals/${encodeURIComponent(proposal.id)}/accept`, 'POST', {});
-        await load();
-        const spawned = result.proposal?.dispatchResult?.sessionName;
-        if (spawned) showNotice(`已批准并派工至会话 ${spawned}。`, false);
-        else showNotice(`已处理「${proposal.title}」。`, false);
-      }, hasPrimaryJump ? '' : 'station-primary'));
-      actions.append(actionButton('忽略', async () => {
-        await request(`/api/workstation/proposals/${encodeURIComponent(proposal.id)}/dismiss`, 'POST', {});
-        await load();
-      }, 'station-secondary'));
+      actions.append(actionButton(primaryLabel, doAccept, hasPrimaryJump ? '' : 'station-primary'));
+      actions.append(actionButton('忽略', doDismiss, 'station-secondary'));
     } else {
       actions.append(el('span', '正在派发…', 'station-meta'));
     }
@@ -454,6 +590,7 @@ export async function renderInbox(host, { token, jump, jumpByName, openTask, onC
       `等待 ${formatAge(proposal.createdAt)}`,
     ].filter(Boolean);
     card.append(el('p', metaParts.join(' · '), 'station-meta'));
+    if (noteCtrl) card.append(noteCtrl.node);
 
     if (proposal.status !== 'dispatching' && !isSignalCard) {
       const adjust = el('details', null, 'ws-proposal-adjust');
@@ -494,18 +631,38 @@ export async function renderInbox(host, { token, jump, jumpByName, openTask, onC
       adjust.append(form);
       card.append(adjust);
     }
-    return card;
+    return registerDecisionCard(card, {
+      accept: proposal.status !== 'dispatching' ? doAccept : null,
+      skip: proposal.status !== 'dispatching' ? doDismiss : null,
+    });
   }
 
   function renderNightlyCard(item) {
     const card = el('article', null, 'station-card ws-inbox-card');
     const head = el('div', null, 'ws-inbox-card-head');
     const titleWrap = el('div', null, 'ws-inbox-title-wrap');
+    const hasSoulDiff = Boolean(item.soulDiff && item.botId);
     titleWrap.append(
-      el('span', reviewKindLabels[item.kind] || '夜间复盘', 'ws-pill'),
-      el('strong', `${item.date} · ${item.id} · ${item.target}`),
+      el('span', hasSoulDiff ? 'SOUL 进化提案' : (reviewKindLabels[item.kind] || '夜间复盘'), 'ws-pill ' + (hasSoulDiff ? 'ws-pill-recommend' : '')),
+      el('strong', item.botName ? `${item.botName} · ${item.id} · ${item.target}` : `${item.date} · ${item.id} · ${item.target}`),
     );
+    const noteCtrl = createQuickNoteControl('复盘审批备注（可选，支持语音）…');
+    const decideNightly = async (status, applyToSoul = false) => {
+      const note = noteCtrl.value();
+      await request(`/api/nightly-reviews/${encodeURIComponent(item.date)}/decisions`, 'POST', {
+        id: item.id,
+        status,
+        ...(applyToSoul ? { applyToSoul: true } : {}),
+        ...(note ? { note } : {}),
+      });
+      if (!autoAdvance) focusedDecisionIndex = 0;
+      if (applyToSoul) showNotice(`已备份并写入 ${item.botName || item.botId} 的 SOUL.md。`, false);
+      await load();
+    };
     const actions = el('div', null, 'station-actions');
+    if (hasSoulDiff) {
+      actions.append(actionButton('★ 批准写入 SOUL.md', () => decideNightly('approved', true), 'station-primary'));
+    }
     actions.append(
       actionButton('转为派工任务', () => openComposer({
         title: `落实复盘 ${item.id}：${item.target}`,
@@ -515,24 +672,27 @@ export async function renderInbox(host, { token, jump, jumpByName, openTask, onC
         source: 'nightly_review',
         dedupeKey: `nightly:${item.date}:${item.id}`,
         fromNightly: { date: item.date, id: item.id },
-      }), 'station-primary'),
-      actionButton('批准记录', async () => {
-        await request(`/api/nightly-reviews/${encodeURIComponent(item.date)}/decisions`, 'POST', { id: item.id, status: 'approved' });
-        await load();
-      }),
-      actionButton('忽略', async () => {
-        await request(`/api/nightly-reviews/${encodeURIComponent(item.date)}/decisions`, 'POST', { id: item.id, status: 'rejected' });
-        await load();
-      }, 'station-secondary'),
+      }), hasSoulDiff ? '' : 'station-primary'),
+      actionButton(hasSoulDiff ? '仅标记通过' : '批准记录', () => decideNightly('approved', false)),
+      actionButton('忽略', () => decideNightly('rejected', false), 'station-secondary'),
     );
     head.append(titleWrap, actions);
     card.append(
       head,
       el('p', item.suggestion, 'ws-inbox-body'),
       el('p', `证据：${item.evidence}`, 'ws-inbox-evidence'),
-      el('p', `来源会话：${(item.sessions || []).join(', ') || '—'}`, 'station-meta'),
     );
-    return card;
+    if (hasSoulDiff) {
+      card.append(renderSoulDiffBlock(item.soulDiff));
+    }
+    card.append(
+      el('p', `来源会话：${(item.sessions || []).join(', ') || '—'}`, 'station-meta'),
+      noteCtrl.node,
+    );
+    return registerDecisionCard(card, {
+      accept: () => decideNightly('approved', hasSoulDiff),
+      skip: () => decideNightly('rejected', false),
+    });
   }
 
   function renderUpdateRow(update) {
@@ -816,14 +976,29 @@ export async function renderInbox(host, { token, jump, jumpByName, openTask, onC
     todoSection.append(todoHead);
 
     const todoBody = el('div', null, 'ws-inbox-body');
+    activeDecisionDeck = [];
     const hasTodos = data.counts.todos > 0;
     if (!hasTodos) {
       todoBody.append(el('p', '当前没有需要你批准、回答或决定的事项。', 'station-empty'));
     } else {
+      const deckBar = el('div', null, 'ws-quick-deck-bar');
+      deckBar.append(
+        el('span', '快捷键：J/K 切换 · T 采纳推荐 · S 忽略', 'station-meta'),
+        el('span', '', 'station-meta ws-deck-counter'),
+      );
+      const autoLabel = el('label', null, 'ws-deck-toggle');
+      const autoBox = el('input');
+      autoBox.type = 'checkbox';
+      autoBox.checked = autoAdvance;
+      autoBox.addEventListener('change', () => { autoAdvance = autoBox.checked; });
+      autoLabel.append(autoBox, el('span', '自动推进'));
+      deckBar.append(autoLabel);
+      todoBody.append(deckBar);
       for (const item of data.todos.interactions) todoBody.append(renderInteractionCard(item));
       for (const item of data.todos.approvals) todoBody.append(renderApprovalCard(item));
       for (const item of data.todos.proposals) todoBody.append(renderProposalCard(item));
       for (const item of data.todos.nightlyReviews) todoBody.append(renderNightlyCard(item));
+      syncFocusedDecisionCard();
     }
     todoSection.append(todoBody);
     content.append(todoSection);

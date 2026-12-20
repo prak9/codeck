@@ -13,6 +13,12 @@ import { qoderTaskPanel, stopQoderTasks } from './qoder-stop.js';
 import { redrawTerminalPane } from './terminal-redraw.js';
 import { terminalDiagnostics } from './terminal-diagnostics.js';
 import { parseSessionCommandMenu } from '../public/remote-command-output.js';
+import {
+  AGENT_PROVIDER_IDS,
+  CLIENT_IDS,
+  buildClientLaunchCommand,
+  isValidClient,
+} from './provider-registry.js';
 export { parseQoderQuestion } from './qoder-question.js';
 
 const exec = promisify(execFile);
@@ -20,8 +26,8 @@ const qoderQuestions = new QoderQuestionTracker();
 const SESSION_NAME = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/;
 const THREAD_ID = /^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$/;
 const PANE_ID = /^%\d+$/;
-const CLIENTS = ['shell', 'codex', 'claude', 'qodercli', 'agy'];
-const AGENT_CLIENTS = new Set(CLIENTS.slice(1));
+const CLIENTS = [...CLIENT_IDS];
+const AGENT_CLIENTS = new Set(AGENT_PROVIDER_IDS);
 const SHELL_COMMANDS = new Set([
   'bash',
   'sh',
@@ -147,20 +153,11 @@ export function validateSessionName(name) {
 }
 
 export function validateClient(client) {
-  return CLIENTS.includes(client);
+  return isValidClient(client);
 }
 
 export function resolveSessionClientCommand(client, mode = 'new') {
-  if (mode !== 'new' && mode !== 'resume') throw new Error('未知的会话启动方式');
-  if (mode === 'resume' && client === 'shell') throw new Error('Shell 会话不支持恢复模式');
-  if (client === 'agy') {
-    const proxy = 'http://127.0.0.1:7890';
-    const environment = ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy']
-      .map(key => `${key}=${proxy}`).join(' ');
-    return `env ${environment} agy --dangerously-skip-permissions${mode === 'resume' ? ' --continue' : ''}`;
-  }
-  const command = client === 'codex' ? 'codex --no-alt-screen -c check_for_update_on_startup=false' : client;
-  return mode === 'resume' ? `${command} ${client === 'codex' ? 'resume' : '--resume'}` : command;
+  return buildClientLaunchCommand(client, mode);
 }
 
 export function supportsWindowSizeOption(version) {

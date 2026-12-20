@@ -1,3 +1,4 @@
+import fs from 'node:fs/promises';
 const base = '/api/workstation';
 
 function matchesChannel(channel, reference) {
@@ -18,13 +19,24 @@ export async function runBotCommand(call, area, action, name, options) {
     const target = { session: home.name, createdAt: home.createdAt, provider: home.agent.kind, threadId: home.agent.id };
     return { bot: await call(base + '/bots', 'POST', { name, target, ...(options.purpose ? { purpose: options.purpose } : {}) }) };
   }
-  if (action !== 'show' && !options.telegram) throw new Error('请用 --telegram 指定 Telegram 用户名或数字 ID');
   const { bots } = await call(base + '/bots');
   const byId = bots.find(b => b.id === name);
   const matches = byId ? [byId] : bots.filter(b => b.name === name);
   if (!matches.length) throw new Error('找不到这个 Bot，请用 codeck bot list 核对名称');
   if (matches.length > 1) throw new Error('存在同名 Bot，请使用 codeck bot list 中的 ID');
   const bot = matches[0];
+  if (action === 'soul') {
+    const soulEndpoint = `${base}/bots/${encodeURIComponent(bot.id)}/soul`;
+    if (options.file) {
+      const content = await fs.readFile(options.file, 'utf8');
+      return call(soulEndpoint, 'PUT', { content });
+    }
+    return call(soulEndpoint);
+  }
+  if (action === 'soul-backups') {
+    return call(`${base}/bots/${encodeURIComponent(bot.id)}/soul/backups`);
+  }
+  if (action !== 'show' && !options.telegram) throw new Error('请用 --telegram 指定 Telegram 用户名或数字 ID');
   const endpoint = base + '/bots/' + encodeURIComponent(bot.id) + '/telegram';
   const { bound, available } = await call(endpoint);
   let current = bound;

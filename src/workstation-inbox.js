@@ -2,8 +2,10 @@ import path from 'node:path';
 import { resolveSessionDirectory, validateSessionName } from './tmux.js';
 import { workstationError, workstationTargetMatches } from './workstation-store.js';
 import { sessionExecutionState, executionLabel } from '../public/execution-status.js';
+import { DISPATCH_PROVIDER_IDS } from './provider-registry.js';
+import { runWithExplicitFailover } from './provider-failover.js';
 
-const DISPATCH_PROVIDERS = ['codex', 'claude', 'qodercli'];
+const DISPATCH_PROVIDERS = DISPATCH_PROVIDER_IDS;
 
 function clip(value, max = 220) {
   const clean = String(value || '').replace(/\s+/gu, ' ').trim();
@@ -73,6 +75,7 @@ export function createWorkstationInbox({
   workstation,
   alwaysOnStore = null,
   nightlyReviewStore = null,
+  botSoulStore = null,
   interactions,
   send,
   create,
@@ -172,10 +175,14 @@ export function createWorkstationInbox({
     });
   }
 
-  function buildDispatchPrompt(proposal, bot) {
+  function buildDispatchPrompt(proposal, bot, soulExcerpt = '') {
     const parts = [proposal.prompt.trim()];
-    if (bot?.purpose) parts.push(`Bot 职责：${bot.purpose}`);
-    if (bot?.instructions) parts.push(`Bot 偏好：${bot.instructions}`);
+    if (soulExcerpt) {
+      parts.push(`Bot SOUL 准则：\n${soulExcerpt}`);
+    } else {
+      if (bot?.purpose) parts.push(`Bot 职责：${bot.purpose}`);
+      if (bot?.instructions) parts.push(`Bot 偏好：${bot.instructions}`);
+    }
     parts.push(`提案派工标识：proposal-${proposal.id}`);
     return parts.join('\n');
   }
@@ -241,20 +248,45 @@ export function createWorkstationInbox({
     }
 
     const bot = claimed.botId ? workstation.bot(claimed.botId) : null;
-    const text = buildDispatchPrompt({ ...claimed, prompt }, bot);
+    const soulExcerpt = bot && botSoulStore ? await botSoulStore.promptExcerpt(bot.id).catch(() => '') : '';
+    const text = buildDispatchPrompt({ ...claimed, prompt }, bot, soulExcerpt);
     const commandId = `proposal-${id}`;
 
     if (dispatchMode === 'project') {
       const sessionName = dispatchConfig.sessionName || chooseAutoSessionName(id, liveSessions.map(s => s.name));
       const launchedAfter = now();
+      const explicitFallbacks = Array.isArray(overrides.fallbackProviders)
+        ? overrides.fallbackProviders
+        : (Array.isArray(dispatchConfig.fallbackProviders) ? dispatchConfig.fallbackProviders : []);
       try {
-        const launched = await create({
-          name: sessionName,
-          provider: dispatchConfig.provider,
-          cwd: dispatchConfig.cwd,
-          text,
-        });
-        if (launched?.tmuxSession !== sessionName || !/^%\d+$/.test(launched?.paneId || '') || launched?.provider !== dispatchConfig.provider) {
+        let launched;
+        let failoverMeta = null;
+        if (explicitFallbacks.length) {
+          failoverMeta = await runWithExplicitFailover({
+            primary: dispatchConfig.provider,
+            fallbacks: explicitFallbacks,
+            allowDefault: false,
+            dispatchOnly: true,
+            requireNotStarted: true,
+            attempt: (provider) => create({
+              name: sessionName,
+              provider,
+              cwd: dispatchConfig.cwd,
+              text,
+            }),
+            now,
+          });
+          launched = failoverMeta.value;
+        } else {
+          launched = await create({
+            name: sessionName,
+            provider: dispatchConfig.provider,
+            cwd: dispatchConfig.cwd,
+            text,
+          });
+        }
+        const expectedProvider = failoverMeta ? failoverMeta.realizedProvider : dispatchConfig.provider;
+        if (launched?.tmuxSession !== sessionName || !/^%\d+$/.test(launched?.paneId || '') || launched?.provider !== expectedProvider) {
           const proposal = workstation.finishProposal(id, {
             status: 'accepted',
             decisionNote,
@@ -264,7 +296,10 @@ export function createWorkstationInbox({
             dispatchResult: {
               mode: 'project',
               sessionName,
-              provider: dispatchConfig.provider,
+              provider: expectedProvider,
+              requestedProvider: dispatchConfig.provider,
+              realizedProvider: expectedProvider,
+              ...(failoverMeta ? { fallbackUsed: failoverMeta.fallbackUsed, fallbackAttempts: failoverMeta.fallbackAttempts } : {}),
               cwd: dispatchConfig.cwd,
               commandId,
               status: 'unknown',
@@ -284,7 +319,10 @@ export function createWorkstationInbox({
             mode: 'project',
             sessionName,
             paneId: launched.paneId,
-            provider: dispatchConfig.provider,
+            provider: expectedProvider,
+            requestedProvider: dispatchConfig.provider,
+            realizedProvider: expectedProvider,
+            ...(failoverMeta ? { fallbackUsed: failoverMeta.fallbackUsed, fallbackAttempts: failoverMeta.fallbackAttempts } : {}),
             cwd: dispatchConfig.cwd,
             commandId,
             launchedAfter,
@@ -305,6 +343,9 @@ export function createWorkstationInbox({
             dispatchResult: {
               mode: 'project',
               provider: dispatchConfig.provider,
+              requestedProvider: dispatchConfig.provider,
+              realizedProvider: null,
+              ...(Array.isArray(error.fallbackAttempts) ? { fallbackUsed: Boolean(error.fallbackUsed), fallbackAttempts: error.fallbackAttempts } : {}),
               cwd: dispatchConfig.cwd,
               commandId,
               status: 'failed',
@@ -324,6 +365,9 @@ export function createWorkstationInbox({
             mode: 'project',
             sessionName,
             provider: dispatchConfig.provider,
+            requestedProvider: dispatchConfig.provider,
+            realizedProvider: null,
+            ...(Array.isArray(error.fallbackAttempts) ? { fallbackUsed: Boolean(error.fallbackUsed), fallbackAttempts: error.fallbackAttempts } : {}),
             cwd: dispatchConfig.cwd,
             commandId,
             status: 'unknown',
@@ -613,6 +657,88 @@ export function createWorkstationInbox({
       read: recentProposals.length,
     };
 
+    const quickDecisions = [
+      ...pendingItems.map((item) => ({
+        key: `interaction:${item.key}`,
+        kind: 'interaction',
+        priority: 1,
+        title: item.target?.session ? `${item.label} · ${item.target.session}` : item.label,
+        summary: item.text || '',
+        evidence: '',
+        recommendedAction: item.kind === 'approval'
+          ? { id: 'accept', label: '允许执行', reason: '阻塞中的会话权限请求' }
+          : (item.options?.length ? { id: item.options[0], label: item.options[0], reason: '首个候选选项' } : { id: 'open', label: '打开原会话', reason: '需完整上下文作答' }),
+        options: item.kind === 'approval'
+          ? [{ id: 'accept', label: '允许', recommended: true }, { id: 'decline', label: '拒绝' }]
+          : (item.options || []).map((opt, idx) => ({ id: opt, label: opt, recommended: idx === 0 })),
+        supportsNote: false,
+        soulDiff: null,
+        raw: { key: item.key, kind: item.kind, target: item.target, actionable: Boolean(item.actionable) },
+      })),
+      ...approvals.map((item) => ({
+        key: `approval:${item.id}`,
+        kind: 'approval',
+        priority: 2,
+        title: item.summary,
+        summary: [item.sessionName || item.scopeKey, item.action?.kind].filter(Boolean).join(' · '),
+        evidence: '',
+        recommendedAction: { id: 'approved', label: '批准执行', reason: '待人工放行操作' },
+        options: [
+          { id: 'approved', label: '批准', recommended: true },
+          { id: 'rejected', label: '拒绝' },
+        ],
+        supportsNote: true,
+        soulDiff: null,
+        raw: { id: item.id },
+      })),
+      ...proposals.map((item) => {
+        const acceptLabel = item.dispatchMode === 'none' ? '标为已读' : '批准并派工';
+        return {
+          key: `proposal:${item.id}`,
+          kind: 'proposal',
+          priority: 3,
+          title: item.title,
+          summary: item.summary || item.prompt || '',
+          evidence: item.evidence || '',
+          recommendedAction: { id: 'accept', label: acceptLabel, reason: item.dispatchMode === 'none' ? '确认收悉并归档' : `派发至 ${item.dispatchConfig?.provider || item.dispatchConfig?.target?.session || '目标'}` },
+          options: [
+            { id: 'accept', label: acceptLabel, recommended: true },
+            { id: 'dismiss', label: '忽略' },
+          ],
+          supportsNote: true,
+          soulDiff: null,
+          botId: item.botId || null,
+          raw: { id: item.id, dispatchMode: item.dispatchMode, status: item.status },
+        };
+      }),
+      ...nightlyReviews.map((item) => ({
+        key: `nightly:${item.date}:${item.id}`,
+        kind: 'nightly',
+        priority: 4,
+        title: item.botName ? `${item.botName} · SOUL.md 进化提案（${item.id}）` : `${item.date} · ${item.id} · ${item.target}`,
+        summary: item.suggestion || '',
+        evidence: item.evidence || '',
+        recommendedAction: item.soulDiff
+          ? { id: 'approve_soul', label: '批准写入 SOUL.md', reason: '将自动先备份旧版再追加规则' }
+          : { id: 'approved', label: '批准沉淀', reason: '标记通过夜间复盘建议' },
+        options: item.soulDiff
+          ? [
+            { id: 'approve_soul', label: '批准写入 SOUL.md', recommended: true },
+            { id: 'approved', label: '仅标记通过' },
+            { id: 'rejected', label: '忽略' },
+          ]
+          : [
+            { id: 'approved', label: '批准', recommended: true },
+            { id: 'rejected', label: '忽略' },
+          ],
+        supportsNote: true,
+        soulDiff: item.soulDiff || null,
+        botId: item.botId || null,
+        botName: item.botName || null,
+        raw: { id: item.id, date: item.date },
+      })),
+    ];
+
     return {
       generatedAt: now(),
       counts,
@@ -622,6 +748,7 @@ export function createWorkstationInbox({
         proposals,
         nightlyReviews,
       },
+      quickDecisions,
       updates,
       recentProposals,
     };

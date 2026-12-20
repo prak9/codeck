@@ -2,7 +2,7 @@ import { bindWorkfiles, uploadWorkContext } from './workfiles.js?v=3';
 import { renderSessionProgress } from './session-progress.js?v=1';
 import { bindHistorySearch } from './history-search.js?v=1';
 import { bindAlwaysOnPanel } from './always-on-panel.js?v=4';
-import { bindWorkstation, sameWorkstationTarget, workstationTarget } from './workstation.js?v=22';
+import { bindWorkstation, sameWorkstationTarget, workstationTarget } from './workstation.js?v=23';
 import { turnStatusLabel, executionLabel, checkpointLabel } from './execution-status.js?v=3';
 import { filterSessionNames } from './session-search.js?v=1';
 import { CONTINUE_PROMPT } from './continue-prompt.js?v=3';
@@ -80,16 +80,17 @@ import {
   saveSidebarHidden,
   syncSidebarToggleButton,
 } from './sidebar-state.js?v=1';
+import {
+  PROVIDERS,
+  SHELL_PROVIDER,
+  formatHandoffStatusMessage,
+  formatRelativeTime,
+  normalizeHandoffRequest,
+  providerDetails as sharedProviderDetails,
+  websocketProtocolToken,
+} from './session-client-core.js?v=1';
 
 const $ = (selector) => document.querySelector(selector);
-const PROVIDERS = {
-  codex: { name: 'Codex', sessionLabel: 'Codex', glyph: 'C›', short: 'Codex', description: 'OpenAI Codex App Server' },
-  claude: { name: 'Claude Code', sessionLabel: 'Claude', glyph: 'A›', short: 'Claude', description: 'Anthropic Agent SDK' },
-  qodercli: { name: 'QoderCLI', sessionLabel: 'Qoder CLI', glyph: 'Q›', short: 'Qoder', description: 'Qoder Agent SDK' },
-  agy: { name: 'Antigravity', sessionLabel: 'Antigravity', glyph: 'G›', short: 'AGY', description: 'Google Antigravity CLI' },
-};
-const SHELL_PROVIDER = { name: 'Shell', sessionLabel: 'Shell', glyph: '$_', short: 'Shell', description: 'tmux shell session' };
-const relativeTime = new Intl.RelativeTimeFormat('zh-CN', { numeric: 'auto' });
 const SESSION_LIST_FALLBACK_MS = 30_000;
 const MOBILE_DRAWER_MEDIA = '(max-width: 760px), (max-width: 980px) and (orientation: landscape)';
 const mobileDrawerMedia = globalThis.matchMedia?.(MOBILE_DRAWER_MEDIA) || null;
@@ -218,16 +219,8 @@ function element(tag, className, text) {
   return node;
 }
 
-function websocketProtocolToken(value) {
-  const bytes = new TextEncoder().encode(value);
-  let binary = '';
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
-}
-
 function providerDetails(provider = state.provider) {
-  if (provider === 'shell') return SHELL_PROVIDER;
-  return PROVIDERS[provider] || { name: provider, sessionLabel: provider, glyph: '›_', short: provider, description: 'Agent CLI' };
+  return sharedProviderDetails(provider);
 }
 
 function providerSupports(capability, provider = state.provider) {
@@ -953,15 +946,7 @@ function agentRequest(type, payload = {}) {
 }
 
 function timeAgo(rawTimestamp) {
-  const value = Number(rawTimestamp || 0);
-  if (!value) return '';
-  const seconds = Math.round((value - Date.now()) / 1000);
-  if (Math.abs(seconds) < 60) return '刚刚';
-  const minutes = Math.round(seconds / 60);
-  if (Math.abs(minutes) < 60) return relativeTime.format(minutes, 'minute');
-  const hours = Math.round(minutes / 60);
-  if (Math.abs(hours) < 24) return relativeTime.format(hours, 'hour');
-  return relativeTime.format(Math.round(hours / 24), 'day');
+  return formatRelativeTime(rawTimestamp, { allowEmpty: true });
 }
 
 function openPendingThread(thread, { quiet = false, refresh = true } = {}) {
@@ -3248,10 +3233,17 @@ function openSettings() {
   $('#settingsError').textContent = '';
   const sessionName = state.thread?.tmux?.name || '';
   const handoffButton = $('#handoffSessionButton');
+  const handoffSelect = $('#handoffProviderSelect');
+  const handoffLabel = $('#handoffProviderLabel');
+  if (handoffSelect) {
+    handoffSelect.hidden = !sessionName;
+    handoffSelect.value = '';
+  }
+  if (handoffLabel) handoffLabel.hidden = !sessionName;
   if (handoffButton) {
     handoffButton.hidden = !sessionName;
     handoffButton.disabled = !sessionName || state.sessionCreationPending || state.sessionClosePending || Boolean(state.threadOpening);
-    handoffButton.title = sessionName ? `提炼“${sessionName}”交接单并原地重置会话` : '';
+    handoffButton.title = sessionName ? `提炼“${sessionName}”交接单并原地重置或跨引擎切换会话` : '';
   }
   const closeButton = $('#closeSessionButton');
   closeButton.hidden = !sessionName;
@@ -3264,16 +3256,20 @@ function openSettings() {
 async function handoffCurrentSession() {
   const sessionName = state.thread?.tmux?.name;
   if (!sessionName || state.sessionCreationPending || state.sessionClosePending || state.threadOpening) return;
-  if (!confirm(`将提炼“${sessionName}”的交接单并原地重置该会话（保留工作文件与进度，清空旧上下文），确定继续吗？`)) return;
+  const targetProvider = $('#handoffProviderSelect')?.value || '';
+  const sourceProvider = state.thread?.provider || '';
+  const switchHint = targetProvider && targetProvider !== sourceProvider ? `并切换引擎至 ${providerDetails(targetProvider).name}` : '并原地重置该会话';
+  if (!confirm(`将提炼“${sessionName}”的交接单${switchHint}（保留工作文件与进度，清空旧上下文），确定继续吗？`)) return;
   state.sessionCreationPending = true;
   const button = $('#handoffSessionButton');
   if (button) button.disabled = true;
   $('#settingsError').textContent = '';
   try {
+    const payload = normalizeHandoffRequest({ sourceProvider, targetProvider });
     const response = await fetch(`/api/sessions/${encodeURIComponent(sessionName)}/handoff`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${state.token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({}),
+      body: JSON.stringify(payload),
     });
     const result = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(result.error || `交接重置失败（HTTP ${response.status}）`);
@@ -3287,9 +3283,9 @@ async function handoffCurrentSession() {
         autoResizeComposer();
         input.focus();
       }
-      setLiveMessage(`已交接重置 ${sessionName}（继承 ${result.copiedWorkfiles || 0} 份工作文件），新会话启动超时，交接单已填入输入框。`);
+      setLiveMessage(formatHandoffStatusMessage(result, sessionName));
     } else {
-      setLiveMessage(`已交接重置 ${sessionName}（继承 ${result.copiedWorkfiles || 0} 份工作文件），交接单已自动发送。`);
+      setLiveMessage(formatHandoffStatusMessage(result, sessionName));
     }
   } catch (error) {
     $('#settingsError').textContent = error.message || '交接重置会话失败';

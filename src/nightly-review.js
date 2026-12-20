@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { buildEvolutionDiff } from './bot-soul.js';
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/u;
 const CORRECTION_RE = /(?:不对|错了|不是这个|不要|别用|别再|重新|依然|还是不行|仍有问题|漏了|搞反|撤回|回退|不弹出|乱掉|instead|don't|stop doing|still broken|wrong)/iu;
@@ -52,15 +53,27 @@ async function atomicWrite(file, content) {
   }
 }
 
-export function extractSessionSignals(sessionSnapshots = [], { maxProposals = 24 } = {}) {
+function matchBotForSession(session, bots = []) {
+  if (!session || !Array.isArray(bots) || !bots.length) return null;
+  if (session.agent?.id) {
+    const exact = bots.find((bot) => bot.target?.threadId === session.agent.id && bot.target?.session === session.name);
+    if (exact) return exact;
+  }
+  return bots.find((bot) => bot.target?.session === session.name) || null;
+}
+
+export function extractSessionSignals(sessionSnapshots = [], { maxProposals = 24, bots = [], date = '' } = {}) {
   const proposals = [];
   const seenCorrections = new Set();
   const phraseHits = new Map();
   const workflowHits = new Map();
+  const botBySessionName = new Map();
 
   for (const { session, turns = [] } of sessionSnapshots) {
     const sessionName = session?.name || 'unknown';
     const provider = session?.agent?.kind || 'unknown';
+    const matchedBot = matchBotForSession(session, bots);
+    if (matchedBot) botBySessionName.set(sessionName, matchedBot);
     let previousFailed = false;
     for (const turn of turns) {
       const text = userTextFromTurn(turn);
@@ -86,13 +99,17 @@ export function extractSessionSignals(sessionSnapshots = [], { maxProposals = 24
           const key = `${sessionName}:${norm.slice(0, 60)}`;
           if (!seenCorrections.has(key)) {
             seenCorrections.add(key);
+            const ruleCandidate = clip(text, 200);
             proposals.push({
               kind: 'correction',
-              target: 'memory/taste.md 或对应 SKILL.md',
+              target: matchedBot ? `bots/${matchedBot.id}/SOUL.md` : 'memory/taste.md 或对应 SKILL.md',
+              ...(matchedBot ? { botId: matchedBot.id, botName: matchedBot.name, ruleCandidate } : {}),
               sessions: [sessionName],
               provider,
               evidence: clip(text, 200),
-              suggestion: `将此次纠偏沉淀为明确避坑条目或拒绝理由（来源会话：${sessionName}）。`,
+              suggestion: matchedBot
+                ? `将此次纠偏沉淀到 Bot「${matchedBot.name}」的 SOUL.md 进化规则中（来源会话：${sessionName}）。`
+                : `将此次纠偏沉淀为明确避坑条目或拒绝理由（来源会话：${sessionName}）。`,
               status: 'pending',
             });
           }
@@ -104,13 +121,19 @@ export function extractSessionSignals(sessionSnapshots = [], { maxProposals = 24
 
   for (const hit of phraseHits.values()) {
     if (hit.count < 2) continue;
+    const hitSessions = [...hit.sessions];
+    const uniqueBots = [...new Set(hitSessions.map((name) => botBySessionName.get(name)).filter(Boolean))];
+    const matchedBot = uniqueBots.length === 1 && hitSessions.length === 1 ? uniqueBots[0] : null;
     proposals.push({
       kind: 'repeated_ask',
-      target: 'memory/me.md 或 memory/facts.md',
-      sessions: [...hit.sessions],
+      target: matchedBot ? `bots/${matchedBot.id}/SOUL.md` : 'memory/me.md 或 memory/facts.md',
+      ...(matchedBot ? { botId: matchedBot.id, botName: matchedBot.name, ruleCandidate: hit.sample } : {}),
+      sessions: hitSessions,
       provider: 'multi',
       evidence: `重复出现 ${hit.count} 次：「${hit.sample}」`,
-      suggestion: '提取为常驻偏好或默认约束，避免跨会话重复交代。',
+      suggestion: matchedBot
+        ? `将该高频要求固化到 Bot「${matchedBot.name}」的 SOUL.md，避免反复交代。`
+        : '提取为常驻偏好或默认约束，避免跨会话重复交代。',
       status: 'pending',
     });
   }
@@ -128,10 +151,23 @@ export function extractSessionSignals(sessionSnapshots = [], { maxProposals = 24
     });
   }
 
-  return proposals.slice(0, maxProposals).map((item, index) => ({
-    id: `P${index + 1}`,
-    ...item,
-  }));
+  const effectiveDate = date || localDateKey();
+  return proposals.slice(0, maxProposals).map((item, index) => {
+    const id = `P${index + 1}`;
+    const soulDiff = item.botId
+      ? buildEvolutionDiff({
+        botId: item.botId,
+        date: effectiveDate,
+        proposalId: id,
+        rule: item.ruleCandidate || item.evidence,
+      }).unifiedDiff
+      : null;
+    return {
+      id,
+      ...item,
+      ...(soulDiff ? { soulDiff } : {}),
+    };
+  });
 }
 
 export function renderNightlyProposalMarkdown(report) {
@@ -162,9 +198,11 @@ export function renderNightlyProposalMarkdown(report) {
       lines.push(
         `### ${item.id} · ${box}`,
         `- **建议落点**：\`${item.target}\``,
+        ...(item.botName ? [`- **目标 Bot**：${item.botName}（\`${item.botId}\`）`] : []),
         `- **来源会话**：${item.sessions.join(', ')}`,
         `- **证据摘录**：${item.evidence}`,
         `- **修改建议**：${item.suggestion}`,
+        ...(item.soulDiff ? ['', '```diff', item.soulDiff, '```'] : []),
         '',
       );
     }
@@ -182,6 +220,8 @@ export function createNightlyReviewStore({
   proposedDir = path.join(directory, 'proposed'),
   listSessions,
   openThread,
+  workstation = null,
+  botSoulStore = null,
   now = () => new Date(),
 } = {}) {
   const rootDir = path.resolve(directory);
@@ -249,7 +289,8 @@ export function createNightlyReviewStore({
           snapshots.push({ session, turns: opened?.thread?.turns || [] });
         } catch {}
       }
-      const proposals = extractSessionSignals(snapshots);
+      const bots = typeof workstation?.listBots === 'function' ? workstation.listBots() : [];
+      const proposals = extractSessionSignals(snapshots, { bots, date: targetDate });
       const report = {
         date: targetDate,
         generatedAt: current.toISOString(),
@@ -263,7 +304,7 @@ export function createNightlyReviewStore({
     return activeRun;
   }
 
-  async function decide(date, proposalId, status) {
+  async function decide(date, proposalId, status, { applyToSoul = false, note = '' } = {}) {
     if (!['approved', 'rejected', 'pending'].includes(status)) {
       throw Object.assign(new Error('审批状态仅支持 approved / rejected / pending'), { status: 400 });
     }
@@ -271,8 +312,23 @@ export function createNightlyReviewStore({
     if (!report) throw Object.assign(new Error(`未找到 ${date} 的复盘提案`), { status: 404 });
     const item = report.proposals.find((p) => p.id === proposalId);
     if (!item) throw Object.assign(new Error(`未找到提案 ${proposalId}`), { status: 404 });
+    if (status === 'approved' && applyToSoul && item.botId && botSoulStore) {
+      const applied = await botSoulStore.appendEvolutionRule(item.botId, {
+        date,
+        proposalId: item.id,
+        rule: item.ruleCandidate || item.evidence,
+      });
+      item.soulApplied = {
+        at: now().toISOString(),
+        botId: item.botId,
+        path: applied.path,
+        backupFile: applied.backupFile || null,
+        bullet: applied.bullet,
+      };
+    }
     item.status = status;
     item.decidedAt = now().toISOString();
+    if (typeof note === 'string' && note.trim()) item.decisionNote = note.trim().slice(0, 500);
     return saveReport(report);
   }
 

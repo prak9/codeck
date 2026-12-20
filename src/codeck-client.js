@@ -8,6 +8,7 @@ import { sessionRpc } from './session-rpc.js';
 import { sessionTarget } from './telegram-sessions.js';
 import { runBotCommand } from './codeck-bot-client.js';
 import { extractLocalImageRefs } from './page-markdown.js';
+import { isAgentProvider, isValidClient } from './provider-registry.js';
 
 const IMAGE_MIMES = {
   '.png': 'image/png',
@@ -42,11 +43,17 @@ export const CLI_HELP = `Codeck：复用现有服务、授权和会话
   codeck session read NAME
   codeck session send NAME --file PROMPT.txt [--allow-agy]
   codeck session create NAME --provider codex --cwd /project [--worktree /path/to/new-worktree]
-  codeck session handoff NAME [--to NEW_NAME] [--provider agy] [--cwd /project] [--note TEXT]
+  codeck session handoff NAME [--to NEW_NAME] [--provider agy] [--fallback codex,claude] [--cwd /project] [--note TEXT]
+  codeck health [--refresh]
+  codeck council list
+  codeck council show ID
+  codeck council run --title TITLE (--prompt TEXT | --file BRIEF.md) [--providers codex,claude,agy] [--cwd /project] [--publish] [--folder council] [--timeout SECONDS]
   codeck telegram list
   codeck bot list
   codeck bot create NAME --session SESSION [--purpose TEXT]
   codeck bot show NAME_OR_ID
+  codeck bot soul NAME_OR_ID [--file SOUL.md]
+  codeck bot soul-backups NAME_OR_ID
   codeck bot bind-telegram NAME_OR_ID --telegram @USERNAME_OR_ID
   codeck bot unbind-telegram NAME_OR_ID --telegram @USERNAME_OR_ID
   codeck history search QUERY [--provider codex]
@@ -64,7 +71,7 @@ export const CLI_HELP = `Codeck：复用现有服务、授权和会话
   codeck memory read PATH
   codeck memory write PATH --file CONTENT.md
   codeck memory dream
-  codeck review list|run|show DATE|approve DATE --id P1|reject DATE --id P1
+  codeck review list|run|show DATE|approve DATE --id P1 [--apply-soul]|reject DATE --id P1
   codeck blueprint list
   codeck blueprint get SLUG
   codeck blueprint put SLUG --file BLUEPRINT.json
@@ -120,10 +127,15 @@ export function clientRequest(connection, endpoint, method = 'GET', body) {
 }
 
 export async function runCodeck(argv, connection, { request = clientRequest, rpc = sessionRpc } = {}) {
-  const [area, action, ...args] = argv.filter(a => a !== '--json');
+  const cleaned = argv.filter(a => a !== '--json');
+  let [area, action, ...args] = cleaned;
+  if (area === 'health' && (!action || action.startsWith('--'))) {
+    if (action) args = [action, ...args];
+    action = 'show';
+  }
   const positional = [], options = {};
-  const allowed = new Set(['layout', 'folder', 'file', 'record', 'repo', 'commit', 'evidence', 'provider', 'worktree', 'cwd', 'title', 'id', 'source-key', 'session', 'purpose', 'telegram', 'revision', 'in', 'at', 'reason', 'to', 'note', 'ttl', 'out', 'kind', 'summary', 'prompt', 'bot', 'dedupe-key', 'url', 'source', 'source-session', 'allow-agy']);
-  const booleanFlags = new Set(['allow-agy']);
+  const allowed = new Set(['layout', 'folder', 'file', 'record', 'repo', 'commit', 'evidence', 'provider', 'providers', 'fallback', 'worktree', 'cwd', 'title', 'id', 'source-key', 'session', 'purpose', 'telegram', 'revision', 'in', 'at', 'reason', 'to', 'note', 'ttl', 'out', 'kind', 'summary', 'prompt', 'bot', 'dedupe-key', 'url', 'source', 'source-session', 'allow-agy', 'refresh', 'publish', 'timeout', 'apply-soul']);
+  const booleanFlags = new Set(['allow-agy', 'refresh', 'publish', 'apply-soul']);
   for (let i = 0; i < args.length; i++) {
     if (!args[i].startsWith('--')) { positional.push(args[i]); continue; }
     const key = args[i].slice(2);
@@ -134,9 +146,11 @@ export async function runCodeck(argv, connection, { request = clientRequest, rpc
     options[key] = value;
   }
   const commandOptions = {
-    'telegram:list': [], 'bot:list': [], 'bot:create': ['session', 'purpose'], 'bot:show': [],
+    'telegram:list': [], 'bot:list': [], 'bot:create': ['session', 'purpose'], 'bot:show': [], 'bot:soul': ['file'], 'bot:soul-backups': [],
     'bot:bind-telegram': ['telegram'], 'bot:unbind-telegram': ['telegram'],
-    'session:checkpoint': ['file', 'record'], 'session:list': [], 'session:read': [], 'session:send': ['file', 'allow-agy'], 'session:create': ['provider', 'cwd', 'worktree'], 'session:handoff': ['to', 'provider', 'cwd', 'note'],
+    'session:checkpoint': ['file', 'record'], 'session:list': [], 'session:read': [], 'session:send': ['file', 'allow-agy'], 'session:create': ['provider', 'cwd', 'worktree'], 'session:handoff': ['to', 'provider', 'fallback', 'cwd', 'note'],
+    'health:show': ['refresh'], 'system:health': ['refresh'],
+    'council:list': [], 'council:show': [], 'council:run': ['title', 'prompt', 'file', 'providers', 'cwd', 'publish', 'folder', 'timeout'],
     'workfiles:list': [], 'workfiles:add': ['record'],
     'history:search': ['provider'], 'history:context': [], 'history:link': ['repo', 'commit', 'provider'],
     'task:list': [], 'task:put': ['file'], 'task:remove': [],
@@ -149,13 +163,43 @@ export async function runCodeck(argv, connection, { request = clientRequest, rpc
     'inbox:propose': ['kind', 'summary', 'prompt', 'file', 'evidence', 'url', 'source', 'source-session', 'provider', 'cwd', 'session', 'bot', 'dedupe-key'],
     'inbox:accept': ['note', 'provider', 'cwd', 'session', 'prompt'],
     'inbox:dismiss': ['note'],
-    'review:list': [], 'review:run': [], 'review:show': [], 'review:approve': ['id'], 'review:reject': ['id'],
+    'review:list': [], 'review:run': [], 'review:show': [], 'review:approve': ['id', 'apply-soul', 'note'], 'review:reject': ['id', 'note'],
     'page:list': ['folder'], 'page:read': [], 'page:export': ['out'], 'page:publish': ['layout', 'folder', 'title', 'id', 'source-key', 'session', 'revision', 'evidence'], 'page:share': ['ttl'], 'page:revoke': [],
   }[area + ':' + action];
   if (!commandOptions || Object.keys(options).some(key => !commandOptions.includes(key))) throw new Error('未知命令或该命令不支持此参数');
   const name = positional[0];
   if (positional.length > 1) throw new Error('参数过多；正文请使用 --file');
   const call = (endpoint, method, body) => request(connection, endpoint, method, body);
+  if (area === 'health' || (area === 'system' && action === 'health')) {
+    return call(`/api/system/health${options.refresh ? '?refresh=1' : ''}`);
+  }
+  if (area === 'council') {
+    if (action === 'list') return call('/api/council');
+    if (action === 'show') {
+      if (!name) throw new Error('请指定会诊 ID');
+      return call(`/api/council/${encodeURIComponent(name)}`);
+    }
+    if (action === 'run') {
+      if (options.prompt && options.file) throw new Error('--prompt 与 --file 请只选一个');
+      const promptText = options.file ? await fs.readFile(options.file, 'utf8') : (options.prompt || '');
+      if (!promptText.trim()) throw new Error('会诊需要 --prompt 或 --file 提供议题内容');
+      const providers = options.providers
+        ? options.providers.split(',').map((item) => item.trim()).filter(Boolean)
+        : undefined;
+      const timeoutMs = options.timeout ? Math.round(Number(options.timeout) * 1000) : undefined;
+      const result = await call('/api/council', 'POST', {
+        title: options.title || name || '',
+        prompt: promptText,
+        ...(providers ? { providers } : {}),
+        ...(options.cwd ? { cwd: options.cwd } : {}),
+        ...(options.publish ? { publish: true } : {}),
+        ...(options.folder ? { folder: options.folder } : {}),
+        ...(Number.isFinite(timeoutMs) ? { timeoutMs } : {}),
+      });
+      return result.page?.url ? { ...result, page: { ...result.page, url: new URL(result.page.url, connection.url).href } } : result;
+    }
+    throw new Error('未知 council 命令');
+  }
   if (area === 'bot' || area === 'telegram') return runBotCommand(call, area, action, name, options);
   if (area === 'workfiles') {
     if (!name) throw new Error('请指定会话名');
@@ -169,14 +213,21 @@ export async function runCodeck(argv, connection, { request = clientRequest, rpc
     if (action === 'list') return call('/api/sessions');
     if (!name) throw new Error('请指定会话名');
     if (action === 'create') {
-      if (!['codex', 'claude', 'qodercli', 'agy'].includes(options.provider || 'codex')) throw new Error('未知 provider');
+      if (!isAgentProvider(options.provider || 'codex')) throw new Error('未知 provider');
       return call('/api/sessions', 'POST', { name, client: options.provider || 'codex', cwd: options.cwd || process.cwd(), ...(options.worktree ? { worktree: options.worktree } : {}) });
     }
     if (action === 'handoff') {
-      if (options.provider && !['codex', 'claude', 'qodercli', 'agy', 'shell'].includes(options.provider)) throw new Error('未知 provider');
+      if (options.provider && !isValidClient(options.provider)) throw new Error('未知 provider');
+      const fallbackProviders = options.fallback
+        ? options.fallback.split(',').map((item) => item.trim()).filter(Boolean)
+        : [];
+      for (const candidate of fallbackProviders) {
+        if (!isValidClient(candidate)) throw new Error(`未知 fallback provider：${candidate}`);
+      }
       return call(`/api/sessions/${encodeURIComponent(name)}/handoff`, 'POST', {
         ...(options.to ? { targetName: options.to } : {}),
         ...(options.provider ? { client: options.provider } : {}),
+        ...(fallbackProviders.length ? { fallbackProviders } : {}),
         ...(options.cwd ? { cwd: options.cwd } : {}),
         ...(options.note ? { note: options.note } : {}),
       });
@@ -318,6 +369,8 @@ export async function runCodeck(argv, connection, { request = clientRequest, rpc
     return call(`/api/nightly-reviews/${encodeURIComponent(name)}/decisions`, 'POST', {
       id: options.id,
       status: action === 'approve' ? 'approved' : 'rejected',
+      ...(action === 'approve' && options['apply-soul'] ? { applyToSoul: true } : {}),
+      ...(options.note ? { note: options.note } : {}),
     });
   }
   if (area === 'page') {
@@ -371,6 +424,33 @@ export async function runCodeck(argv, connection, { request = clientRequest, rpc
 }
 
 export function formatClientResult(value) {
+  if (value.botId && typeof value.content === 'string') {
+    const header = `# ${value.botName || value.botId} · ${value.path}${value.backupFile ? `（已备份：${value.backupFile}）` : ''}`;
+    return `${header}\n\n${value.content.trim()}`;
+  }
+  if (value.botId && Array.isArray(value.backups)) {
+    return value.backups.map((b) => `${b.fileName}\t${b.bytes}B\t${b.createdAt}`).join('\n') || '暂无 SOUL.md 历史备份';
+  }
+  if (value.councils) {
+    return value.councils.map((c) => `${c.id}\t${c.completedCount}/${(c.requestedProviders || []).length}\t${c.title}${c.page?.url ? `\t${c.page.url}` : ''}`).join('\n') || '暂无会诊记录';
+  }
+  if (value.seats && value.requestedProviders) {
+    const lines = [
+      `会诊 ${value.id}：${value.title}（${value.completedCount}/${value.seats.length} 完成）`,
+      ...value.seats.map((s) => `- ${s.requestedProvider} → ${s.realizedProvider || '失败'} [${s.status}] ${s.status === 'completed' ? s.summary : s.error}`),
+    ];
+    if (value.page?.url) lines.push(`Page：${value.page.url}`);
+    return lines.join('\n');
+  }
+  if (value.cpu && value.memory && value.sessions && Object.hasOwn(value, 'deferNonUrgent')) {
+    const lines = [
+      `节点状态：${value.status}${value.deferNonUrgent ? '（非紧急调度暂缓）' : ''}`,
+      `CPU：1m=${value.cpu.load1}（${value.cpu.loadPerCore}x/${value.cpu.cores}核） · 内存：${Math.round(value.memory.usedRatio * 100)}%`,
+      `会话：总计 ${value.sessions.total}（运行 ${value.sessions.working}，空闲 ${value.sessions.idle}，僵尸 pane ${value.sessions.zombiePanes?.length || 0}）`,
+    ];
+    if (value.warnings?.length) lines.push(`告警：${value.warnings.join('；')}`);
+    return lines.join('\n');
+  }
   if (value.todos && value.updates && value.counts) {
     const lines = [`Inbox：${value.counts.todos} 项待处理 · ${value.counts.updates} 个运行中会话`];
     for (const item of value.todos.interactions || []) lines.push(`[${item.label}] ${item.target?.session || '-'}\t${item.text}`);

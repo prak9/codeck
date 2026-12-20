@@ -1,4 +1,6 @@
 import { validateClient, validateSessionName } from './tmux.js';
+import { isProviderPromptReady } from './provider-registry.js';
+import { runWithExplicitFailover } from './provider-failover.js';
 
 const MAX_BRIEF_CHARS = 3_600;
 const MAX_SNIPPET_CHARS = 240;
@@ -42,12 +44,19 @@ export function suggestHandoffName(sourceName, existingNames = [], now = new Dat
 
 export function buildHandoffBrief({
   sourceSession,
+  sourceProvider = '',
+  targetClient = '',
   checkpoint = null,
   workfiles = [],
   recentTurns = [],
   extraNote = '',
 } = {}) {
-  const lines = [`## 会话交接（来自 ${sourceSession?.name || '原会话'}）`, ''];
+  const from = sourceProvider || sourceSession?.agent?.kind || '';
+  const switchSuffix = from && targetClient && from !== targetClient ? ` · ${from} → ${targetClient}` : '';
+  const lines = [`## 会话交接（来自 ${sourceSession?.name || '原会话'}${switchSuffix}）`, ''];
+  if (from && targetClient && from !== targetClient) {
+    lines.push(`- **跨引擎交接**：从 \`${from}\` 切换至 \`${targetClient}\`，请直接继承下方已验证上下文。`, '');
+  }
   const progress = checkpoint?.progress || null;
   if (progress) {
     lines.push('### 目标与当前状态');
@@ -102,21 +111,7 @@ export function buildHandoffBrief({
 }
 
 export function isAgentPromptReady(screen, client) {
-  const text = String(screen || '');
-  if (!text.trim()) return false;
-  if (client === 'agy') {
-    return /^>\s*$/mu.test(text) && /(?:─{4,}|\? for shortcuts)/u.test(text);
-  }
-  if (client === 'codex') {
-    return /^[›>❯](?:\s|$)/mu.test(text) && /(?:for shortcuts|context left|Ask Codex|gpt-|o\d)/iu.test(text);
-  }
-  if (client === 'claude') {
-    return /^[❯>](?:\s|$)/mu.test(text) && /(?:for shortcuts|\? for|Claude|bypass permissions)/iu.test(text);
-  }
-  if (client === 'qodercli') {
-    return /^[❯>](?:\s|$)/mu.test(text) && /(?:qoder|ctx|shortcuts)/iu.test(text);
-  }
-  return false;
+  return isProviderPromptReady(screen, client);
 }
 
 export async function handoffSession({
@@ -125,12 +120,15 @@ export async function handoffSession({
   client,
   cwd,
   note = '',
+  fallbackProviders = [],
+  rebind = true,
 }, {
   listSessions,
   createSession,
   killSession,
   checkpoints,
   workfiles,
+  workstation = null,
   openThread,
   invalidateSessions,
   capturePane,
@@ -143,8 +141,15 @@ export async function handoffSession({
   const source = sessions.find((s) => s.name === sourceName);
   if (!source) throw Object.assign(new Error(`来源会话不存在：${sourceName}`), { status: 404 });
 
-  const resolvedClient = client || source.agent?.kind || 'agy';
-  if (!validateClient(resolvedClient)) throw Object.assign(new Error('不支持的会话类型'), { status: 400 });
+  const sourceProvider = source.agent?.kind || 'shell';
+  const requestedProvider = client || source.agent?.kind || 'agy';
+  if (!validateClient(requestedProvider)) throw Object.assign(new Error('不支持的会话类型'), { status: 400 });
+  const explicitFallbacks = Array.isArray(fallbackProviders)
+    ? fallbackProviders.map((item) => String(item || '').trim()).filter(Boolean)
+    : [];
+  for (const candidate of explicitFallbacks) {
+    if (!validateClient(candidate)) throw Object.assign(new Error(`不支持的降级会话类型：${candidate}`), { status: 400 });
+  }
 
   const resolvedTarget = targetName ? String(targetName).trim() : source.name;
   const inPlace = resolvedTarget === source.name;
@@ -172,46 +177,66 @@ export async function handoffSession({
     }
   }
 
+  if (inPlace) {
+    await killSession(source.name);
+  }
+  const launch = await runWithExplicitFailover({
+    primary: requestedProvider,
+    fallbacks: explicitFallbacks,
+    allowDefault: false,
+    attempt: async (provider) => {
+      await createSession({ name: resolvedTarget, client: provider, cwd: resolvedCwd, mode: 'new' });
+      return provider;
+    },
+  });
+  const realizedProvider = launch.realizedProvider;
+  await invalidateSessions?.();
+
   const brief = buildHandoffBrief({
     sourceSession: source,
+    sourceProvider,
+    targetClient: realizedProvider,
     checkpoint: sourceCheckpoint,
     workfiles: sourceWorkfiles,
     recentTurns,
     extraNote: note,
   });
 
-  if (inPlace) {
-    await killSession(source.name);
-  }
-  await createSession({ name: resolvedTarget, client: resolvedClient, cwd: resolvedCwd, mode: 'new' });
-  await invalidateSessions?.();
-
   let copiedWorkfiles = 0;
   const refreshed = await listSessions();
   const created = refreshed.find((s) => s.name === resolvedTarget)
-    || { name: resolvedTarget, createdAt: Date.now(), agent: resolvedClient === 'shell' ? null : { kind: resolvedClient, id: null, cwd: resolvedCwd } };
+    || { name: resolvedTarget, createdAt: Date.now(), agent: realizedProvider === 'shell' ? null : { kind: realizedProvider, id: null, cwd: resolvedCwd } };
 
   if (workfiles?.copy && sourceWorkfiles.length) {
     copiedWorkfiles = await workfiles.copy(source, created);
   }
   if (checkpoints?.set) {
+    const switchNote = sourceProvider !== realizedProvider ? `，引擎 ${sourceProvider} → ${realizedProvider}` : '';
     const summaryText = inPlace
-      ? `已交接重置会话（继承 ${copiedWorkfiles} 份工作文件）`
-      : `从 ${source.name} 交接新建（继承 ${copiedWorkfiles} 份工作文件）`;
+      ? `已交接重置会话（继承 ${copiedWorkfiles} 份工作文件${switchNote}）`
+      : `从 ${source.name} 交接新建（继承 ${copiedWorkfiles} 份工作文件${switchNote}）`;
     await checkpoints.set(created, {
       text: summaryText,
       ...(sourceCheckpoint?.progress ? { progress: sourceCheckpoint.progress } : {}),
     });
   }
 
+  const rebindSummary = (rebind !== false && typeof workstation?.recordHandoff === 'function')
+    ? workstation.recordHandoff(source, created, {
+      fromProvider: sourceProvider,
+      toProvider: realizedProvider,
+      reset: inPlace,
+    })
+    : { reboundTasks: 0, reboundBots: 0, pendingBotRebinds: [] };
+
   let briefSent = false;
-  if (resolvedClient !== 'shell' && typeof submitBrief === 'function') {
+  if (realizedProvider !== 'shell' && typeof submitBrief === 'function') {
     let ready = typeof capturePane !== 'function';
     if (!ready) {
       const deadline = Date.now() + readyTimeoutMs;
       while (Date.now() < deadline) {
         const screen = await capturePane(resolvedTarget).catch(() => '');
-        if (isAgentPromptReady(screen, resolvedClient)) {
+        if (isAgentPromptReady(screen, realizedProvider)) {
           ready = true;
           break;
         }
@@ -219,7 +244,7 @@ export async function handoffSession({
       }
     }
     if (ready) {
-      await submitBrief(resolvedTarget, brief, { client: resolvedClient });
+      await submitBrief(resolvedTarget, brief, { client: realizedProvider });
       briefSent = true;
       await invalidateSessions?.();
     }
@@ -227,11 +252,20 @@ export async function handoffSession({
 
   return {
     sourceSession: source.name,
+    sourceProvider,
     session: resolvedTarget,
     reset: inPlace,
-    client: resolvedClient,
+    client: realizedProvider,
+    requestedProvider,
+    realizedProvider,
+    crossProvider: sourceProvider !== realizedProvider,
+    fallbackUsed: launch.fallbackUsed,
+    fallbackAttempts: launch.fallbackAttempts,
     cwd: resolvedCwd || '',
     copiedWorkfiles,
+    reboundTasks: rebindSummary.reboundTasks,
+    reboundBots: rebindSummary.reboundBots,
+    pendingBotRebinds: rebindSummary.pendingBotRebinds,
     briefSent,
     brief,
   };

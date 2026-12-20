@@ -62,3 +62,12 @@ JS
 已有固定投递脚本的 Bot 可通过 Automations 管理周期、暂停和运行记录。维护者把可执行文件安装到 `~/.codeck/automation-scripts/<Bot ID>/<脚本名>`，创建规则时指定 `botId`、`script` 和已绑定的 Telegram `channelId`。脚本自行核验发送回执。退出码 0 表示执行成功，3 表示无事可做，4 表示结果待核实，其他非零码表示失败。
 
 本机的 **Joe · 期货日报推送** 会把 Telegram 已确认送达的日报同步到 **Pages → 期货日报**，每个交易日一页，登录后可读。Pages 暂时不可用时，规则下次运行会补存缺失的日报，沿用同一页面地址。
+
+## 架构收敛、韧性守卫与 Bot 白盒 SOUL.md 进化
+
+- **统一控制面与 Provider 契约**：所有 Provider 能力、启动命令、派工支持和就绪检测由 `src/provider-registry.js` 统一定义，主账号可通过 `GET /api/providers` 与 `GET /api/workstation/control-plane` 读取收敛后的 Sessions / Bots / Inbox / Pages 视图。Pages 保持轻量只读文档浏览与分享定位。
+- **跨引擎热交接与显式 Failover**：终端页「交接重置」与 Remote 设置页的 Handoff 均支持可选目标引擎切换（如 `AGY ↔ Codex ↔ Claude ↔ QoderCLI`），保留工作文件与进度便签，并追踪关联任务/Bot。任何自动化规则、提案或交接均**绝不静默降级**；仅在显式配置 `fallbackProviders` 时按序尝试，并完整记录 `requestedProvider`、`realizedProvider` 与主路径失败原因。
+- **节点健康守卫**：主账号可通过 `GET /api/system/health` 或 `codeck health` 查看 CPU 负载、内存、活跃会话、僵尸 pane、孤立 worktree 与各 CLI 可用性；节点过载时非紧急自动化任务会自动暂缓重入队列，保护交互会话。
+- **按需多引擎决策会诊（Council）**：遇到关键决策可通过 `codeck council run` 或 `POST /api/council` 并行调用 2–4 个异构引擎独立评估，失败引擎如实报告不静默替换，并可加 `--publish` 直接发布为只读 Codeck Page。
+- **Bot 白盒 `SOUL.md` 与夜间复盘闭环**：每个 Bot 对应白盒文件 `~/.codeck/bots/<botId>/SOUL.md`，每次修改前自动生成时间戳备份 `SOUL.backup-YYYYMMDD-HHMMSS-mmm.md` 并与数据库同步；派工时自动注入准则。夜间复盘检测到关联 Bot 的纠偏或重复交代时，只生成可预览的 `SOUL.md` Diff 提案，仅在人工点击 **★ 批准写入 SOUL.md** 或执行 `codeck review approve DATE --id P1 --apply-soul` 后才原子写入。
+- **Inbox 快速决策流**：待处理区支持推荐动作高亮（`★`）、单条文字/语音短评、以及键盘快捷键 `J/K`（上下切换）、`T`（采纳推荐）、`S`（忽略）和自动推进。

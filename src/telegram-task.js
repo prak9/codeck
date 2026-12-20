@@ -1,12 +1,13 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { resolveSessionClientCommand, resolveSessionDirectory, validateSessionName } from './tmux.js';
+import { isDispatchProvider } from './provider-registry.js';
 const exec = promisify(execFile);
 const quote = text => `'${text.replaceAll("'", "'\\''")}'`;
 
 export async function createTelegramTask({ name, provider, cwd, text }, run = exec) {
   try {
-    if (!validateSessionName(name) || !['codex', 'claude', 'qodercli'].includes(provider)) throw new Error('无效的新会话参数');
+    if (!validateSessionName(name) || !isDispatchProvider(provider)) throw new Error('无效的新会话参数');
     if (typeof text !== 'string' || !text.trim() || text.includes('\0')) throw new Error('新任务目标无效');
     cwd = await resolveSessionDirectory(cwd);
   } catch (error) { error.notStarted = true; throw error; }

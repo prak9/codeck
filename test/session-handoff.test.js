@@ -165,3 +165,104 @@ test('handoffSession resets the original session in place by default, preserving
     await fs.rm(dir, { recursive: true, force: true });
   }
 });
+
+test('cross-provider hot handoff preserves workfiles, tracks workstation tasks/bots, and supports explicit failover only when configured', async () => {
+  const { AlwaysOnStore } = await import('../src/always-on-store.js');
+  const { WorkstationStore } = await import('../src/workstation-store.js');
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'codeck-handoff-xprov-'));
+  const alwaysOn = new AlwaysOnStore(path.join(dir, 'super-agent.db'));
+  const workstation = new WorkstationStore(alwaysOn.db);
+  try {
+    const project = path.join(dir, 'repo');
+    await fs.mkdir(project, { recursive: true });
+    const spec = path.join(project, 'plan.md');
+    await fs.writeFile(spec, '# plan');
+
+    const workfiles = createWorkfiles(path.join(dir, 'workfiles'));
+    const checkpoints = await createCheckpoints(path.join(dir, 'checkpoints.json'));
+    const source = { name: 'research', createdAt: 1000, agent: { kind: 'agy', id: 'agy-t1', cwd: project } };
+    let sessions = [source];
+    await workfiles.put(source, { key: spec, kind: 'source', title: '研究计划', path: spec });
+    await checkpoints.set(source, { text: '准备切引擎', progress: { goal: '完成回测分析', next: '用 Codex 跑全量单测' } });
+
+    const bot = workstation.createBot({
+      name: '研究 Bot',
+      purpose: '跟踪回测',
+      target: { session: 'research', createdAt: 1000, provider: 'agy', threadId: 'agy-t1' },
+    });
+    const task = workstation.trackTask({
+      title: '回测验证',
+      target: { session: 'research', createdAt: 1000, provider: 'agy', threadId: 'agy-t1' },
+      anchor: 'turn:1',
+      botId: bot.id,
+      status: 'active',
+    });
+
+    // Without explicit fallbackProviders, primary launch failure MUST NOT fall back silently.
+    await assert.rejects(
+      handoffSession({ sourceName: 'research', targetName: 'research-codex', client: 'codex' }, {
+        listSessions: async () => sessions,
+        createSession: async () => {
+          throw Object.assign(new Error('codex binary ENOENT'), { code: 'ENOENT', notStarted: true });
+        },
+        checkpoints,
+        workfiles,
+        workstation,
+      }),
+      /ENOENT/,
+    );
+
+    // With explicit fallbackProviders, primary failure cleanly falls back and records full attempt trail.
+    const attempted = [];
+    const result = await handoffSession({
+      sourceName: 'research',
+      client: 'codex',
+      fallbackProviders: ['claude'],
+      note: '切到备用引擎继续验证',
+    }, {
+      listSessions: async () => sessions,
+      killSession: async (name) => { sessions = sessions.filter((s) => s.name !== name); },
+      createSession: async (opts) => {
+        attempted.push(opts.client);
+        if (opts.client === 'codex') {
+          throw Object.assign(new Error('429 rate limit'), { notStarted: true });
+        }
+        sessions.push({
+          name: opts.name,
+          createdAt: 2000,
+          agent: { kind: opts.client, id: 'claude-t2', cwd: opts.cwd },
+        });
+      },
+      checkpoints,
+      workfiles,
+      workstation,
+    });
+
+    assert.deepEqual(attempted, ['codex', 'claude']);
+    assert.equal(result.sourceProvider, 'agy');
+    assert.equal(result.requestedProvider, 'codex');
+    assert.equal(result.realizedProvider, 'claude');
+    assert.equal(result.crossProvider, true);
+    assert.equal(result.fallbackUsed, true);
+    assert.equal(result.fallbackAttempts.length, 2);
+    assert.equal(result.fallbackAttempts[0].provider, 'codex');
+    assert.equal(result.fallbackAttempts[0].ok, false);
+    assert.match(result.fallbackAttempts[0].error, /429/);
+    assert.equal(result.fallbackAttempts[1].provider, 'claude');
+    assert.equal(result.fallbackAttempts[1].ok, true);
+    assert.match(result.brief, /跨引擎交接.*agy.*claude/);
+    assert.equal(result.copiedWorkfiles, 1);
+    assert.equal(result.reboundTasks, 1);
+    assert.equal(result.reboundBots, 1);
+
+    const updatedBot = workstation.bot(bot.id);
+    assert.equal(updatedBot.target.provider, 'claude');
+    assert.equal(updatedBot.target.threadId, 'claude-t2');
+    const updatedTask = workstation.task(task.id);
+    assert.ok(updatedTask.runs.some((r) => r.status === 'handed_off' && r.target.provider === 'claude'));
+    assert.ok(updatedTask.updates.some((u) => u.handoff?.fromProvider === 'agy' && u.handoff?.toProvider === 'claude'));
+  } finally {
+    alwaysOn.close();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});

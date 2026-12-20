@@ -2,7 +2,7 @@ import { bindWorkfiles, uploadWorkContext } from './workfiles.js?v=3';
 import { renderSessionProgress } from './session-progress.js?v=1';
 import { bindHistorySearch } from './history-search.js?v=1';
 import { bindAlwaysOnPanel } from './always-on-panel.js?v=4';
-import { bindWorkstation, workstationTarget } from './workstation.js?v=22';
+import { bindWorkstation, workstationTarget } from './workstation.js?v=23';
 import { sessionExecutionState, executionLabel, checkpointLabel } from './execution-status.js?v=3';
 import { createTerminalStream } from './terminal-stream.js?v=1';
 import { bindMobileScroll } from './mobile-scroll.js?v=1';
@@ -60,6 +60,16 @@ import {
   saveSidebarHidden,
   syncSidebarToggleButton,
 } from './sidebar-state.js?v=1';
+import {
+  AGENT_LABELS,
+  createAuthorizedApiClient,
+  escapeHtmlText,
+  formatHandoffStatusMessage,
+  formatRelativeTime,
+  migrateOwnerToken,
+  normalizeHandoffRequest,
+  websocketProtocolToken,
+} from './session-client-core.js?v=1';
 
 let outputHistory;
 let workfilesPanel;
@@ -85,9 +95,7 @@ const storedShareToken = sessionStorage.getItem('codeck-share-token');
 // reclaiming the page, and launching again from the home screen — sessionStorage is
 // scoped to one tab session, which is why the token had to be retyped so often. Migrate
 // anyone still holding the old sessionStorage copy rather than making them type it again.
-const legacyOwnerToken = sessionStorage.getItem('codeck-token');
-if (legacyOwnerToken && !localStorage.getItem('codeck-token')) localStorage.setItem('codeck-token', legacyOwnerToken);
-const storedOwnerToken = localStorage.getItem('codeck-token');
+const storedOwnerToken = migrateOwnerToken(localStorage, sessionStorage);
 const SESSION_LIST_FALLBACK_MS = 30_000;
 const MOBILE_SIDEBAR_MEDIA = '(max-width: 720px), (max-width: 932px) and (orientation: landscape)';
 const FONT_SIZE_MIN = 8;
@@ -154,8 +162,7 @@ const state = {
   canSwitchSession: false,
   openedShareLink: Boolean(sharedToken || storedShareToken),
 };
-const relativeTime = new Intl.RelativeTimeFormat('zh-CN', { numeric: 'auto' });
-const agentLabels = { agy: { icon: 'G›', name: 'Antigravity' }, codex: { icon: 'C›', name: 'Codex' }, claude: { icon: 'A›', name: 'Claude' }, qodercli: { icon: 'Q›', name: 'Qoder CLI' } };
+const agentLabels = AGENT_LABELS;
 let terminalVoiceBaseDraft = '';
 let terminalVoiceHadResult = false;
 
@@ -380,18 +387,7 @@ async function submitTerminalVoiceDraft() {
   }
 }
 
-async function api(path, options = {}) {
-  const response = await fetch(path, {
-    ...options,
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}`, ...options.headers },
-  });
-  if (response.status === 401) throw new Error('UNAUTHORIZED');
-  if (!response.ok) {
-    const body = await response.json().catch(() => ({}));
-    throw new Error(body.error || `请求失败 (${response.status})`);
-  }
-  return response.status === 204 ? null : response.json();
-}
+const api = createAuthorizedApiClient({ getToken: () => state.token });
 
 function shellQuotePath(value) {
   return `'${String(value).replaceAll("'", "'\\\\''")}'`;
@@ -562,13 +558,7 @@ function handleTerminalDragLeave(event) {
 }
 
 function timeAgo(timestamp) {
-  const seconds = Math.round((timestamp - Date.now()) / 1000);
-  if (Math.abs(seconds) < 60) return '刚刚';
-  const minutes = Math.round(seconds / 60);
-  if (Math.abs(minutes) < 60) return relativeTime.format(minutes, 'minute');
-  const hours = Math.round(minutes / 60);
-  if (Math.abs(hours) < 24) return relativeTime.format(hours, 'hour');
-  return relativeTime.format(Math.round(hours / 24), 'day');
+  return formatRelativeTime(timestamp);
 }
 
 function resolveSessionStatus(session) {
@@ -787,16 +777,7 @@ function renderSessions({ force = false } = {}) {
 $('#sessionSearch').addEventListener('input', () => renderSessions());
 
 function escapeHtml(value) {
-  const node = document.createElement('span');
-  node.textContent = value;
-  return node.innerHTML;
-}
-
-function websocketProtocolToken(value) {
-  const bytes = new TextEncoder().encode(value);
-  let binary = '';
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
+  return escapeHtmlText(value);
 }
 
 function syncTerminalSessionLocation(session) {
@@ -1821,6 +1802,15 @@ async function refreshBackgroundServices() {
     const labels = { starting: '正在连接', connected: '已连接', reconnecting: '连接中断，正在重试', disabled: '已关闭', error: '接入异常，请检查服务日志' };
     $('#telegramServiceStatus').textContent = telegram.configured ? labels[telegram.status] || '状态未知' : '尚未配置 Bot';
   } catch { toggle.disabled = true; $('#telegramServiceStatus').textContent = '服务状态暂不可用'; }
+  const healthNode = $('#nodeHealthSummary');
+  if (healthNode) {
+    try {
+      const h = await api('/api/system/health');
+      const memPct = Math.round((h.memory?.usedRatio || 0) * 100);
+      const statusText = h.status === 'overloaded' ? '过载（非紧急调度暂缓）' : h.status === 'degraded' ? '需关注' : '健康';
+      healthNode.textContent = `节点：${statusText} · CPU 1m ${h.cpu?.load1 ?? '-'} · 内存 ${memPct}% · 会话 ${h.sessions?.total ?? 0}`;
+    } catch { healthNode.textContent = ''; }
+  }
 }
 $('#telegramServiceToggle').addEventListener('change', async event => {
   const toggle = event.target; toggle.disabled = true;
@@ -2056,30 +2046,61 @@ $('#newForm').addEventListener('submit', async (event) => {
   }
 });
 
-$('#handoffButton')?.addEventListener('click', async () => {
+$('#handoffButton')?.addEventListener('click', () => {
   const source = state.active;
   const button = $('#handoffButton');
   if (!source || !state.canManage || button?.disabled) return;
-  if (!confirm(`将提炼“${source}”的交接单并原地重置该会话（保留工作文件与进度，清空旧上下文），确定继续吗？`)) return;
-  if (button) { button.disabled = true; button.textContent = '重置中…'; }
+  const dialog = $('#handoffDialog');
+  const currentSession = state.sessions.find((s) => s.name === source);
+  const currentProvider = currentSession?.agent?.kind || 'shell';
+  if (dialog && typeof dialog.showModal === 'function') {
+    $('#handoffSourceHint').textContent = `来源会话：${source}（当前 ${currentProvider}）。留空新会话名将原地重置并保留工作文件与进度。`;
+    $('#handoffProviderSelect').value = '';
+    $('#handoffTargetInput').value = '';
+    $('#handoffNoteInput').value = '';
+    dialog.showModal();
+    return;
+  }
+  void executeTerminalHandoff({});
+});
+
+$('#handoffDialogClose')?.addEventListener('click', () => $('#handoffDialog')?.close());
+$('#handoffCancelButton')?.addEventListener('click', () => $('#handoffDialog')?.close());
+$('#handoffForm')?.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const payload = normalizeHandoffRequest({
+    sourceProvider: state.sessions.find((s) => s.name === state.active)?.agent?.kind || 'shell',
+    targetProvider: $('#handoffProviderSelect')?.value || '',
+    targetName: $('#handoffTargetInput')?.value || '',
+    note: $('#handoffNoteInput')?.value || '',
+  });
+  $('#handoffDialog')?.close();
+  await executeTerminalHandoff(payload);
+});
+
+async function executeTerminalHandoff(payload = {}) {
+  const source = state.active;
+  const button = $('#handoffButton');
+  if (!source || !state.canManage || button?.disabled) return;
+  if (button) { button.disabled = true; button.textContent = '交接中…'; }
   try {
     const result = await api(`/api/sessions/${encodeURIComponent(source)}/handoff`, {
       method: 'POST',
-      body: JSON.stringify({}),
+      body: JSON.stringify(payload),
     });
     state.socket?.close();
     connect(result.session);
     await refreshSessions();
     if (!result.briefSent && result.brief && navigator.clipboard?.writeText) {
       await navigator.clipboard.writeText(result.brief).catch(() => {});
-      alert(`会话“${source}”已重置，但等待 CLI 启动超时，交接单已复制到剪贴板，请手动粘贴发送。`);
+      alert(`${formatHandoffStatusMessage(result, source)}\n交接单已复制到剪贴板，请手动粘贴发送。`);
     }
   } catch (error) {
     alert(error.message === 'UNAUTHORIZED' ? '令牌已失效' : `交接重置失败：${error.message}`);
   } finally {
     if (button) { button.disabled = false; button.textContent = '交接重置'; }
   }
-});
+}
 
 $('#killButton').addEventListener('click', async () => {
   if (!state.active || !confirm(`确定结束 tmux 会话“${state.active}”吗？其中未保存的进程状态会丢失。`)) return;

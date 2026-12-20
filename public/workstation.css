@@ -239,6 +239,33 @@
 .ws-page-actions { flex: none; }
 .station-panel button.ws-page-share-btn { display: inline-flex; align-items: center; }
 
+.ws-quick-deck-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+  padding: 6px 10px; border: 1px dashed var(--line); border-radius: 8px; background: var(--raised);
+}
+.ws-deck-toggle { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--muted); cursor: pointer; }
+.ws-decision-focused { outline: 2px solid var(--accent); outline-offset: 1px; }
+.ws-pill-recommend { background: #1e3a2f; color: #7ee2b8; border-color: #2f6f52; }
+.ws-quick-note-row { display: flex; align-items: center; gap: 6px; margin-top: 6px; }
+.ws-quick-note-input {
+  flex: 1; min-width: 0; min-height: 32px; padding: 4px 10px;
+  border: 1px solid var(--line); border-radius: 8px; background: var(--surface, transparent); color: var(--ink); font-size: 12px;
+}
+.station-panel .ws-quick-mic-btn {
+  flex: none; min-width: 34px; min-height: 32px; padding: 0 8px;
+  border: 1px solid var(--line); border-radius: 8px; background: var(--raised);
+}
+.station-panel .ws-quick-mic-btn.listening { border-color: var(--danger); color: var(--danger); }
+.ws-soul-diff {
+  margin: 6px 0; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px;
+  background: #14171a; font-family: "Courier New", monospace; font-size: 12px; line-height: 1.45;
+  overflow-x: auto; white-space: pre-wrap; word-break: break-word;
+}
+.ws-diff-add { color: #7ee2b8; }
+.ws-diff-del { color: #f87171; }
+.ws-diff-hunk { color: #93c5fd; }
+.ws-diff-meta { color: var(--muted); }
+
 @media (max-width: 760px) {
   .station-panel .ws-filter-btn { min-height: 36px; padding: 4px 12px; }
   .ws-update-time { margin-inline-start: 0; }

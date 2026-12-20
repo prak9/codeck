@@ -10,10 +10,12 @@ import { runPrecheck } from './conditional-tasks.js';
 import { userMessageText } from '../public/agent-model.js';
 import { sessionExecutionState } from '../public/execution-status.js';
 import { checkAutomationTimer, nextCalendarDue } from './workstation-automation-schedule.js';
+import { DISPATCH_PROVIDER_IDS } from './provider-registry.js';
+import { runWithExplicitFailover } from './provider-failover.js';
 
 function problem(message, status = 400) { return workstationError(status, message); }
 
-const providers = ['codex', 'claude', 'qodercli'];
+const providers = DISPATCH_PROVIDER_IDS;
 
 function targetOf(session) {
   if (!session.agent?.id || !providers.includes(session.agent.kind)) throw problem('请选择支持调度且具有对话身份的会话', 409);
@@ -27,7 +29,7 @@ function matches(a, b) {
 }
 
 export function createWorkstationAutomations({ store, tracking, listSessions, send, wake, scriptDirectory,
-  create = createTelegramTask, now = Date.now, precheck = runPrecheck }) {
+  create = createTelegramTask, now = Date.now, precheck = runPrecheck, healthMonitor = null, botSoulStore = null }) {
   const manual = new Map();
   let binding = null;
   function get(id) {
@@ -255,7 +257,12 @@ export function createWorkstationAutomations({ store, tracking, listSessions, se
     const task = plan.taskId ? tracking.task(plan.taskId) : null;
     if (plan.taskId && (!task || !['active', 'planned'].includes(task.status) || !matches(task.runs?.at(-1)?.target || task.target, plan.target))) throw new Error('任务执行目标已变化，未发送');
     const commandId = 'automation-' + event.id;
-    const assignment = bot && !task ? [bot.purpose && 'Bot 职责：' + bot.purpose, bot.instructions && 'Bot 偏好：' + bot.instructions].filter(Boolean) : [];
+    const soulExcerpt = bot && !task && botSoulStore ? await botSoulStore.promptExcerpt(bot.id).catch(() => '') : '';
+    const assignment = bot && !task
+      ? (soulExcerpt
+        ? [`Bot SOUL 准则：\n${soulExcerpt}`]
+        : [bot.purpose && 'Bot 职责：' + bot.purpose, bot.instructions && 'Bot 偏好：' + bot.instructions].filter(Boolean))
+      : [];
     const text = [p.reason, ...assignment].join('\n') + (p.eventKey ? '\n检查事件：' + p.eventKey : '') + '\n调度请求标识：' + commandId;
     if (task) {
       const main = sessions.find(s => s.name === plan.target.session);
@@ -272,26 +279,58 @@ export function createWorkstationAutomations({ store, tracking, listSessions, se
       store.db.prepare("UPDATE timer_checks SET dispatch_status=? WHERE event_id=? AND status='enqueued'").run(status, event.id);
       return status === 'unknown' ? { status, error: '投递结果未知，请检查原会话' } : { status: 'done' };
     }
+    if (healthMonitor && plan.urgent !== true) {
+      const guard = await healthMonitor.shouldDeferNonUrgent().catch(() => ({ defer: false }));
+      if (guard?.defer) {
+        store.db.prepare("UPDATE timer_checks SET error=? WHERE event_id=? AND status='enqueued'")
+          .run(`节点过载暂缓非紧急调度：${guard.reason || '负载过高'}`, event.id);
+        return { status: 'requeue' };
+      }
+    }
     const name = 'auto-' + event.id.replace(/^evt-/, '');
     if (sessions.some(s => s.name === name)) throw new Error('独立任务会话名已存在，请核实任务历史');
     const at = now();
     store.db.prepare("UPDATE timer_checks SET session_name=?,launched_after=? WHERE event_id=? AND status='enqueued'").run(name, at, event.id);
     helpers.markSubmitting(commandId);
     let launched;
+    let failoverMeta = null;
     try {
-      launched = await create({ name, provider: p.provider, cwd: plan.cwd, text });
+      const explicitFallbacks = Array.isArray(plan.fallbackProviders) ? plan.fallbackProviders : [];
+      if (explicitFallbacks.length) {
+        failoverMeta = await runWithExplicitFailover({
+          primary: p.provider,
+          fallbacks: explicitFallbacks,
+          allowDefault: false,
+          dispatchOnly: true,
+          requireNotStarted: true,
+          attempt: (provider) => create({ name, provider, cwd: plan.cwd, text }),
+          now,
+        });
+        launched = failoverMeta.value;
+      } else {
+        launched = await create({ name, provider: p.provider, cwd: plan.cwd, text });
+      }
     } catch (error) {
       if (!error.notStarted) throw error;
       store.db.prepare("UPDATE timer_checks SET session_name=NULL,dispatch_status='failed',error=? WHERE event_id=? AND status='enqueued'")
         .run(error.message, event.id);
       return { status: 'failed', error: error.message };
     }
-    if (launched.tmuxSession !== name || !/^%\d+$/.test(launched.paneId || '') || launched.provider !== p.provider) {
+    const expectedProvider = failoverMeta ? failoverMeta.realizedProvider : p.provider;
+    if (launched.tmuxSession !== name || !/^%\d+$/.test(launched.paneId || '') || launched.provider !== expectedProvider) {
       throw new Error('独立会话创建结果待核实');
     }
-    store.db.prepare("UPDATE timer_checks SET pane_id=?,launched_before=?,dispatch_status='launched' WHERE event_id=? AND status='enqueued'")
-      .run(launched.paneId, now(), event.id);
-    return { status: 'done' };
+    const failoverNote = failoverMeta?.fallbackUsed
+      ? `已显式降级：${failoverMeta.requestedProvider} → ${failoverMeta.realizedProvider}（主路径失败：${failoverMeta.fallbackAttempts[0]?.error || '未知原因'}）`
+      : null;
+    store.db.prepare("UPDATE timer_checks SET pane_id=?,launched_before=?,dispatch_status='launched',error=? WHERE event_id=? AND status='enqueued'")
+      .run(launched.paneId, now(), failoverNote, event.id);
+    return {
+      status: 'done',
+      requestedProvider: p.provider,
+      realizedProvider: expectedProvider,
+      ...(failoverMeta ? { fallbackUsed: failoverMeta.fallbackUsed, fallbackAttempts: failoverMeta.fallbackAttempts } : {}),
+    };
   }
 
   function checkVersion(timer, expected) {
