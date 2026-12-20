@@ -13,8 +13,9 @@ const DEFAULT_THRESHOLDS = Object.freeze({
   warnLoadPerCore: 1.0,
   maxMemoryUsedRatio: 0.9,
   warnMemoryUsedRatio: 0.8,
-  maxActiveSessions: 24,
-  warnActiveSessions: 16,
+  maxActiveSessions: Number(process.env.CODECK_HEALTH_MAX_SESSIONS) || 80,
+  warnActiveSessions: Number(process.env.CODECK_HEALTH_WARN_SESSIONS) || 50,
+  maxWorkingSessions: Number(process.env.CODECK_HEALTH_MAX_WORKING) || 24,
   staleWorktreeHours: 72,
   providerProbeTtlMs: 60_000,
 });
@@ -159,6 +160,12 @@ export function createNodeHealthMonitor({
       warnings.push(`内存占用偏高（${Math.round(usedRatio * 100)}%）`);
     }
 
+    if (working >= limits.maxWorkingSessions) {
+      const msg = `运行中会话数已达上限（${working}/${limits.maxWorkingSessions}）`;
+      warnings.push(msg);
+      deferReasons.push(msg);
+    }
+
     if (sessions.length >= limits.maxActiveSessions) {
       const msg = `活跃会话数已达上限（${sessions.length}/${limits.maxActiveSessions}）`;
       warnings.push(msg);
@@ -188,6 +195,7 @@ export function createNodeHealthMonitor({
         maxLoadPerCore: limits.maxLoadPerCore,
         maxMemoryUsedRatio: limits.maxMemoryUsedRatio,
         maxActiveSessions: limits.maxActiveSessions,
+        maxWorkingSessions: limits.maxWorkingSessions,
       },
       cpu: { cores, load1: Number(load1.toFixed(2)), load5: Number(load5.toFixed(2)), load15: Number(load15.toFixed(2)), loadPerCore },
       memory: { totalBytes, freeBytes, usedBytes, usedRatio },
