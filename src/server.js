@@ -6,6 +6,7 @@ import { createControlPlane, mountControlPlaneRoutes } from './control-plane.js'
 import { createBotSoulStore } from './bot-soul.js';
 import { createNodeHealthMonitor, mountNodeHealthRoutes } from './node-health.js';
 import { createDecisionCouncil, mountDecisionCouncilRoutes } from './decision-council.js';
+import { createMissionLoop, mountMissionLoopRoutes } from './mission-loop.js';
 import { createMobileReleaseService, mountMobileApiRoutes, mountMobilePublicRoutes } from './mobile-releases.js';
 import { mountWorkstationActions } from './workstation-actions.js';
 import { createHistorySearch } from './history-search.js';
@@ -894,6 +895,16 @@ mountWorkstationRoutes(workstationRouter, { store: workstation, workfiles, sessi
   botSoulStore,
   telegramChannels: () => telegram?.channels || [] });
 mountWorkstationActions(workstationRouter, { ownerOnly, interactions: sessionActions, automations: workstationAutomations, conditionalTasks, inbox: workstationInbox });
+const missionLoop = createMissionLoop({
+  directory: path.join(dataDir, 'missions'),
+  workstation,
+  botSoulStore,
+  pageStore,
+  workstationInbox,
+  healthMonitor,
+});
+mountMissionLoopRoutes(app, { ownerOnly, missionLoop });
+
 const controlPlane = createControlPlane({
   listSessions: async () => (await sessionSnapshotForAuth({ owner: true })).sessions,
   workstation,
@@ -904,6 +915,7 @@ const controlPlane = createControlPlane({
   pageStore,
   botSoulStore,
   healthMonitor,
+  missionLoop,
 });
 mountControlPlaneRoutes(app, { ownerOnly, controlPlane, base: '/api/workstation' });
 

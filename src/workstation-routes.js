@@ -71,6 +71,13 @@ export function mountWorkstationRoutes(app, { store, workfiles, sessions, ownerO
     if (botSoulStore) await botSoulStore.syncFromBot(updated).catch(() => {});
     res.json(updated);
   });
+  route('get', '/bots/:id/org', (req, res) => {
+    const bot = store.bot(req.params.id);
+    if (!bot) throw workstationError(404, '工作台 Bot 不存在');
+    const parent = bot.parentBotId ? store.bot(bot.parentBotId) : null;
+    const subordinates = store.listSubordinateBots(bot.id);
+    res.json({ bot, parent, subordinates });
+  });
   if (botSoulStore) {
     route('get', '/bots/:id/soul', async (req, res) => {
       res.json(await botSoulStore.read(req.params.id));

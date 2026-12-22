@@ -28,6 +28,9 @@ const PROVIDER_ADAPTERS = Object.freeze({
     councilExecSpec() {
       return null;
     },
+    missionExecSpec() {
+      return null;
+    },
   }),
   codex: Object.freeze({
     id: 'codex',
@@ -56,6 +59,28 @@ const PROVIDER_ADAPTERS = Object.freeze({
       return {
         command: 'codex',
         args: ['exec', '--skip-git-repo-check', ...(cwd ? ['-C', cwd] : []), prompt],
+        env: {},
+      };
+    },
+    missionExecSpec(prompt, { cwd = '', mode = 'readonly', addDirs = [], model = '' } = {}) {
+      const sandbox = mode === 'sandbox_write' ? 'workspace-write' : 'read-only';
+      const extraDirArgs = mode === 'sandbox_write'
+        ? (Array.isArray(addDirs) ? addDirs.filter(Boolean).flatMap((d) => ['--add-dir', String(d)]) : [])
+        : [];
+      const cleanModel = String(model || '').trim();
+      return {
+        command: 'codex',
+        args: [
+          'exec',
+          '--skip-git-repo-check',
+          '--ephemeral',
+          '-s',
+          sandbox,
+          ...(cleanModel ? ['-m', cleanModel] : []),
+          ...extraDirArgs,
+          ...(cwd ? ['-C', cwd] : []),
+          prompt,
+        ],
         env: {},
       };
     },
@@ -89,6 +114,21 @@ const PROVIDER_ADAPTERS = Object.freeze({
         env: {},
       };
     },
+    missionExecSpec(prompt, { mode = 'readonly', addDirs = [], model = '' } = {}) {
+      const extraDirArgs = Array.isArray(addDirs) ? addDirs.filter(Boolean).flatMap((d) => ['--add-dir', String(d)]) : [];
+      const cleanModel = String(model || '').trim();
+      return {
+        command: 'claude',
+        args: [
+          ...(mode === 'sandbox_write' ? ['--dangerously-skip-permissions'] : []),
+          ...(cleanModel ? ['--model', cleanModel] : []),
+          ...extraDirArgs,
+          '-p',
+          prompt,
+        ],
+        env: {},
+      };
+    },
   }),
   qodercli: Object.freeze({
     id: 'qodercli',
@@ -113,6 +153,13 @@ const PROVIDER_ADAPTERS = Object.freeze({
       return /^[❯>](?:\s|$)/mu.test(text) && /(?:qoder|ctx|shortcuts)/iu.test(text);
     },
     councilExecSpec(prompt) {
+      return {
+        command: 'qodercli',
+        args: ['-p', prompt],
+        env: {},
+      };
+    },
+    missionExecSpec(prompt) {
       return {
         command: 'qodercli',
         args: ['-p', prompt],
@@ -149,6 +196,22 @@ const PROVIDER_ADAPTERS = Object.freeze({
       return {
         command: 'agy',
         args: ['-p', prompt],
+        env,
+      };
+    },
+    missionExecSpec(prompt, { mode = 'readonly', addDirs = [], model = '' } = {}) {
+      const env = Object.fromEntries(AGY_PROXY_ENV_KEYS.map((key) => [key, AGY_PROXY_URL]));
+      const extraDirArgs = Array.isArray(addDirs) ? addDirs.filter(Boolean).flatMap((d) => ['--add-dir', String(d)]) : [];
+      const cleanModel = String(model || '').trim();
+      return {
+        command: 'agy',
+        args: [
+          ...(mode === 'sandbox_write' ? ['--dangerously-skip-permissions'] : []),
+          ...(cleanModel ? ['--model', cleanModel] : []),
+          ...extraDirArgs,
+          '-p',
+          prompt,
+        ],
         env,
       };
     },

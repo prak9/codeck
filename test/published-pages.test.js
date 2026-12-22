@@ -7,6 +7,7 @@ import { createHash } from 'node:crypto';
 import express from 'express';
 import { createPageStore, mountPublishedPages } from '../src/published-pages.js';
 import { authenticateToken, createShareToken } from '../src/auth.js';
+import { formatClientResult, runCodeck } from '../src/codeck-client.js';
 
 async function fixture(t, extra = {}) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'codeck-pages-'));
@@ -334,4 +335,87 @@ test('markdown layout renders callouts, metrics, wrapped tables, sticky TOC, inl
   const sharedDownload = await fetch(`${f.base}/pages/weekly-md/content?share=${shareToken}&download=1`);
   assert.equal(sharedDownload.status, 200);
   assert.equal(await sharedDownload.text(), saved.html);
+});
+
+test('owner can delete from reader page and run dry-run/real batch cleanup by ids, folder, age, or keepLatest; share visitors are blocked', async t => {
+  const f = await fixture(t);
+  await f.store.put('p-old', { title: '旧报告', folder: 'quant', html: '<p>old</p>' });
+  await f.store.put('p-mid', { title: '中报告', folder: 'quant', html: '<p>mid</p>' });
+  await f.store.put('p-new', { title: '新报告', folder: 'quant', html: '<p>new</p>' });
+  await f.store.put('p-other', { title: '其他目录', folder: 'other', html: '<p>other</p>' });
+  await f.store.put('p-root', { title: '未归档', html: '<p>root</p>' });
+
+  // Rewrite updatedAt on disk to deterministic timestamps for age/keepLatest sorting.
+  const stamps = {
+    'p-old': '2026-10-01T00:00:00.000Z',
+    'p-mid': '2026-12-10T00:00:00.000Z',
+    'p-new': '2026-12-22T00:00:00.000Z',
+    'p-other': '2026-10-01T00:00:00.000Z',
+    'p-root': '2026-10-01T00:00:00.000Z',
+  };
+  for (const [id, ts] of Object.entries(stamps)) {
+    const filePath = path.join(f.dir, `${id}.json`);
+    const data = JSON.parse(await fs.readFile(filePath, 'utf8'));
+    data.updatedAt = ts;
+    await fs.writeFile(filePath, JSON.stringify(data));
+  }
+
+  // Empty cleanup payload is rejected to prevent accidental full wipe.
+  assert.equal((await f.call('/api/pages/cleanup', 'POST', {})).status, 400);
+
+  // Share token cannot call cleanup API.
+  const share = createShareToken('owner-secret', 'research');
+  assert.equal((await f.call('/api/pages/cleanup', 'POST', { folder: 'quant', keepLatest: 1 }, share)).status, 403);
+
+  // Dry-run cleanup by folder + keepLatest previews without deleting.
+  const dry = await (await f.call('/api/pages/cleanup', 'POST', { folder: 'quant', keepLatest: 1, dryRun: true })).json();
+  assert.equal(dry.dryRun, true);
+  assert.equal(dry.matchedCount, 2);
+  assert.equal(dry.deletedCount, 0);
+  assert.deepEqual(dry.matched.map(p => p.id), ['p-mid', 'p-old']);
+  assert.equal((await f.store.list()).length, 5);
+
+  // Real cleanup by folder + olderThanDays deletes only p-old (leaves p-mid, p-new, p-other, p-root intact).
+  const ageRes = await f.store.cleanup({
+    folder: 'quant',
+    olderThanDays: 30,
+    now: Date.parse('2026-12-22T12:00:00.000Z'),
+  });
+  assert.equal(ageRes.deletedCount, 1);
+  assert.deepEqual(ageRes.deletedIds, ['p-old']);
+  assert.equal((await f.store.list()).length, 4);
+
+  // Reader page HTML shows delete button for owner, never for share guest.
+  const ownerHtml = await (await fetch(f.base + '/pages/p-mid', { headers: { Cookie: 'fixture-login=yes' } })).text();
+  assert.match(ownerHtml, /id="delete-page"/);
+  const { url: shareUrl } = await f.store.createShare('p-mid');
+  const guestHtml = await (await fetch(f.base + shareUrl)).text();
+  assert.doesNotMatch(guestHtml, /id="delete-page"/);
+
+  // Reader DELETE /pages/:id enforces CSRF header, non-cross-site, and owner session (never share token).
+  const shareTok = new URL(shareUrl, f.base).searchParams.get('share');
+  assert.equal((await fetch(`${f.base}/pages/p-mid?share=${shareTok}`, { method: 'DELETE', headers: { 'X-Codeck-Page-Action': 'delete' } })).status, 403);
+  assert.equal((await fetch(f.base + '/pages/p-mid', { method: 'DELETE', headers: { Cookie: 'fixture-login=yes' } })).status, 403);
+  assert.equal((await fetch(f.base + '/pages/p-mid', { method: 'DELETE', headers: { Cookie: 'fixture-login=yes', 'X-Codeck-Page-Action': 'delete', 'Sec-Fetch-Site': 'cross-site' } })).status, 403);
+  assert.equal((await fetch(f.base + '/pages/p-mid', { method: 'DELETE', headers: { Cookie: 'fixture-login=yes', 'X-Codeck-Page-Action': 'delete', 'Sec-Fetch-Site': 'same-origin' } })).status, 204);
+  assert.equal((await f.call('/api/pages/p-mid')).status, 404);
+
+  // Batch cleanup by explicit ids + CLI delete/cleanup formatting.
+  const byIds = await (await f.call('/api/pages/cleanup', 'POST', { ids: ['p-root'] })).json();
+  assert.deepEqual(byIds.deletedIds, ['p-root']);
+  assert.equal((await f.store.list()).length, 2);
+
+  const cliCleanup = await runCodeck(['page', 'cleanup', '--folder', 'quant', '--keep-latest', '0', '--dry-run'], { url: 'https://127.0.0.1:4310' }, {
+    request: async (_c, endpoint, method, body) => (await f.call(endpoint, method, body)).json(),
+  });
+  assert.match(formatClientResult(cliCleanup), /试算匹配 1 个页面/);
+
+  const cliDel = await runCodeck(['page', 'delete', 'p-other'], { url: 'https://127.0.0.1:4310' }, {
+    request: async (_c, endpoint, method, body) => {
+      const res = await f.call(endpoint, method, body);
+      assert.equal(res.status, 204);
+      return {};
+    },
+  });
+  assert.match(formatClientResult(cliDel), /已删除页面 p-other/);
 });

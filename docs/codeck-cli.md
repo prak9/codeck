@@ -21,6 +21,8 @@ codeck page publish report.html --title '研究报告' --source-key '/project:re
 codeck page publish brief.html --layout report --title '研究简报' --id research-brief
 codeck page share source-ID
 codeck page revoke source-ID
+codeck page delete source-ID
+codeck page cleanup --folder quant-research --older-than-days 30 --dry-run
 ```
 
 `session create --provider agy` 启动 Google Antigravity 原生终端，默认通过本机 `http://127.0.0.1:7890` 代理，使用 `--dangerously-skip-permissions` 自动批准工具操作；恢复模式使用 `--continue` 继续最近会话。普通模式可直接创建；Remote 创建或选择 AGY 时进入对话页，读取该进程绑定的用户消息与 Agent 回复，输入发往原终端。终端右上角的 `？` 和 `✓` 分别发送目标与进展问询、确认继续的提示词。AGY 支持 CLI 的 `session read` 和 `session checkpoint`，暂不支持 `session send`，首次使用在终端完成 Google 登录。
@@ -53,6 +55,13 @@ codeck health --refresh
 codeck council run --title "存储架构评审" --file /tmp/brief.md --providers codex,claude,agy --publish --folder council
 codeck council list
 codeck council show council-ID
+
+# Bot 组织层级与通用自主任务闭环（Lead -> Worker <-> 异构 Critic -> 分级升级 Inbox）
+codeck bot create quant-lead --session research --role lead --purpose "每日量化策略探索"
+codeck bot org quant-lead
+codeck mission run --title "每日量化探索" --bot quant-lead --lead agy --worker agy --critic codex --dry-run
+codeck mission list --escalated-only
+codeck mission show mission-ID
 
 # 批准夜间复盘提案并原子写入 Bot SOUL.md（写入前自动备份）
 codeck review approve 2026-12-20 --id P1 --apply-soul

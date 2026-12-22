@@ -5,6 +5,14 @@ function matchesChannel(channel, reference) {
   return channel.id === reference || channel.username.toLowerCase() === reference.replace(/^@/, '').toLowerCase();
 }
 
+function resolveBotRef(bots, reference) {
+  const byId = bots.find(b => b.id === reference);
+  const matches = byId ? [byId] : bots.filter(b => b.name === reference);
+  if (!matches.length) throw new Error('找不到这个 Bot，请用 codeck bot list 核对名称');
+  if (matches.length > 1) throw new Error('存在同名 Bot，请使用 codeck bot list 中的 ID');
+  return matches[0];
+}
+
 export async function runBotCommand(call, area, action, name, options) {
   if (action === 'list') {
     if (name) throw new Error('list 无需名称参数');
@@ -17,14 +25,42 @@ export async function runBotCommand(call, area, action, name, options) {
     const home = sessions.find(s => s.name === options.session);
     if (!home?.agent?.id || !home.agent.kind || !Number.isSafeInteger(home.createdAt)) throw new Error('主会话不存在或 Agent 身份尚未就绪');
     const target = { session: home.name, createdAt: home.createdAt, provider: home.agent.kind, threadId: home.agent.id };
-    return { bot: await call(base + '/bots', 'POST', { name, target, ...(options.purpose ? { purpose: options.purpose } : {}) }) };
+    let parentBotId;
+    if (options.parent) {
+      const { bots } = await call(base + '/bots');
+      parentBotId = resolveBotRef(bots, options.parent).id;
+    }
+    const missionConfig = options['mission-file']
+      ? JSON.parse(await fs.readFile(options['mission-file'], 'utf8'))
+      : undefined;
+    return {
+      bot: await call(base + '/bots', 'POST', {
+        name,
+        target,
+        ...(options.purpose ? { purpose: options.purpose } : {}),
+        ...(options.role ? { role: options.role } : {}),
+        ...(parentBotId ? { parentBotId } : {}),
+        ...(missionConfig ? { missionConfig } : {}),
+      }),
+    };
   }
   const { bots } = await call(base + '/bots');
-  const byId = bots.find(b => b.id === name);
-  const matches = byId ? [byId] : bots.filter(b => b.name === name);
-  if (!matches.length) throw new Error('找不到这个 Bot，请用 codeck bot list 核对名称');
-  if (matches.length > 1) throw new Error('存在同名 Bot，请使用 codeck bot list 中的 ID');
-  const bot = matches[0];
+  const bot = resolveBotRef(bots, name);
+  if (action === 'update') {
+    const patch = {};
+    if (options.purpose !== undefined) patch.purpose = options.purpose;
+    if (options.role !== undefined) patch.role = options.role;
+    if (options.parent !== undefined) {
+      patch.parentBotId = options.parent === 'none' ? null : resolveBotRef(bots, options.parent).id;
+    }
+    if (options['mission-file']) {
+      patch.missionConfig = JSON.parse(await fs.readFile(options['mission-file'], 'utf8'));
+    }
+    return { bot: await call(`${base}/bots/${encodeURIComponent(bot.id)}`, 'PATCH', patch) };
+  }
+  if (action === 'org') {
+    return call(`${base}/bots/${encodeURIComponent(bot.id)}/org`);
+  }
   if (action === 'soul') {
     const soulEndpoint = `${base}/bots/${encodeURIComponent(bot.id)}/soul`;
     if (options.file) {

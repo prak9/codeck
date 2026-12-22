@@ -26,9 +26,45 @@ function taskRecord(row, runs) {
     createdAt: row.created_at, updatedAt: row.updated_at };
 }
 
+const botRoles = new Set(['lead', 'worker', 'critic']);
+
+function parseJsonObject(raw) {
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function normalizeBotRole(value, fallback = 'worker') {
+  if (value === undefined || value === null || value === '') return fallback;
+  const clean = String(value).trim().toLowerCase();
+  if (!botRoles.has(clean)) throw workstationError(400, 'Bot 角色仅支持 lead、worker 或 critic');
+  return clean;
+}
+
+function normalizeMissionConfig(value) {
+  if (value === undefined || value === null) return {};
+  if (typeof value !== 'object' || Array.isArray(value)) throw workstationError(400, 'missionConfig 必须为 JSON 对象');
+  const json = JSON.stringify(value);
+  if (json.length > 8000) throw workstationError(400, 'missionConfig 过长（最大 8000 字符）');
+  return JSON.parse(json);
+}
+
 function botRecord(row) {
-  return row && { id: row.id, name: row.name, purpose: row.purpose, instructions: row.instructions,
-    target: JSON.parse(row.target), createdAt: row.created_at };
+  return row && {
+    id: row.id,
+    name: row.name,
+    purpose: row.purpose,
+    instructions: row.instructions,
+    role: row.role || 'worker',
+    parentBotId: row.parent_bot_id || null,
+    missionConfig: parseJsonObject(row.mission_config),
+    target: JSON.parse(row.target),
+    createdAt: row.created_at,
+  };
 }
 
 function runRecord(row) {
@@ -68,7 +104,9 @@ export class WorkstationStore {
     db.exec(`
       CREATE TABLE IF NOT EXISTS workstation_bots (
         id TEXT PRIMARY KEY, target TEXT NOT NULL UNIQUE, name TEXT NOT NULL, purpose TEXT NOT NULL,
-        instructions TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL
+        instructions TEXT NOT NULL DEFAULT '', role TEXT NOT NULL DEFAULT 'worker',
+        parent_bot_id TEXT REFERENCES workstation_bots(id) ON DELETE SET NULL,
+        mission_config TEXT NOT NULL DEFAULT '{}', created_at INTEGER NOT NULL
       );
       CREATE TABLE IF NOT EXISTS workstation_tasks (
         id TEXT PRIMARY KEY, target TEXT NOT NULL, anchor TEXT NOT NULL, title TEXT NOT NULL,
@@ -111,6 +149,15 @@ export class WorkstationStore {
       if (!db.prepare("SELECT 1 FROM pragma_table_info('workstation_bots') WHERE name = 'instructions'").get()) {
         db.exec("ALTER TABLE workstation_bots ADD COLUMN instructions TEXT NOT NULL DEFAULT ''");
       }
+      if (!db.prepare("SELECT 1 FROM pragma_table_info('workstation_bots') WHERE name = 'role'").get()) {
+        db.exec("ALTER TABLE workstation_bots ADD COLUMN role TEXT NOT NULL DEFAULT 'worker'");
+      }
+      if (!db.prepare("SELECT 1 FROM pragma_table_info('workstation_bots') WHERE name = 'parent_bot_id'").get()) {
+        db.exec('ALTER TABLE workstation_bots ADD COLUMN parent_bot_id TEXT REFERENCES workstation_bots(id) ON DELETE SET NULL');
+      }
+      if (!db.prepare("SELECT 1 FROM pragma_table_info('workstation_bots') WHERE name = 'mission_config'").get()) {
+        db.exec("ALTER TABLE workstation_bots ADD COLUMN mission_config TEXT NOT NULL DEFAULT '{}'");
+      }
       db.exec('COMMIT');
     } catch (error) { db.exec('ROLLBACK'); throw error; }
   }
@@ -128,6 +175,27 @@ export class WorkstationStore {
 
   listBots() {
     return this.db.prepare('SELECT * FROM workstation_bots ORDER BY name, rowid').all().map(botRecord);
+  }
+
+  listSubordinateBots(parentBotId) {
+    return this.db.prepare('SELECT * FROM workstation_bots WHERE parent_bot_id = ? ORDER BY name, rowid').all(parentBotId).map(botRecord);
+  }
+
+  assertValidParentBot(botId, parentBotId) {
+    if (parentBotId == null || parentBotId === '') return null;
+    if (typeof parentBotId !== 'string') throw workstationError(400, '上级 Bot ID 格式无效');
+    const clean = parentBotId.trim();
+    if (!clean) return null;
+    if (botId && clean === botId) throw workstationError(409, '不能将 Bot 设为自己的上级');
+    let cursor = this.bot(clean);
+    if (!cursor) throw workstationError(404, '上级 Bot 不存在');
+    const seen = new Set(botId ? [botId] : []);
+    while (cursor) {
+      if (seen.has(cursor.id)) throw workstationError(409, '不能形成循环汇报关系');
+      seen.add(cursor.id);
+      cursor = cursor.parentBotId ? this.bot(cursor.parentBotId) : null;
+    }
+    return clean;
   }
 
   telegramBinding(channelId) {
@@ -171,24 +239,41 @@ export class WorkstationStore {
     };
   }
 
-  createBot({ name, purpose = '', instructions = '', target }) {
+  createBot({ name, purpose = '', instructions = '', role = 'worker', parentBotId = null, missionConfig = {}, target }) {
     name = field(name, '名称', 256);
     purpose = field(purpose, '职责', 4000, true);
     instructions = field(instructions, '专属偏好', 4000, true);
+    const cleanRole = normalizeBotRole(role, 'worker');
+    const cleanParent = this.assertValidParentBot(null, parentBotId);
+    const cleanMissionJson = JSON.stringify(normalizeMissionConfig(missionConfig));
     const stored = JSON.stringify(canonicalTarget(target));
-    this.db.prepare(`INSERT INTO workstation_bots(id,target,name,purpose,instructions,created_at) VALUES(?,?,?,?,?,?)
-      ON CONFLICT(target) DO NOTHING`).run(randomUUID(), stored, name, purpose, instructions, Date.now());
+    this.db.prepare(`INSERT INTO workstation_bots(id,target,name,purpose,instructions,role,parent_bot_id,mission_config,created_at) VALUES(?,?,?,?,?,?,?,?,?)
+      ON CONFLICT(target) DO NOTHING`).run(randomUUID(), stored, name, purpose, instructions, cleanRole, cleanParent, cleanMissionJson, Date.now());
     const row = this.db.prepare('SELECT * FROM workstation_bots WHERE target = ?').get(stored);
-    if (row.name !== name || row.purpose !== purpose || row.instructions !== instructions) throw workstationError(409, '此主对话已绑定其他 Bot');
+    if (row.name !== name || row.purpose !== purpose || row.instructions !== instructions
+      || (row.role || 'worker') !== cleanRole || (row.parent_bot_id || null) !== cleanParent
+      || (row.mission_config || '{}') !== cleanMissionJson) {
+      throw workstationError(409, '此主对话已绑定其他 Bot');
+    }
     return botRecord(row);
   }
 
-  updateBot(id, { purpose, instructions }) {
-    if (purpose === undefined && instructions === undefined) throw workstationError(400, '请填写职责或专属偏好');
-    const edited = this.db.prepare(`UPDATE workstation_bots SET purpose=coalesce(?,purpose),
-      instructions=coalesce(?,instructions) WHERE id=? RETURNING *`).get(
-      purpose === undefined ? null : field(purpose, '职责', 4000, true),
-      instructions === undefined ? null : field(instructions, '专属偏好', 4000, true), id);
+  updateBot(id, { purpose, instructions, role, parentBotId, missionConfig }) {
+    if (purpose === undefined && instructions === undefined && role === undefined
+      && parentBotId === undefined && missionConfig === undefined) {
+      throw workstationError(400, '请填写职责、专属偏好、角色、上级或任务配置');
+    }
+    const existing = this.bot(id);
+    if (!existing) throw workstationError(404, 'Bot 不存在');
+    const nextPurpose = purpose === undefined ? existing.purpose : field(purpose, '职责', 4000, true);
+    const nextInstructions = instructions === undefined ? existing.instructions : field(instructions, '专属偏好', 4000, true);
+    const nextRole = role === undefined ? existing.role : normalizeBotRole(role);
+    const nextParent = parentBotId === undefined ? existing.parentBotId : this.assertValidParentBot(id, parentBotId);
+    const nextMissionJson = missionConfig === undefined
+      ? JSON.stringify(existing.missionConfig || {})
+      : JSON.stringify(normalizeMissionConfig(missionConfig));
+    const edited = this.db.prepare(`UPDATE workstation_bots SET purpose=?, instructions=?, role=?, parent_bot_id=?, mission_config=?
+      WHERE id=? RETURNING *`).get(nextPurpose, nextInstructions, nextRole, nextParent, nextMissionJson, id);
     if (!edited) throw workstationError(404, 'Bot 不存在');
     return botRecord(edited);
   }

@@ -1,0 +1,440 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import express from 'express';
+import { AlwaysOnStore } from '../src/always-on-store.js';
+import { WorkstationStore } from '../src/workstation-store.js';
+import { createBotSoulStore } from '../src/bot-soul.js';
+import { createPageStore } from '../src/published-pages.js';
+import { createWorkstationInbox } from '../src/workstation-inbox.js';
+import { mountWorkstationRoutes } from '../src/workstation-routes.js';
+import { createControlPlane, mountControlPlaneRoutes } from '../src/control-plane.js';
+import {
+  createMissionLoop,
+  extractStructuredJson,
+  mountMissionLoopRoutes,
+  readRecentMissionLedger,
+} from '../src/mission-loop.js';
+import { formatClientResult, runCodeck } from '../src/codeck-client.js';
+
+test('Bot org hierarchy supports lead/worker/critic roles, parent reporting, cycle detection, missionConfig, and control-plane summary', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'codeck-org-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+
+  const alwaysOn = new AlwaysOnStore(path.join(root, 'super-agent.db'));
+  const workstation = new WorkstationStore(alwaysOn.db);
+  t.after(() => alwaysOn.close());
+  const botSoulStore = createBotSoulStore({ directory: path.join(root, 'bots'), workstation });
+
+  const sessions = [
+    { name: 'quant-lead', createdAt: 1000, agent: { kind: 'agy', id: 'th-lead', cwd: root } },
+    { name: 'quant-worker', createdAt: 1001, agent: { kind: 'codex', id: 'th-worker', cwd: root } },
+    { name: 'quant-critic', createdAt: 1002, agent: { kind: 'claude', id: 'th-critic', cwd: root } },
+  ];
+
+  const app = express();
+  app.use(express.json());
+  const ownerOnly = (req, res, next) => (req.headers.authorization === 'Bearer owner' ? next() : res.status(403).json({ error: 'forbidden' }));
+  mountWorkstationRoutes(app, { store: workstation, sessions: async () => sessions, ownerOnly, botSoulStore });
+  const controlPlane = createControlPlane({
+    listSessions: async () => sessions,
+    workstation,
+    botSoulStore,
+    alwaysOnStore: alwaysOn,
+  });
+  mountControlPlaneRoutes(app, { ownerOnly, controlPlane, base: '/api/workstation' });
+
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const api = (url, method = 'GET', body, owner = true) => fetch(base + url, {
+    method,
+    headers: {
+      Authorization: owner ? 'Bearer owner' : 'Bearer share',
+      ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+    },
+    ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+  });
+
+  // Create Lead Bot with missionConfig
+  const leadRes = await api('/api/workstation/bots', 'POST', {
+    name: '量化主管',
+    purpose: '每日自动探索策略',
+    role: 'lead',
+    missionConfig: { enabled: true, leadProvider: 'agy', workerProvider: 'agy', criticProvider: 'codex', escalationPolicy: 'major_only' },
+    target: { session: 'quant-lead', createdAt: 1000, provider: 'agy', threadId: 'th-lead' },
+  });
+  assert.equal(leadRes.status, 201);
+  const lead = await leadRes.json();
+  assert.equal(lead.role, 'lead');
+  assert.equal(lead.parentBotId, null);
+  assert.equal(lead.missionConfig.criticProvider, 'codex');
+
+  // Create Worker & Critic reporting to Lead
+  const workerRes = await api('/api/workstation/bots', 'POST', {
+    name: '策略实验员',
+    purpose: '沙盒执行回测',
+    role: 'worker',
+    parentBotId: lead.id,
+    target: { session: 'quant-worker', createdAt: 1001, provider: 'codex', threadId: 'th-worker' },
+  });
+  assert.equal(workerRes.status, 201);
+  const worker = await workerRes.json();
+  assert.equal(worker.parentBotId, lead.id);
+
+  const criticRes = await api('/api/workstation/bots', 'POST', {
+    name: '冷启动审稿人',
+    purpose: '独立证伪复核',
+    role: 'critic',
+    parentBotId: lead.id,
+    target: { session: 'quant-critic', createdAt: 1002, provider: 'claude', threadId: 'th-critic' },
+  });
+  assert.equal(criticRes.status, 201);
+
+  // Cycle protection: Lead cannot report to its own subordinate or itself
+  assert.equal((await api(`/api/workstation/bots/${lead.id}`, 'PATCH', { parentBotId: lead.id })).status, 409);
+  assert.equal((await api(`/api/workstation/bots/${lead.id}`, 'PATCH', { parentBotId: worker.id })).status, 409);
+
+  // Org endpoint is ownerOnly
+  assert.equal((await api(`/api/workstation/bots/${lead.id}/org`, 'GET', undefined, false)).status, 403);
+  const org = await (await api(`/api/workstation/bots/${lead.id}/org`)).json();
+  assert.equal(org.bot.id, lead.id);
+  assert.equal(org.parent, null);
+  assert.equal(org.subordinates.length, 2);
+
+  // Control plane exposes leads count, subordinates, and mission summary
+  const cp = await (await api('/api/workstation/control-plane')).json();
+  assert.equal(cp.bots.total, 3);
+  assert.equal(cp.bots.leads, 1);
+  const leadItem = cp.bots.items.find((b) => b.id === lead.id);
+  assert.equal(leadItem.subordinates, 2);
+  assert.equal(leadItem.mission.criticProvider, 'codex');
+
+  // CLI bot org & update work cleanly
+  const cliOrg = await runCodeck(['bot', 'org', '量化主管'], {}, {
+    request: async (_c, endpoint, method, body) => (await api(endpoint, method || 'GET', body)).json(),
+  });
+  assert.match(formatClientResult(cliOrg), /角色 lead/);
+  assert.match(formatClientResult(cliOrg), /下属（2）/);
+});
+
+test('MissionLoop runs Lead -> Worker <-> Cold-Start Heterogeneous Critic internal revision loop and escalates SURVIVES to Page + Inbox', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'codeck-mission-survive-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+
+  const alwaysOn = new AlwaysOnStore(path.join(root, 'super-agent.db'));
+  const workstation = new WorkstationStore(alwaysOn.db);
+  t.after(() => alwaysOn.close());
+
+  const botSoulStore = createBotSoulStore({ directory: path.join(root, 'bots'), workstation });
+  const pageStore = createPageStore(path.join(root, 'pages'));
+  const inbox = createWorkstationInbox({
+    workstation,
+    alwaysOnStore: alwaysOn,
+    botSoulStore,
+    interactions: { list: async () => [], pending: async () => [] },
+  });
+
+  const leadBot = workstation.createBot({
+    name: '量化总监',
+    purpose: '每日探索 Core-6 策略',
+    role: 'lead',
+    target: { session: 'quant-lead', createdAt: 1000, provider: 'agy', threadId: 'th-1' },
+  });
+  await botSoulStore.syncFromBot(leadBot);
+
+  const calls = [];
+  let workerRound = 0;
+  let criticRound = 0;
+
+  const missionLoop = createMissionLoop({
+    directory: path.join(root, 'missions'),
+    workstation,
+    botSoulStore,
+    pageStore,
+    workstationInbox: inbox,
+    runner: async ({ role, provider, prompt }) => {
+      calls.push({ role, provider, prompt });
+      if (role === 'lead') {
+        return {
+          output: '```json\n' + JSON.stringify({
+            action: 'explore',
+            topic: 'close_segment_ridge_weight',
+            hypothesis: '尾盘低流动性时段降低过拟合权重可改善 Core-6 4-salt 加压收益',
+            falsifier: '4-salt < 3/4 或 Ex-J <= 0 即判 DIES',
+            editableSurface: 'sample_policy',
+            workerBrief: '在隔离沙盒运行对照实验并输出 artifacts',
+            criticChecklist: ['4-salt >= 3/4', 'Ex-J > 0', '无控制面篡改'],
+            reason: '尾盘切片连续 3 周出现负意外',
+          }) + '\n```',
+        };
+      }
+      if (role === 'worker') {
+        workerRound += 1;
+        if (workerRound === 1) {
+          return {
+            output: 'SECRET_BUILDER_THOUGHT_DO_NOT_LEAK\n```json\n' + JSON.stringify({
+              status: 'completed',
+              claimedVerdict: 'SURVIVES',
+              summary: '初版快测 dStr=+4200，但尚未补邻域平台验证',
+              metrics: { dStr: 4200, salts: '4/4' },
+              artifacts: ['/tmp/r1.json'],
+              touchedFiles: ['explore/close_weight.py'],
+              verificationCommands: ['python3 scripts/fast_eval_sota.py --split quick_typical_1w'],
+              verificationOutput: 'dStr=+4200 salts=4/4',
+            }) + '\n```',
+          };
+        }
+        // Round 2 after Critic bounce-back
+        assert.match(prompt, /补跑邻域平台测试/, 'Worker round 2 must receive Critic revision instructions');
+        return {
+          output: '```json\n' + JSON.stringify({
+            status: 'completed',
+            claimedVerdict: 'SURVIVES',
+            summary: '补齐邻域平台验证（保留率 72% >= 50%），4-salt 4/4，Ex-J +1900',
+            metrics: { dStr: 4100, dExJ: 1900, salts: '4/4', plateauRatio: 0.72 },
+            artifacts: ['/tmp/r2.json'],
+            touchedFiles: ['explore/close_weight.py'],
+            verificationCommands: ['scripts/research verify attack ...'],
+            verificationOutput: 'SURVIVES | 4/4 | plateau=0.72 | zero_drift=0',
+          }) + '\n```',
+        };
+      }
+      if (role === 'critic') {
+        criticRound += 1;
+        // Verify Cold-Start isolation: Builder private scratchpad MUST NOT leak to Critic
+        assert.doesNotMatch(prompt, /SECRET_BUILDER_THOUGHT_DO_NOT_LEAK/);
+        if (criticRound === 1) {
+          return {
+            output: '```json\n' + JSON.stringify({
+              verdict: 'REVISE',
+              confidence: 0.9,
+              summary: '缺少邻域平台与 Ex-J 证据，打回 Worker 补全',
+              findings: ['未见邻域平台保留率数据', '缺少 Ex-J 拆分'],
+              revisionInstructions: '请补跑邻域平台测试与 Ex-J 拆解后重新提交',
+            }) + '\n```',
+          };
+        }
+        return {
+          output: '```json\n' + JSON.stringify({
+            verdict: 'AGREE',
+            confidence: 0.92,
+            summary: '4-salt 4/4、Ex-J +1900、邻域平台 72%、零控制面越界，签发 AGREE',
+            findings: ['所有硬门禁通过'],
+            revisionInstructions: '',
+          }) + '\n```',
+        };
+      }
+      throw new Error(`unexpected role ${role}`);
+    },
+  });
+
+  // Reject homogeneous worker === critic
+  await assert.rejects(
+    () => missionLoop.run({
+      title: '同源测试',
+      objective: '测试同源拒绝',
+      leadProvider: 'codex',
+      workerProvider: 'codex',
+      criticProvider: 'codex',
+    }),
+    /不能与 Worker 引擎相同/,
+  );
+
+  // Full run: Lead=agy, Worker=agy, Critic=codex -> Round 1 REVISE -> Round 2 AGREE -> SURVIVES
+  const record = await missionLoop.run({
+    title: '尾盘权重探索',
+    objective: '探索 Core-6 尾盘优化',
+    botId: leadBot.id,
+    leadProvider: 'agy',
+    workerProvider: 'agy',
+    criticProvider: 'codex',
+    maxReviewRounds: 2,
+    escalationPolicy: 'major_only',
+    folder: 'quant-research',
+  });
+
+  assert.equal(record.outcome, 'SURVIVES');
+  assert.equal(record.rounds.length, 2);
+  assert.equal(record.rounds[0].critic.verdict, 'REVISE');
+  assert.equal(record.rounds[1].critic.verdict, 'AGREE');
+  assert.equal(record.escalation.escalated, true);
+  assert.ok(record.page?.id);
+  assert.ok(record.inbox?.id);
+
+  // Page & Inbox actually created and linked
+  const page = await pageStore.get(record.page.id);
+  assert.equal(page.folder, 'quant-research');
+  assert.match(page.title, /\[SURVIVES\]/);
+  const snap = await inbox.snapshot();
+  assert.equal(snap.todos.proposals.length, 1);
+  assert.equal(snap.todos.proposals[0].botId, leadBot.id);
+  assert.equal(snap.todos.proposals[0].dispatchConfig.url, record.page.url);
+
+  // Ledger recorded
+  const ledger = await readRecentMissionLedger(path.join(root, 'missions'), { botId: leadBot.id });
+  assert.equal(ledger.length, 1);
+  assert.equal(ledger[0].outcome, 'SURVIVES');
+  assert.equal(ledger[0].escalated, true);
+});
+
+test('MissionLoop keeps routine DIES silent, enforces deterministic hardVetoReason, handles unresolved CRITIC_DISAGREE, and defers on overload', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'codeck-mission-gates-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+
+  const alwaysOn = new AlwaysOnStore(path.join(root, 'super-agent.db'));
+  const workstation = new WorkstationStore(alwaysOn.db);
+  t.after(() => alwaysOn.close());
+  const pageStore = createPageStore(path.join(root, 'pages'));
+  const inbox = createWorkstationInbox({
+    workstation,
+    alwaysOnStore: alwaysOn,
+    interactions: { list: async () => [], pending: async () => [] },
+  });
+
+  // 1) Routine DIES -> silent (0 Page, 0 Inbox), saved in ledger
+  const silentLoop = createMissionLoop({
+    directory: path.join(root, 'missions'),
+    pageStore,
+    workstationInbox: inbox,
+    runner: async ({ role }) => {
+      if (role === 'lead') {
+        return { output: '```json\n{"action":"explore","topic":"bad_axis","hypothesis":"test","falsifier":"dStr<=0","workerBrief":"run"}\n```' };
+      }
+      if (role === 'worker') {
+        return { output: '```json\n{"status":"dies","claimedVerdict":"DIES","summary":"dStr=-12000 0/4 证伪","artifacts":[]}\n```' };
+      }
+      return { output: '```json\n{"verdict":"REJECT","summary":"确认证伪，静默淘汰","findings":["0/4 salts"]}\n```' };
+    },
+  });
+
+  const died = await silentLoop.run({
+    title: '常规失败假设',
+    objective: '测试静默记账',
+    leadProvider: 'agy',
+    workerProvider: 'agy',
+    criticProvider: 'codex',
+    escalationPolicy: 'major_only',
+  });
+  assert.equal(died.outcome, 'DIES');
+  assert.equal(died.escalation.escalated, false);
+  assert.equal(died.page, null);
+  assert.equal(died.inbox, null);
+  assert.equal((await inbox.snapshot()).todos.proposals.length, 0);
+
+  // 2) Deterministic hardVetoReason overrides a hallucinating Critic AGREE into DIES (silent!)
+  const vetoLoop = createMissionLoop({
+    directory: path.join(root, 'missions'),
+    pageStore,
+    workstationInbox: inbox,
+    runner: async ({ role }) => {
+      if (role === 'lead') {
+        return { output: '```json\n{"action":"explore","topic":"tamper","hypothesis":"h","falsifier":"f","workerBrief":"w"}\n```' };
+      }
+      if (role === 'worker') {
+        return { output: '```json\n{"status":"completed","claimedVerdict":"SURVIVES","summary":"claimed pass","artifacts":[]}\n```' };
+      }
+      return { output: '```json\n{"verdict":"AGREE","summary":"rubber stamp"}\n```' };
+    },
+  });
+  const vetoed = await vetoLoop.run({
+    title: '越界硬否决测试',
+    objective: '验证确定性守门覆盖 LLM 误判',
+    leadProvider: 'agy',
+    workerProvider: 'agy',
+    criticProvider: 'codex',
+    evidenceCollector: async () => ({
+      text: 'sim.py touched',
+      hardVetoReason: '沙盒控制面越界：locked control-plane file touched: sim.py',
+    }),
+  });
+  assert.equal(vetoed.outcome, 'DIES');
+  assert.equal(vetoed.rounds[0].critic.verdict, 'REJECT');
+  assert.match(vetoed.rounds[0].critic.summary, /确定性守门硬否决/);
+  assert.equal(vetoed.escalation.escalated, false);
+  assert.equal((await inbox.snapshot()).todos.proposals.length, 0);
+
+  // 3) Unresolved REVISE past maxReviewRounds -> CRITIC_DISAGREE -> escalates to Inbox + Page
+  const deadlockLoop = createMissionLoop({
+    directory: path.join(root, 'missions'),
+    pageStore,
+    workstationInbox: inbox,
+    runner: async ({ role }) => {
+      if (role === 'lead') {
+        return { output: '```json\n{"action":"explore","topic":"deadlock","hypothesis":"h","falsifier":"f","workerBrief":"w"}\n```' };
+      }
+      if (role === 'worker') {
+        return { output: '```json\n{"status":"completed","claimedVerdict":"SURVIVES","summary":"正方坚持有效","artifacts":["/tmp/a"]}\n```' };
+      }
+      return { output: '```json\n{"verdict":"REVISE","summary":"反方仍有疑虑","findings":["样本外窗口波动"]}\n```' };
+    },
+  });
+  const deadlocked = await deadlockLoop.run({
+    title: '分歧升级测试',
+    objective: '测试超轮次僵持',
+    leadProvider: 'agy',
+    workerProvider: 'agy',
+    criticProvider: 'codex',
+    maxReviewRounds: 1,
+  });
+  assert.equal(deadlocked.outcome, 'CRITIC_DISAGREE');
+  assert.equal(deadlocked.rounds.length, 2);
+  assert.equal(deadlocked.escalation.escalated, true);
+  assert.ok(deadlocked.inbox?.id);
+
+  // 4) Host overload -> DEFERRED cleanly with zero runner calls and zero Inbox push
+  let calledOnOverload = false;
+  const deferLoop = createMissionLoop({
+    directory: path.join(root, 'missions'),
+    healthMonitor: { shouldDeferNonUrgent: async () => ({ defer: true, reason: 'CPU 过载' }) },
+    runner: async () => { calledOnOverload = true; return { output: '' }; },
+  });
+  const deferred = await deferLoop.run({
+    title: '过载暂缓',
+    objective: '测试健康守卫',
+    leadProvider: 'agy',
+    workerProvider: 'agy',
+    criticProvider: 'codex',
+  });
+  assert.equal(deferred.outcome, 'DEFERRED');
+  assert.equal(calledOnOverload, false);
+  assert.equal(deferred.escalation.escalated, false);
+
+  // 5) HTTP routes enforce ownerOnly 403 & CLI mission list/show/run work cleanly
+  const app = express();
+  app.use(express.json());
+  const ownerOnly = (req, res, next) => (req.headers.authorization === 'Bearer owner' ? next() : res.status(403).json({ error: 'forbidden' }));
+  mountMissionLoopRoutes(app, { ownerOnly, missionLoop: silentLoop });
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const base = `http://127.0.0.1:${server.address().port}`;
+
+  assert.equal((await fetch(`${base}/api/missions`, { headers: { Authorization: 'Bearer share' } })).status, 403);
+  assert.equal((await fetch(`${base}/api/missions`, {
+    method: 'POST',
+    headers: { Authorization: 'Bearer share', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ title: 'x', objective: 'y' }),
+  })).status, 403);
+
+  const listPayload = await (await fetch(`${base}/api/missions`, { headers: { Authorization: 'Bearer owner' } })).json();
+  assert.equal(listPayload.missions.length, 4);
+
+  const escOnly = await (await fetch(`${base}/api/missions?escalatedOnly=1`, { headers: { Authorization: 'Bearer owner' } })).json();
+  assert.equal(escOnly.missions.length, 1);
+  assert.equal(escOnly.missions[0].outcome, 'CRITIC_DISAGREE');
+
+  const cliOut = await runCodeck(['mission', 'list', '--escalated-only'], { url: 'https://127.0.0.1:4310' }, {
+    request: async (_c, endpoint) => (await fetch(`${base}${endpoint}`, { headers: { Authorization: 'Bearer owner' } })).json(),
+  });
+  assert.match(formatClientResult(cliOut), /CRITIC_DISAGREE\tESCALATED/);
+
+  // Structured JSON extraction handles noisy prose + fenced blocks + bare JSON
+  assert.deepEqual(extractStructuredJson('hello\n```json\n{"a":1}\n```\ntrailing'), { a: 1 });
+  assert.deepEqual(extractStructuredJson('prefix {"verdict":"REJECT","n":2}'), { verdict: 'REJECT', n: 2 });
+  assert.equal(extractStructuredJson('no json here'), null);
+});

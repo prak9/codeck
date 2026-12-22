@@ -71,3 +71,4 @@ JS
 - **按需多引擎决策会诊（Council）**：遇到关键决策可通过 `codeck council run` 或 `POST /api/council` 并行调用 2–4 个异构引擎独立评估，失败引擎如实报告不静默替换，并可加 `--publish` 直接发布为只读 Codeck Page。
 - **Bot 白盒 `SOUL.md` 与夜间复盘闭环**：每个 Bot 对应白盒文件 `~/.codeck/bots/<botId>/SOUL.md`，每次修改前自动生成时间戳备份 `SOUL.backup-YYYYMMDD-HHMMSS-mmm.md` 并与数据库同步；派工时自动注入准则。夜间复盘检测到关联 Bot 的纠偏或重复交代时，只生成可预览的 `SOUL.md` Diff 提案，仅在人工点击 **★ 批准写入 SOUL.md** 或执行 `codeck review approve DATE --id P1 --apply-soul` 后才原子写入。
 - **Inbox 快速决策流**：待处理区支持推荐动作高亮（`★`）、单条文字/语音短评、以及键盘快捷键 `J/K`（上下切换）、`T`（采纳推荐）、`S`（忽略）和自动推进。
+- **Bot 组织层级与通用自主任务闭环（Mission Loop）**：Bot 支持 `role`（`lead | worker | critic`）、`parentBotId`（汇报线与防环校验）和 `missionConfig`，可通过 `GET /api/workstation/bots/:id/org`、`GET/POST /api/missions` 与 `codeck mission list|show|run` 编排「传感器 → Lead 立题 → 沙盒 Worker ↔ 冷启动异构 Critic 内部打回 → 分级升级 Inbox + Pages」闭环；常规 `DIES` 静默记账，仅 `SURVIVES` / 重大反证 / 僵持分歧 / 硬阻塞升级拍板。首批量化研究员接入说明见 [量化研究员指南](quant-researcher.md)。

@@ -607,15 +607,65 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
     controls.append(searchInput, filterBar);
 
     const listHost = el('div', null, 'ws-pages-groups');
-    view.append(toolbar, controls, listHost);
+    const batchBar = el('div', null, 'ws-pages-batch-bar');
+    batchBar.hidden = true;
+    const cleanupPanel = el('div', null, 'ws-pages-cleanup-panel');
+    cleanupPanel.hidden = true;
+    view.append(toolbar, controls, batchBar, cleanupPanel, listHost);
     hostNode.replaceChildren(view);
 
     let allPages = [];
     let selectedFolder = '__all__';
     let query = '';
+    let selectMode = false;
+    let showCleanup = false;
+    const selectedIds = new Set();
+
+    function getFilteredPages() {
+      const q = query.trim().toLowerCase();
+      return allPages.filter(p => {
+        if (selectedFolder === '__none__' && p.folder) return false;
+        if (selectedFolder !== '__all__' && selectedFolder !== '__none__' && (p.folder || '') !== selectedFolder) return false;
+        if (q && !`${p.title || ''} ${p.folder || ''}`.toLowerCase().includes(q)) return false;
+        return true;
+      });
+    }
+
+    async function deleteSinglePage(page, triggerBtn) {
+      if (!window.confirm(`确认永久删除页面「${page.title}」？此操作不可恢复。`)) return;
+      if (triggerBtn) { triggerBtn.disabled = true; triggerBtn.textContent = '…'; }
+      try {
+        await request('/api/pages/' + encodeURIComponent(page.id), 'DELETE');
+        selectedIds.delete(page.id);
+        allPages = allPages.filter(item => item.id !== page.id);
+        updatePagesBadge(allPages.length);
+        paintList();
+      } catch (err) {
+        if (triggerBtn) {
+          triggerBtn.disabled = false;
+          triggerBtn.textContent = '删除';
+        }
+        alert(err.message || '删除页面失败');
+      }
+    }
 
     function buildPageCard(page) {
-      const card = el('article', null, 'station-card ws-page-card');
+      const card = el('article', null, 'station-card ws-page-card' + (selectedIds.has(page.id) ? ' ws-page-selected' : ''));
+      if (selectMode) {
+        const cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.className = 'ws-page-checkbox';
+        cb.checked = selectedIds.has(page.id);
+        cb.setAttribute('aria-label', `选择页面 ${page.title}`);
+        cb.onchange = () => {
+          if (cb.checked) selectedIds.add(page.id);
+          else selectedIds.delete(page.id);
+          card.classList.toggle('ws-page-selected', cb.checked);
+          paintBatchBar();
+        };
+        card.append(cb);
+      }
+
       const main = el('div', null, 'ws-page-main');
       const titleLink = el('a', page.title, 'ws-page-title-link');
       titleLink.href = '/pages/' + encodeURIComponent(page.id);
@@ -666,9 +716,114 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
         }
       };
 
-      actions.append(openLink, shareBtn);
+      const deleteBtn = el('button', '删除', 'ws-page-delete-btn');
+      deleteBtn.type = 'button';
+      deleteBtn.title = '永久删除此页面';
+      deleteBtn.setAttribute('aria-label', `删除页面 ${page.title}`);
+      deleteBtn.onclick = (event) => {
+        event.stopPropagation();
+        deleteSinglePage(page, deleteBtn);
+      };
+
+      actions.append(openLink, shareBtn, deleteBtn);
       card.append(main, actions);
       return card;
+    }
+
+    function paintBatchBar() {
+      batchBar.hidden = !selectMode;
+      if (!selectMode) return;
+      const filtered = getFilteredPages();
+      const filteredIds = filtered.map(p => p.id);
+      const count = selectedIds.size;
+      const statusText = el('span', `已选 ${count} / ${filtered.length} 个页面`, 'station-meta');
+      const barActions = el('div', null, 'station-actions');
+      barActions.append(
+        button('全选当前', () => { for (const id of filteredIds) selectedIds.add(id); paintList(); }),
+        button('取消全选', () => { selectedIds.clear(); paintList(); }),
+        action(`删除已选（${count}）`, async () => {
+          if (!selectedIds.size) return;
+          const ids = [...selectedIds];
+          if (!window.confirm(`确认永久删除已选中的 ${ids.length} 个页面？此操作不可恢复。`)) return;
+          await request('/api/pages/cleanup', 'POST', { ids });
+          selectedIds.clear();
+          await loadPages();
+        }, 'station-danger'),
+      );
+      const delBtn = barActions.lastElementChild;
+      if (delBtn && count === 0) delBtn.disabled = true;
+      batchBar.replaceChildren(statusText, barActions);
+    }
+
+    function paintCleanupPanel() {
+      cleanupPanel.hidden = !showCleanup;
+      if (!showCleanup) return;
+      const scopeLabel = selectedFolder === '__all__' ? '全部目录' : selectedFolder === '__none__' ? '未归档' : `目录「${selectedFolder}」`;
+      const desc = el('p', `按条件清理（当前范围：${scopeLabel}）`, 'station-meta');
+      const row = el('div', null, 'ws-pages-cleanup-row');
+      const modeSelect = document.createElement('select');
+      modeSelect.setAttribute('aria-label', '清理规则');
+      for (const [val, text] of [
+        ['older:30', '清理 30 天前页面'],
+        ['older:7', '清理 7 天前页面'],
+        ['keep:20', '仅保留最新 20 篇'],
+        ['keep:5', '仅保留最新 5 篇'],
+        ['all', '清空当前范围内全部页面'],
+      ]) {
+        const opt = document.createElement('option');
+        opt.value = val;
+        opt.textContent = text;
+        modeSelect.append(opt);
+      }
+      const feedback = el('p', '', 'station-meta');
+
+      function buildCleanupPayload(dryRun) {
+        const payload = { dryRun };
+        if (selectedFolder === '__none__') payload.folder = '';
+        else if (selectedFolder !== '__all__') payload.folder = selectedFolder;
+        const val = modeSelect.value;
+        if (val.startsWith('older:')) payload.olderThanDays = Number(val.slice(6));
+        else if (val.startsWith('keep:')) payload.keepLatest = Number(val.slice(5));
+        else if (val === 'all') payload.keepLatest = 0;
+        return payload;
+      }
+
+      const previewBtn = action('预览命中', async () => {
+        const res = await request('/api/pages/cleanup', 'POST', buildCleanupPayload(true));
+        feedback.textContent = res.matchedCount
+          ? `预计清理 ${res.matchedCount} 个页面（示例：${(res.matched || []).slice(0, 3).map(p => p.title).join('、')}）`
+          : '当前条件下没有需要清理的页面。';
+      });
+      const runBtn = action('执行清理', async () => {
+        const preview = await request('/api/pages/cleanup', 'POST', buildCleanupPayload(true));
+        if (!preview.matchedCount) {
+          feedback.textContent = '当前条件下没有需要清理的页面。';
+          return;
+        }
+        if (!window.confirm(`确认永久清理 ${preview.matchedCount} 个页面（范围：${scopeLabel}）？此操作不可恢复。`)) return;
+        const res = await request('/api/pages/cleanup', 'POST', buildCleanupPayload(false));
+        feedback.textContent = `已清理 ${res.deletedCount} 个页面。`;
+        selectedIds.clear();
+        await loadPages();
+      }, 'station-danger');
+
+      row.append(modeSelect, previewBtn, runBtn);
+      cleanupPanel.replaceChildren(desc, row, feedback);
+    }
+
+    function paintToolbar() {
+      const batchToggle = button(selectMode ? '退出批量' : '批量删除', () => {
+        selectMode = !selectMode;
+        if (!selectMode) selectedIds.clear();
+        paintToolbar();
+        paintList();
+      });
+      const cleanupToggle = button(showCleanup ? '收起清理' : '清理旧页', () => {
+        showCleanup = !showCleanup;
+        paintToolbar();
+        paintCleanupPanel();
+      });
+      toolbarActions.replaceChildren(batchToggle, cleanupToggle, action('刷新', loadPages));
     }
 
     function paintList() {
@@ -692,21 +847,18 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
         const btn = el('button', label, 'ws-filter-btn' + (selectedFolder === key ? ' active' : ''));
         btn.type = 'button';
         btn.setAttribute('aria-pressed', String(selectedFolder === key));
-        btn.addEventListener('click', () => { selectedFolder = key; paintList(); });
+        btn.addEventListener('click', () => { selectedFolder = key; paintList(); paintCleanupPanel(); });
         filterBar.append(btn);
       }
 
-      const q = query.trim().toLowerCase();
-      const filtered = allPages.filter(p => {
-        if (selectedFolder === '__none__' && p.folder) return false;
-        if (selectedFolder !== '__all__' && selectedFolder !== '__none__' && (p.folder || '') !== selectedFolder) return false;
-        if (q && !`${p.title || ''} ${p.folder || ''}`.toLowerCase().includes(q)) return false;
-        return true;
-      });
+      const filtered = getFilteredPages();
 
       summaryLine.textContent = allPages.length
         ? (filtered.length === allPages.length ? `共 ${allPages.length} 个已发布页面` : `显示 ${filtered.length} / ${allPages.length} 个页面`)
         : '暂无已发布页面';
+
+      paintBatchBar();
+      paintCleanupPanel();
 
       listHost.replaceChildren();
       if (!filtered.length) {
@@ -742,6 +894,10 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
       const data = await request('/api/pages');
       if (currentRevision !== revision || !view.isConnected) return;
       allPages = data.pages || [];
+      const liveSet = new Set(allPages.map(p => p.id));
+      for (const id of [...selectedIds]) {
+        if (!liveSet.has(id)) selectedIds.delete(id);
+      }
       updatePagesBadge(allPages.length);
       paintList();
     }
@@ -750,7 +906,7 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
       query = searchInput.value;
       paintList();
     });
-    toolbarActions.replaceChildren(action('刷新', loadPages));
+    paintToolbar();
     await loadPages();
   }
 

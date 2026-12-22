@@ -13,15 +13,17 @@ export function createControlPlane({
   pageStore = null,
   botSoulStore = null,
   healthMonitor = null,
+  missionLoop = null,
   now = () => new Date(),
 } = {}) {
   async function snapshot() {
-    const [sessions, inboxSnap, conditional, pages, health] = await Promise.all([
+    const [sessions, inboxSnap, conditional, pages, health, missionRuns] = await Promise.all([
       Promise.resolve().then(() => listSessions()).catch(() => []),
       workstationInbox ? workstationInbox.snapshot().catch(() => null) : Promise.resolve(null),
       conditionalTasks ? conditionalTasks.list().catch(() => []) : Promise.resolve([]),
       pageStore ? pageStore.list().catch(() => []) : Promise.resolve([]),
       healthMonitor ? healthMonitor.snapshot().catch(() => null) : Promise.resolve(null),
+      missionLoop ? missionLoop.list({ limit: 20 }).catch(() => []) : Promise.resolve([]),
     ]);
 
     const wsOverview = workstation ? workstation.overview() : { bots: [], tasks: [] };
@@ -41,16 +43,35 @@ export function createControlPlane({
       if (session.checkpoint?.progress?.needsUser || session.checkpoint?.attention) needsAttentionCount += 1;
     }
 
+    const subordinatesByParent = new Map();
+    for (const bot of bots) {
+      if (!bot.parentBotId) continue;
+      subordinatesByParent.set(bot.parentBotId, (subordinatesByParent.get(bot.parentBotId) || 0) + 1);
+    }
+
     const botItems = await Promise.all(bots.map(async (bot) => {
       const soulMeta = botSoulStore ? await botSoulStore.stat(bot.id).catch(() => null) : null;
+      const mc = bot.missionConfig && typeof bot.missionConfig === 'object' ? bot.missionConfig : {};
       return {
         id: bot.id,
         name: bot.name,
+        role: bot.role || 'worker',
+        parentBotId: bot.parentBotId || null,
+        subordinates: subordinatesByParent.get(bot.id) || 0,
         purpose: bot.purpose,
         target: bot.target,
         telegram: telegramByBot.get(bot.id) || null,
         activeTasks: tasks.filter((task) => task.botId === bot.id && task.status !== 'delivered' && task.status !== 'stopped').length,
         soul: soulMeta ? { exists: soulMeta.exists, updatedAt: soulMeta.updatedAt, backupCount: soulMeta.backupCount } : null,
+        mission: Object.keys(mc).length
+          ? {
+            enabled: Boolean(mc.enabled),
+            leadProvider: mc.leadProvider || null,
+            workerProvider: mc.workerProvider || null,
+            criticProvider: mc.criticProvider || null,
+            escalationPolicy: mc.escalationPolicy || 'major_only',
+          }
+          : null,
       };
     }));
 
@@ -79,10 +100,21 @@ export function createControlPlane({
       },
       bots: {
         total: botItems.length,
+        leads: botItems.filter((bot) => bot.role === 'lead').length,
         withTelegram: botItems.filter((bot) => Boolean(bot.telegram)).length,
         withSoul: botItems.filter((bot) => Boolean(bot.soul?.exists)).length,
         items: botItems,
       },
+      ...(missionLoop
+        ? {
+          missions: {
+            total: missionRuns.length,
+            escalated: missionRuns.filter((run) => run.escalation?.escalated).length,
+            silent: missionRuns.filter((run) => !run.escalation?.escalated).length,
+            recent: missionRuns.slice(0, 10),
+          },
+        }
+        : {}),
       inbox: {
         counts: inboxSnap?.counts || {
           todos: pendingApprovals,

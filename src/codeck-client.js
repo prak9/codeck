@@ -48,9 +48,14 @@ export const CLI_HELP = `Codeck：复用现有服务、授权和会话
   codeck council list
   codeck council show ID
   codeck council run --title TITLE (--prompt TEXT | --file BRIEF.md) [--providers codex,claude,agy] [--cwd /project] [--publish] [--folder council] [--timeout SECONDS]
+  codeck mission list [--bot NAME_OR_ID] [--escalated-only]
+  codeck mission show ID
+  codeck mission run --title TITLE (--prompt TEXT | --file BRIEF.md) [--bot NAME_OR_ID] [--cwd /project] [--lead codex] [--worker codex] [--critic claude] [--max-rounds 2] [--escalation major_only|always_page|always_inbox] [--folder missions] [--timeout SECONDS] [--dry-run]
   codeck telegram list
   codeck bot list
-  codeck bot create NAME --session SESSION [--purpose TEXT]
+  codeck bot create NAME --session SESSION [--purpose TEXT] [--role lead|worker|critic] [--parent NAME_OR_ID] [--mission-file FILE.json]
+  codeck bot update NAME_OR_ID [--purpose TEXT] [--role lead|worker|critic] [--parent NAME_OR_ID|none] [--mission-file FILE.json]
+  codeck bot org NAME_OR_ID
   codeck bot show NAME_OR_ID
   codeck bot soul NAME_OR_ID [--file SOUL.md]
   codeck bot soul-backups NAME_OR_ID
@@ -88,6 +93,8 @@ export const CLI_HELP = `Codeck：复用现有服务、授权和会话
   codeck page publish FILE.html --title TITLE [--layout report] [--folder NAME|/] [--id ID | --source-key KEY] [--session NAME] [--revision VERSION] [--evidence RECORD.json]
   codeck page share ID
   codeck page revoke ID
+  codeck page delete ID
+  codeck page cleanup [--folder NAME|/] [--older-than-days N] [--keep-latest N] [--dry-run]
 配置：~/.config/codeck/client.json（url、tokenFile、caFile），或 CODECK_URL / CODECK_TOKEN / CODECK_CA_FILE。
 可加 --json。发送不自动重试；返回 accepted 仅代表提交路径完成，不代表 Agent 收到或任务完成。`;
 
@@ -134,8 +141,8 @@ export async function runCodeck(argv, connection, { request = clientRequest, rpc
     action = 'show';
   }
   const positional = [], options = {};
-  const allowed = new Set(['layout', 'folder', 'file', 'record', 'repo', 'commit', 'evidence', 'provider', 'providers', 'fallback', 'worktree', 'cwd', 'title', 'id', 'source-key', 'session', 'purpose', 'telegram', 'revision', 'in', 'at', 'reason', 'to', 'note', 'ttl', 'out', 'kind', 'summary', 'prompt', 'bot', 'dedupe-key', 'url', 'source', 'source-session', 'allow-agy', 'refresh', 'publish', 'timeout', 'apply-soul']);
-  const booleanFlags = new Set(['allow-agy', 'refresh', 'publish', 'apply-soul']);
+  const allowed = new Set(['layout', 'folder', 'file', 'record', 'repo', 'commit', 'evidence', 'provider', 'providers', 'fallback', 'worktree', 'cwd', 'title', 'id', 'source-key', 'session', 'purpose', 'role', 'parent', 'mission-file', 'lead', 'worker', 'critic', 'max-rounds', 'escalation', 'escalated-only', 'dry-run', 'older-than-days', 'keep-latest', 'telegram', 'revision', 'in', 'at', 'reason', 'to', 'note', 'ttl', 'out', 'kind', 'summary', 'prompt', 'bot', 'dedupe-key', 'url', 'source', 'source-session', 'allow-agy', 'refresh', 'publish', 'timeout', 'apply-soul']);
+  const booleanFlags = new Set(['allow-agy', 'refresh', 'publish', 'apply-soul', 'escalated-only', 'dry-run']);
   for (let i = 0; i < args.length; i++) {
     if (!args[i].startsWith('--')) { positional.push(args[i]); continue; }
     const key = args[i].slice(2);
@@ -146,11 +153,12 @@ export async function runCodeck(argv, connection, { request = clientRequest, rpc
     options[key] = value;
   }
   const commandOptions = {
-    'telegram:list': [], 'bot:list': [], 'bot:create': ['session', 'purpose'], 'bot:show': [], 'bot:soul': ['file'], 'bot:soul-backups': [],
+    'telegram:list': [], 'bot:list': [], 'bot:create': ['session', 'purpose', 'role', 'parent', 'mission-file'], 'bot:update': ['purpose', 'role', 'parent', 'mission-file'], 'bot:org': [], 'bot:show': [], 'bot:soul': ['file'], 'bot:soul-backups': [],
     'bot:bind-telegram': ['telegram'], 'bot:unbind-telegram': ['telegram'],
     'session:checkpoint': ['file', 'record'], 'session:list': [], 'session:read': [], 'session:send': ['file', 'allow-agy'], 'session:create': ['provider', 'cwd', 'worktree'], 'session:handoff': ['to', 'provider', 'fallback', 'cwd', 'note'],
     'health:show': ['refresh'], 'system:health': ['refresh'],
     'council:list': [], 'council:show': [], 'council:run': ['title', 'prompt', 'file', 'providers', 'cwd', 'publish', 'folder', 'timeout'],
+    'mission:list': ['bot', 'escalated-only'], 'mission:show': [], 'mission:run': ['title', 'prompt', 'file', 'bot', 'cwd', 'lead', 'worker', 'critic', 'max-rounds', 'escalation', 'folder', 'timeout', 'dry-run'],
     'workfiles:list': [], 'workfiles:add': ['record'],
     'history:search': ['provider'], 'history:context': [], 'history:link': ['repo', 'commit', 'provider'],
     'task:list': [], 'task:put': ['file'], 'task:remove': [],
@@ -164,7 +172,7 @@ export async function runCodeck(argv, connection, { request = clientRequest, rpc
     'inbox:accept': ['note', 'provider', 'cwd', 'session', 'prompt'],
     'inbox:dismiss': ['note'],
     'review:list': [], 'review:run': [], 'review:show': [], 'review:approve': ['id', 'apply-soul', 'note'], 'review:reject': ['id', 'note'],
-    'page:list': ['folder'], 'page:read': [], 'page:export': ['out'], 'page:publish': ['layout', 'folder', 'title', 'id', 'source-key', 'session', 'revision', 'evidence'], 'page:share': ['ttl'], 'page:revoke': [],
+    'page:list': ['folder'], 'page:read': [], 'page:export': ['out'], 'page:publish': ['layout', 'folder', 'title', 'id', 'source-key', 'session', 'revision', 'evidence'], 'page:share': ['ttl'], 'page:revoke': [], 'page:delete': [], 'page:cleanup': ['folder', 'older-than-days', 'keep-latest', 'dry-run'],
   }[area + ':' + action];
   if (!commandOptions || Object.keys(options).some(key => !commandOptions.includes(key))) throw new Error('未知命令或该命令不支持此参数');
   const name = positional[0];
@@ -199,6 +207,41 @@ export async function runCodeck(argv, connection, { request = clientRequest, rpc
       return result.page?.url ? { ...result, page: { ...result.page, url: new URL(result.page.url, connection.url).href } } : result;
     }
     throw new Error('未知 council 命令');
+  }
+  if (area === 'mission') {
+    if (action === 'list') {
+      const q = new URLSearchParams();
+      if (options.bot) q.set('botId', options.bot);
+      if (options['escalated-only']) q.set('escalatedOnly', '1');
+      const suffix = q.toString() ? `?${q.toString()}` : '';
+      return call(`/api/missions${suffix}`);
+    }
+    if (action === 'show') {
+      if (!name) throw new Error('请指定 Mission ID');
+      return call(`/api/missions/${encodeURIComponent(name)}`);
+    }
+    if (action === 'run') {
+      if (options.prompt && options.file) throw new Error('--prompt 与 --file 请只选一个');
+      const objective = options.file ? await fs.readFile(options.file, 'utf8') : (options.prompt || '');
+      if (!objective.trim() && !options.bot) throw new Error('执行 mission 需要 --prompt、--file 或 --bot');
+      const timeoutMs = options.timeout ? Math.round(Number(options.timeout) * 1000) : undefined;
+      const result = await call('/api/missions', 'POST', {
+        title: options.title || name || '',
+        ...(objective.trim() ? { objective } : {}),
+        ...(options.bot ? { botId: options.bot } : {}),
+        ...(options.cwd ? { cwd: options.cwd } : {}),
+        ...(options.lead ? { leadProvider: options.lead } : {}),
+        ...(options.worker ? { workerProvider: options.worker } : {}),
+        ...(options.critic ? { criticProvider: options.critic } : {}),
+        ...(options['max-rounds'] ? { maxReviewRounds: Number(options['max-rounds']) } : {}),
+        ...(options.escalation ? { escalationPolicy: options.escalation } : {}),
+        ...(options.folder ? { folder: options.folder } : {}),
+        ...(Number.isFinite(timeoutMs) ? { timeoutMs } : {}),
+        ...(options['dry-run'] ? { dryRun: true } : {}),
+      });
+      return result.page?.url ? { ...result, page: { ...result.page, url: new URL(result.page.url, connection.url).href } } : result;
+    }
+    throw new Error('未知 mission 命令');
   }
   if (area === 'bot' || area === 'telegram') return runBotCommand(call, area, action, name, options);
   if (area === 'workfiles') {
@@ -412,6 +455,19 @@ export async function runCodeck(argv, connection, { request = clientRequest, rpc
         : await call('/api/pages/publish', 'POST', body);
       return { ...result, url: new URL(result.url, connection.url).href };
     }
+    if (action === 'delete') {
+      if (!name) throw new Error('请指定要删除的页面 ID');
+      await call(`/api/pages/${encodeURIComponent(name)}`, 'DELETE');
+      return { deleted: true, id: name };
+    }
+    if (action === 'cleanup') {
+      const body = {};
+      if (options.folder !== undefined) body.folder = options.folder === '/' ? '' : options.folder;
+      if (options['older-than-days'] !== undefined) body.olderThanDays = Number(options['older-than-days']);
+      if (options['keep-latest'] !== undefined) body.keepLatest = Number(options['keep-latest']);
+      if (options['dry-run']) body.dryRun = true;
+      return call('/api/pages/cleanup', 'POST', body);
+    }
     if (!name || !['share', 'revoke'].includes(action)) throw new Error('未知 page 命令或缺少页面 ID');
     const result = await call(
       `/api/pages/${encodeURIComponent(name)}/share`,
@@ -430,6 +486,28 @@ export function formatClientResult(value) {
   }
   if (value.botId && Array.isArray(value.backups)) {
     return value.backups.map((b) => `${b.fileName}\t${b.bytes}B\t${b.createdAt}`).join('\n') || '暂无 SOUL.md 历史备份';
+  }
+  if (value.missions) {
+    return value.missions.map((m) => `${m.id}\t${m.outcome}\t${m.escalation?.escalated ? 'ESCALATED' : 'silent'}\t${m.rounds}轮\t${m.title}${m.page?.url ? `\t${m.page.url}` : ''}`).join('\n') || '暂无自主任务记录';
+  }
+  if (value.outcome && value.providers && value.escalation) {
+    const lines = [
+      `Mission ${value.id}：${value.title}`,
+      `终态：${value.outcome}（${value.escalation.escalated ? '已升级 Inbox' : '静默归档'} · ${value.escalation.reason}）`,
+      `角色：Lead=${value.providers.lead?.requested} / Worker=${value.providers.worker?.requested} / Critic=${value.providers.critic?.requested}（共 ${(value.rounds || []).length} 轮互审）`,
+      `摘要：${value.summary || '—'}`,
+    ];
+    if (value.page?.url) lines.push(`Page：${value.page.url}`);
+    if (value.inbox?.id) lines.push(`Inbox：${value.inbox.id}`);
+    return lines.join('\n');
+  }
+  if (value.bot && Array.isArray(value.subordinates)) {
+    const lines = [
+      `Bot ${value.bot.name}（${value.bot.id}） · 角色 ${value.bot.role || 'worker'}`,
+      `上级：${value.parent ? `${value.parent.name}（${value.parent.id}）` : '无（顶层）'}`,
+      `下属（${value.subordinates.length}）：${value.subordinates.map((s) => `${s.name}[${s.role}]`).join(', ') || '无'}`,
+    ];
+    return lines.join('\n');
   }
   if (value.councils) {
     return value.councils.map((c) => `${c.id}\t${c.completedCount}/${(c.requestedProviders || []).length}\t${c.title}${c.page?.url ? `\t${c.page.url}` : ''}`).join('\n') || '暂无会诊记录';
@@ -469,9 +547,10 @@ export function formatClientResult(value) {
     return `${p.id}\t${p.status}\t${p.title}${extra}`;
   }
   if (value.channels) return value.channels.map(c => `@${c.username}\t${c.id}\t${c.status}\t${c.botId || '未绑定'}`).join('\n') || '暂无已接入的 Telegram 机器人';
-  if (value.bots) return value.bots.map(b => `${b.name}\t${b.target.session}\t${b.id}`).join('\n') || '暂无工作台 Bot';
+  if (value.bots) return value.bots.map(b => `${b.name}\t${b.role || 'worker'}\t${b.target.session}\t${b.id}`).join('\n') || '暂无工作台 Bot';
   if (value.bot) {
-    const lines = [`Bot ${value.bot.name}（${value.bot.id}）`, `主会话 ${value.bot.target.session} · ${value.bot.target.provider}`];
+    const lines = [`Bot ${value.bot.name}（${value.bot.id}）`, `角色 ${value.bot.role || 'worker'} · 主会话 ${value.bot.target.session} · ${value.bot.target.provider}`];
+    if (value.bot.parentBotId) lines.push(`上级 Bot ID：${value.bot.parentBotId}`);
     if (Object.hasOwn(value, 'telegram')) lines.push(value.telegram ? `Telegram @${value.telegram.username} · ${value.telegram.status}` : 'Telegram 未绑定');
     if (value.bot.purpose) lines.push(value.bot.purpose);
     return lines.join('\n');
@@ -490,6 +569,14 @@ export function formatClientResult(value) {
     return (value.thread.turns || []).map(t => (t.items || []).filter(i => i.type === 'agentMessage').map(i => i.text).join('\n')).filter(Boolean).join('\n\n') || '暂无模型回复';
   }
   if (value.command) return `提交路径已返回；请读取会话核实接收和结果。commandId: ${value.command.id}`;
+  if (value.deleted && value.id) return `已删除页面 ${value.id}`;
+  if (Object.hasOwn(value, 'deletedCount') && Object.hasOwn(value, 'matchedCount')) {
+    if (value.dryRun) {
+      const preview = (value.matched || []).slice(0, 10).map((p) => `- ${p.id}\t${p.title}`).join('\n');
+      return `试算匹配 ${value.matchedCount} 个页面（未删除）${preview ? `\n${preview}` : ''}`;
+    }
+    return `已清理 ${value.deletedCount}/${value.matchedCount} 个页面`;
+  }
   if (value.revoked) return '已取消分享';
   return JSON.stringify(value, null, 2);
 }

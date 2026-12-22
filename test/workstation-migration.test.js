@@ -20,7 +20,17 @@ test('existing Bot bindings acquire empty private preferences on upgrade', t => 
   const target = { session: 'research', createdAt: 123, provider: 'codex', threadId: 't' };
   db.db.prepare("INSERT INTO workstation_bots VALUES('existing',?,'Scout','Filings',123)").run(JSON.stringify(target));
   const before = new WorkstationStore(db.db).bot('existing');
-  assert.deepEqual(before, { id: 'existing', target, name: 'Scout', purpose: 'Filings', instructions: '', createdAt: 123 });
+  assert.deepEqual(before, {
+    id: 'existing',
+    target,
+    name: 'Scout',
+    purpose: 'Filings',
+    instructions: '',
+    role: 'worker',
+    parentBotId: null,
+    missionConfig: {},
+    createdAt: 123,
+  });
   new WorkstationStore(db.db).updateBot('existing', { instructions: 'Cite sources.' });
   assert.deepEqual(new WorkstationStore(db.db).bot('existing'), { ...before, instructions: 'Cite sources.' });
 });

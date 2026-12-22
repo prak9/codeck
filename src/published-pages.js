@@ -207,6 +207,129 @@ export function createPageStore(directory) {
       try { await fs.unlink(file(id)); }
       catch (error) { if (error.code === 'ENOENT') throw fail('页面不存在', 404); throw error; }
     }); },
+    async cleanup(options = {}) {
+      if (!options || typeof options !== 'object' || Array.isArray(options)) throw fail('清理参数格式无效', 400);
+      const hasIds = options.ids !== undefined;
+      const hasFolder = options.folder !== undefined;
+      const hasOlder = options.olderThanDays !== undefined && options.olderThanDays !== null && options.olderThanDays !== '';
+      const hasKeep = options.keepLatest !== undefined && options.keepLatest !== null && options.keepLatest !== '';
+      if (!hasIds && !hasFolder && !hasOlder && !hasKeep) {
+        throw fail('请至少指定一项清理条件（ids、folder、olderThanDays 或 keepLatest）', 400);
+      }
+      let idSet = null;
+      if (hasIds) {
+        if (!Array.isArray(options.ids) || !options.ids.length || options.ids.length > 500) {
+          throw fail('ids 须为 1 至 500 个页面 ID 组成的数组', 400);
+        }
+        idSet = new Set();
+        for (const rawId of options.ids) {
+          file(rawId);
+          idSet.add(rawId);
+        }
+      }
+      let folderFilter = undefined;
+      if (hasFolder) {
+        if (options.folder === null || options.folder === '' || options.folder === '__none__' || options.folder === '/') {
+          folderFilter = '';
+        } else if (typeof options.folder === 'string' && /^[\p{L}\p{N}][\p{L}\p{N}_-]{0,63}$/u.test(options.folder)) {
+          folderFilter = options.folder;
+        } else {
+          throw fail('无效的 Pages 文件夹名', 400);
+        }
+      }
+      let olderThanDays = null;
+      if (hasOlder) {
+        const days = Number(options.olderThanDays);
+        if (!Number.isFinite(days) || days < 0 || days > 36500) throw fail('olderThanDays 需为 0 至 36500 之间的数字', 400);
+        olderThanDays = days;
+      }
+      let keepLatest = null;
+      if (hasKeep) {
+        const keep = Number(options.keepLatest);
+        if (!Number.isInteger(keep) || keep < 0 || keep > 10000) throw fail('keepLatest 需为不小于 0 的整数', 400);
+        keepLatest = keep;
+      }
+      const dryRun = Boolean(options.dryRun);
+      const nowMs = typeof options.now === 'number' && Number.isFinite(options.now) ? options.now : Date.now();
+      const cutoffMs = olderThanDays === null ? null : nowMs - olderThanDays * 24 * 60 * 60_000;
+
+      const all = await this.list();
+      let scoped = all.filter(page => {
+        if (idSet && !idSet.has(page.id)) return false;
+        if (folderFilter !== undefined && (page.folder || '') !== folderFilter) return false;
+        return true;
+      });
+      if (keepLatest !== null) {
+        scoped = scoped.slice(keepLatest);
+      }
+      if (cutoffMs !== null) {
+        scoped = scoped.filter(page => {
+          const ts = Date.parse(page.updatedAt || page.createdAt || '');
+          return Number.isFinite(ts) && ts <= cutoffMs;
+        });
+      }
+
+      const matched = scoped.map(({ id, title, folder, updatedAt, url }) => ({
+        id,
+        title,
+        ...(folder ? { folder } : {}),
+        updatedAt,
+        url,
+      }));
+      if (dryRun) {
+        return { dryRun: true, matchedCount: matched.length, deletedCount: 0, deletedIds: [], skippedIds: [], matched };
+      }
+      const deletedIds = [];
+      const skippedIds = [];
+      for (const item of matched) {
+        try {
+          await this.remove(item.id);
+          deletedIds.push(item.id);
+        } catch (error) {
+          if (error.status === 404) skippedIds.push(item.id);
+          else throw error;
+        }
+      }
+      return {
+        dryRun: false,
+        matchedCount: matched.length,
+        deletedCount: deletedIds.length,
+        deletedIds,
+        skippedIds,
+        matched,
+      };
+    },
+  };
+}
+
+function deleteControls(title, nonce) {
+  return {
+    button: `<button id="delete-page" type="button" data-title="${escape(title)}">删除</button>`,
+    script: `<script nonce="${nonce}">
+  (() => {
+    const del = document.getElementById('delete-page');
+    if (!del) return;
+    let deleting = false;
+    del.onclick = async () => {
+      if (deleting) return;
+      const name = del.dataset.title || '';
+      if (!confirm('确认永久删除页面「' + name + '」？此操作不可恢复。')) return;
+      deleting = true; del.disabled = true; del.textContent = '删除中…';
+      try {
+        const res = await fetch(location.pathname.replace(/[/]$/, ''), {
+          method: 'DELETE',
+          headers: { 'X-Codeck-Page-Action': 'delete' },
+          redirect: 'error',
+        });
+        if (!res.ok) throw new Error('删除失败，请刷新页面确认登录后重试');
+        location.href = '/pages';
+      } catch (err) {
+        alert(err.message || '删除失败');
+        deleting = false; del.disabled = false; del.textContent = '删除';
+      }
+    };
+  })();
+  </script>`,
   };
 }
 
@@ -284,6 +407,7 @@ export function mountPublishedPages(app, { store, apiAuth, pageAuth, resolveTarg
     return { ...value, source: { ...value.source, provider: target.provider, threadId: target.threadId } };
   };
   app.post('/api/pages/publish', run(async (req, res) => res.json(await store.publish(await bindSource(req.body)))));
+  app.post('/api/pages/cleanup', run(async (req, res) => res.json(await store.cleanup(req.body))));
   app.post('/api/pages', run(async (req, res) => res.status(201).json(await store.put(crypto.randomUUID(), req.body))));
   app.get('/api/pages/:id', run(async (req, res) => res.json(await store.get(req.params.id))));
   app.put('/api/pages/:id', run(async (req, res) => res.json(await store.put(req.params.id, await bindSource(req.body)))));
@@ -327,6 +451,12 @@ export function mountPublishedPages(app, { store, apiAuth, pageAuth, resolveTarg
   };
   app.post('/pages/:id/share', shareAction, run(async (req, res) => res.status(201).json(await store.createShare(req.params.id, req.body))));
   app.delete('/pages/:id/share', shareAction, run(async (req, res) => { await store.revokeShare(req.params.id); res.sendStatus(204); }));
+  const deleteAction = (req, res, next) => {
+    if (req.pageShare || req.get('X-Codeck-Page-Action') !== 'delete'
+      || req.get('Sec-Fetch-Site') === 'cross-site') return res.sendStatus(403);
+    next();
+  };
+  app.delete('/pages/:id', deleteAction, run(async (req, res) => { await store.remove(req.params.id); res.sendStatus(204); }));
   const feedbackAction = (req, res, next) => {
     if (req.pageShare || req.get('X-Codeck-Page-Action') !== 'feedback' || req.get('Sec-Fetch-Site') === 'cross-site') return res.sendStatus(403);
     next();
@@ -355,15 +485,16 @@ export function mountPublishedPages(app, { store, apiAuth, pageAuth, resolveTarg
     const nonce = crypto.randomBytes(18).toString('base64');
     if (!req.pageShare) res.set('Content-Security-Policy', `default-src 'none'; script-src 'nonce-${nonce}'; connect-src 'self'; style-src 'unsafe-inline'; frame-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`);
     const share = req.pageShare ? null : shareControls(isShareActive(page), nonce);
+    const del = req.pageShare ? null : deleteControls(page.title, nonce);
     const nav = req.pageShare ? '' : `<nav aria-label="页面导航">${homeLink}<a href="/pages">Pages</a></nav>`;
     const downloadLink = `<a class="reader-download" href="/pages/${page.id}/content?${req.pageShare ? `share=${encodeURIComponent(req.pageShare)}&` : ''}download=1">下载 HTML</a>`;
     const actions = req.pageShare
       ? `<div class="reader-actions">${downloadLink}</div>`
       : `<div class="reader-actions">${evidencePanel(page)}
-      <button id="feedback-toggle" type="button" aria-expanded="false" aria-controls="feedback-panel">批注</button>${downloadLink}${share?.buttons || ''}</div>`;
+      <button id="feedback-toggle" type="button" aria-expanded="false" aria-controls="feedback-panel">批注</button>${downloadLink}${share?.buttons || ''}${del?.button || ''}</div>`;
     const title = escape(page.title);
     res.type('html').send(document(page.title, `<header>${nav}<b title="${title}">${title}</b>${actions}</header>
-      ${share?.panel || ''}${req.pageShare ? '' : feedbackControls(nonce, page.contentHash)}
+      ${share?.panel || ''}${del?.script || ''}${req.pageShare ? '' : feedbackControls(nonce, page.contentHash)}
       <iframe title="${title}" sandbox="allow-scripts" referrerpolicy="no-referrer" src="/pages/${page.id}/content${req.pageShare ? `?share=${req.pageShare}` : `?revision=${page.contentHash}`}"></iframe>`, readerCss));
   }));
   app.get('/pages/:id/content', run(async (req, res) => {
