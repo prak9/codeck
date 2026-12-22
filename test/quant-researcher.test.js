@@ -172,7 +172,7 @@ test('runQuantResearcherMission escalates verified SURVIVES (preserving worktree
   assert.equal(publishedPages.length, 1);
   assert.equal(publishedPages[0].folder, 'quant-research');
   assert.equal(pushedInbox.length, 1);
-  assert.equal(pushedInbox[0].dedupeKey, 'quant-researcher:2026-12-22:explore');
+  assert.equal(pushedInbox[0].dedupeKey, 'quant-researcher:2026-12-22:SURVIVES:close_policy');
   assert.equal(stub1.worktreeCalls.some((c) => c.action === 'cleanup'), false, 'SURVIVES must preserve sandbox worktree for inspection');
 
   // Case 2: Locked file touched (sim.py) -> deterministic hard veto forces DIES, zero Inbox, worktree cleaned up!

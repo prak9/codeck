@@ -37,13 +37,12 @@ codeck mission list --escalated-only
 codeck mission show <mission-id>
 ```
 
-## 推荐每日 Cron 配置
+## 7×24 全天候连续探索 Cron 配置（不分工作日）
 
-- 交易日 `16:00` 已有 `sh/result.sh` 生成当日日报，建议：
-  - **16:45（工作日）**：运行 `--check-forward-only` 刷新 `reflect daily` 并核查前瞻盲盒是否触发晋级或连续 RED 反证；
-  - **21:30（工作日）**：运行完整每日策略探索（避开盘中与日间交互，受 `/api/system/health` 宿主机过载保护）。
+- **每 15 分钟自动巡检接力（7×24）**：由 `runner.lock` 排他锁保证严格单实例运行（前序实验仍在跑时自动跳过不堆积）；常规一轮结束后冷却 10 分钟自动开下一题；若遇 `HARD_BLOCKER` / `SKIPPED` 则自动退避 180 分钟防空转，并按 `日期 + 终态 + 选题` 去重避免重复轰炸 Inbox。
+- **每日 16:45（不分工作日）**：运行 `--check-forward-only` 零 LLM 消耗刷新前瞻盲盒台账与红灯/晋级哨兵。
 
 ```cron
-45 16 * * 1-5 /usr/bin/node /data/code/codeck/scripts/quant-researcher.mjs --check-forward-only >> /data/logs/quant_forward_guard.log 2>&1 # codeck-quant-forward-guard
-30 21 * * 1-5 /usr/bin/node /data/code/codeck/scripts/quant-researcher.mjs --lead agy --worker agy --critic codex --max-rounds 2 >> /data/logs/quant_researcher.log 2>&1 # codeck-quant-researcher
+45 16 * * * PATH=/home/x/.local/bin:/usr/local/bin:/usr/bin:/bin HTTP_PROXY=http://127.0.0.1:7890 HTTPS_PROXY=http://127.0.0.1:7890 /usr/bin/node /data/code/codeck/scripts/quant-researcher.mjs --check-forward-only --bot quant-lead >> /data/logs/quant_forward_guard.log 2>&1 # codeck-quant-forward-guard
+*/15 * * * * PATH=/home/x/.local/bin:/usr/local/bin:/usr/bin:/bin HTTP_PROXY=http://127.0.0.1:7890 HTTPS_PROXY=http://127.0.0.1:7890 /usr/bin/node /data/code/codeck/scripts/quant-researcher.mjs --lead agy --worker agy --critic codex --critic-model gpt-6-luna --max-rounds 2 --cooldown-minutes 10 --blocker-cooldown-minutes 180 --bot quant-lead >> /data/logs/quant_researcher.log 2>&1 # codeck-quant-researcher
 ```

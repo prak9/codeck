@@ -491,7 +491,10 @@ export async function runQuantResearcherMission({
       escalationPolicy,
       folder,
       source: 'quant_researcher',
-      dedupeKey: `quant-researcher:${dateKey}:${checkForwardOnly ? 'forward' : 'explore'}`,
+      dedupeKey: (rec) => {
+        const topicPart = sanitizeTopicSlug(rec.leadPlan?.topic || (checkForwardOnly ? 'forward' : 'explore'));
+        return `quant-researcher:${dateKey}:${rec.outcome}:${topicPart}`;
+      },
       constraints: [...QUANT_HARD_CONSTRAINTS],
       timeoutMs,
       ignoreHealth,

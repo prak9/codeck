@@ -39,6 +39,9 @@ const USAGE = `用法：node scripts/quant-researcher.mjs [options]
   --folder NAME              Codeck Pages 归档文件夹（默认 quant-research）
   --bot NAME_OR_ID           可选关联工作台 Bot 名称或 ID
   --timeout SECONDS          单角色调用超时秒数（默认 900）
+  --cooldown-minutes N       常规一轮结束后的最小冷却分钟数（默认 10，支持 7x24 连续推进）
+  --blocker-cooldown-minutes N  遇到 HARD_BLOCKER / SKIPPED 时的防空转退避分钟数（默认 180）
+  --force                    忽略冷却退避立即执行
   --ignore-health            忽略宿主机过载保护（默认遵循 /api/system/health）
   --print-soul               打印推荐的量化研究员 SOUL.md 模板并退出
   --json                     输出完整 JSON 记录`;
@@ -61,6 +64,9 @@ function parseArgs(argv) {
     folder: 'quant-research',
     bot: null,
     timeoutSec: 900,
+    cooldownMinutes: 10,
+    blockerCooldownMinutes: 180,
+    force: false,
     ignoreHealth: false,
     printSoul: false,
     json: false,
@@ -73,6 +79,9 @@ function parseArgs(argv) {
     else if (arg === '--check-forward-only') opts.checkForwardOnly = true;
     else if (arg === '--skip-reflect') opts.skipReflect = true;
     else if (arg === '--ignore-health') opts.ignoreHealth = true;
+    else if (arg === '--force') opts.force = true;
+    else if (arg === '--cooldown-minutes') opts.cooldownMinutes = Number(argv[++i]);
+    else if (arg === '--blocker-cooldown-minutes') opts.blockerCooldownMinutes = Number(argv[++i]);
     else if (arg === '--print-soul') opts.printSoul = true;
     else if (arg === '--json') opts.json = true;
     else if (arg === '--py-root') opts.pyRoot = argv[++i];
@@ -154,6 +163,7 @@ async function main() {
 
   const stateDir = path.join(os.homedir(), '.local', 'state', 'codeck-quant-researcher');
   const lockPath = path.join(stateDir, 'runner.lock');
+  const statePath = path.join(stateDir, 'state.json');
   const releaseLock = opts.dryRun ? async () => {} : await acquireLock(lockPath);
   if (!releaseLock) {
     console.log(`[${new Date().toISOString()}] quant-researcher already running, skip`);
@@ -161,6 +171,24 @@ async function main() {
   }
 
   try {
+    if (!opts.dryRun && !opts.checkForwardOnly && !opts.force) {
+      try {
+        const prev = JSON.parse(await fs.readFile(statePath, 'utf8'));
+        const finishedMs = Date.parse(prev?.finishedAt || '');
+        if (Number.isFinite(finishedMs)) {
+          const isBackoffOutcome = ['HARD_BLOCKER', 'SKIPPED', 'DEFERRED'].includes(prev.outcome);
+          const waitMin = isBackoffOutcome ? opts.blockerCooldownMinutes : opts.cooldownMinutes;
+          const elapsedMin = (Date.now() - finishedMs) / 60_000;
+          if (waitMin > 0 && elapsedMin < waitMin) {
+            console.log(
+              `[${new Date().toISOString()}] quant-researcher cooldown (${prev.outcome}, ${elapsedMin.toFixed(1)}m / ${waitMin}m), skip`,
+            );
+            return;
+          }
+        }
+      } catch {}
+    }
+
     const dataDir = process.env.CODECK_DATA_DIR || path.join(os.homedir(), '.codeck');
     const missionsDir = path.join(dataDir, 'missions');
 
@@ -257,6 +285,17 @@ async function main() {
       publishPageFn,
       pushInboxFn,
     });
+
+    if (!opts.dryRun && !opts.checkForwardOnly) {
+      await fs.mkdir(stateDir, { recursive: true, mode: 0o700 });
+      await fs.writeFile(statePath, JSON.stringify({
+        missionId: record.id,
+        outcome: record.outcome,
+        topic: record.leadPlan?.topic || '',
+        escalated: Boolean(record.escalation?.escalated),
+        finishedAt: new Date().toISOString(),
+      }, null, 2) + '\n', { mode: 0o600 });
+    }
 
     if (opts.json) {
       console.log(JSON.stringify(record, null, 2));

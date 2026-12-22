@@ -984,6 +984,9 @@ export function createMissionLoop({
           ...(lastRound?.worker?.parsed?.artifacts || []).slice(0, 3),
         ].filter(Boolean).join(' | ') || `Mission ${record.id}`;
 
+        const resolvedDedupeKey = typeof dedupeKey === 'function'
+          ? String(dedupeKey(record) || '').trim() || `mission:${record.id}`
+          : (dedupeKey || `mission:${record.id}`);
         const proposalInput = {
           kind: 'finding',
           title: `[${record.outcome}] ${record.title}`.slice(0, 250),
@@ -992,7 +995,7 @@ export function createMissionLoop({
           source,
           ...(bot?.id ? { botId: bot.id } : {}),
           ...(record.page?.url ? { url: record.page.url } : {}),
-          dedupeKey: dedupeKey || `mission:${record.id}`,
+          dedupeKey: resolvedDedupeKey.slice(0, 250),
         };
         try {
           if (typeof pushInboxFn === 'function') {
