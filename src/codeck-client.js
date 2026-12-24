@@ -95,6 +95,11 @@ export const CLI_HELP = `Codeck：复用现有服务、授权和会话
   codeck page revoke ID
   codeck page delete ID
   codeck page cleanup [--folder NAME|/] [--older-than-days N] [--keep-latest N] [--dry-run]
+  codeck clipboard list
+  codeck clipboard get ID
+  codeck clipboard add (--text TEXT | --file FILE) [--title TITLE] [--pinned]
+  codeck clipboard update ID [--title TITLE] [--text TEXT | --file FILE] [--pinned]
+  codeck clipboard delete ID
 配置：~/.config/codeck/client.json（url、tokenFile、caFile），或 CODECK_URL / CODECK_TOKEN / CODECK_CA_FILE。
 可加 --json。发送不自动重试；返回 accepted 仅代表提交路径完成，不代表 Agent 收到或任务完成。`;
 
@@ -141,8 +146,8 @@ export async function runCodeck(argv, connection, { request = clientRequest, rpc
     action = 'show';
   }
   const positional = [], options = {};
-  const allowed = new Set(['layout', 'folder', 'file', 'record', 'repo', 'commit', 'evidence', 'provider', 'providers', 'fallback', 'worktree', 'cwd', 'title', 'id', 'source-key', 'session', 'purpose', 'role', 'parent', 'mission-file', 'lead', 'worker', 'critic', 'max-rounds', 'escalation', 'escalated-only', 'dry-run', 'older-than-days', 'keep-latest', 'telegram', 'revision', 'in', 'at', 'reason', 'to', 'note', 'ttl', 'out', 'kind', 'summary', 'prompt', 'bot', 'dedupe-key', 'url', 'source', 'source-session', 'allow-agy', 'refresh', 'publish', 'timeout', 'apply-soul']);
-  const booleanFlags = new Set(['allow-agy', 'refresh', 'publish', 'apply-soul', 'escalated-only', 'dry-run']);
+  const allowed = new Set(['layout', 'folder', 'file', 'record', 'repo', 'commit', 'evidence', 'provider', 'providers', 'fallback', 'worktree', 'cwd', 'title', 'id', 'source-key', 'session', 'purpose', 'role', 'parent', 'mission-file', 'lead', 'worker', 'critic', 'max-rounds', 'escalation', 'escalated-only', 'dry-run', 'older-than-days', 'keep-latest', 'text', 'pinned', 'telegram', 'revision', 'in', 'at', 'reason', 'to', 'note', 'ttl', 'out', 'kind', 'summary', 'prompt', 'bot', 'dedupe-key', 'url', 'source', 'source-session', 'allow-agy', 'refresh', 'publish', 'timeout', 'apply-soul']);
+  const booleanFlags = new Set(['allow-agy', 'refresh', 'publish', 'apply-soul', 'escalated-only', 'dry-run', 'pinned']);
   for (let i = 0; i < args.length; i++) {
     if (!args[i].startsWith('--')) { positional.push(args[i]); continue; }
     const key = args[i].slice(2);
@@ -173,6 +178,7 @@ export async function runCodeck(argv, connection, { request = clientRequest, rpc
     'inbox:dismiss': ['note'],
     'review:list': [], 'review:run': [], 'review:show': [], 'review:approve': ['id', 'apply-soul', 'note'], 'review:reject': ['id', 'note'],
     'page:list': ['folder'], 'page:read': [], 'page:export': ['out'], 'page:publish': ['layout', 'folder', 'title', 'id', 'source-key', 'session', 'revision', 'evidence'], 'page:share': ['ttl'], 'page:revoke': [], 'page:delete': [], 'page:cleanup': ['folder', 'older-than-days', 'keep-latest', 'dry-run'],
+    'clipboard:list': [], 'clipboard:get': [], 'clipboard:add': ['title', 'text', 'file', 'pinned'], 'clipboard:update': ['title', 'text', 'file', 'pinned'], 'clipboard:delete': [],
   }[area + ':' + action];
   if (!commandOptions || Object.keys(options).some(key => !commandOptions.includes(key))) throw new Error('未知命令或该命令不支持此参数');
   const name = positional[0];
@@ -476,6 +482,39 @@ export async function runCodeck(argv, connection, { request = clientRequest, rpc
     );
     return result.url ? { ...result, url: new URL(result.url, connection.url).href } : { revoked: true, id: name };
   }
+  if (area === 'clipboard') {
+    if (action === 'list') return call('/api/clipboards');
+    if (action === 'get') {
+      if (!name) throw new Error('请指定剪贴板 ID');
+      return call(`/api/clipboards/${encodeURIComponent(name)}`);
+    }
+    if (action === 'add') {
+      if (options.text && options.file) throw new Error('--text 与 --file 请只选一个');
+      const content = options.file ? await fs.readFile(options.file, 'utf8') : (options.text || '');
+      if (!content) throw new Error('新建剪贴板需要 --text 或 --file');
+      return call('/api/clipboards', 'POST', {
+        ...(options.title ? { title: options.title } : {}),
+        content,
+        ...(options.pinned ? { pinned: true } : {}),
+      });
+    }
+    if (action === 'update') {
+      if (!name) throw new Error('请指定剪贴板 ID');
+      if (options.text && options.file) throw new Error('--text 与 --file 请只选一个');
+      const patch = {};
+      if (options.title !== undefined) patch.title = options.title;
+      if (options.file) patch.content = await fs.readFile(options.file, 'utf8');
+      else if (options.text !== undefined) patch.content = options.text;
+      if (options.pinned) patch.pinned = true;
+      return call(`/api/clipboards/${encodeURIComponent(name)}`, 'PATCH', patch);
+    }
+    if (action === 'delete') {
+      if (!name) throw new Error('请指定要删除的剪贴板 ID');
+      await call(`/api/clipboards/${encodeURIComponent(name)}`, 'DELETE');
+      return { deletedClipboard: true, id: name };
+    }
+    throw new Error('未知 clipboard 命令');
+  }
   throw new Error(CLI_HELP);
 }
 
@@ -569,6 +608,13 @@ export function formatClientResult(value) {
     return (value.thread.turns || []).map(t => (t.items || []).filter(i => i.type === 'agentMessage').map(i => i.text).join('\n')).filter(Boolean).join('\n\n') || '暂无模型回复';
   }
   if (value.command) return `提交路径已返回；请读取会话核实接收和结果。commandId: ${value.command.id}`;
+  if (value.clipboards) {
+    return value.clipboards.map((c) => `${c.id}\t${c.pinned ? '★' : '-'}\t${c.title}\t${(c.content || '').length}字`).join('\n') || '暂无剪贴板条目';
+  }
+  if (value.id && typeof value.content === 'string' && Object.hasOwn(value, 'pinned')) {
+    return `${value.id}${value.pinned ? ' ★' : ''} · ${value.title}\n\n${value.content}`;
+  }
+  if (value.deletedClipboard && value.id) return `已删除剪贴板 ${value.id}`;
   if (value.deleted && value.id) return `已删除页面 ${value.id}`;
   if (Object.hasOwn(value, 'deletedCount') && Object.hasOwn(value, 'matchedCount')) {
     if (value.dryRun) {

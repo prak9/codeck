@@ -593,6 +593,11 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
 
   async function renderPagesView(hostNode, currentRevision) {
     const view = el('section', null, 'ws-pages');
+    const modeTabs = el('div', null, 'ws-inbox-filters ws-pages-tabs');
+    const pagesPane = el('div', null, 'ws-pages-pane');
+    const clipPane = el('div', null, 'ws-clip-pane');
+    clipPane.hidden = true;
+
     const toolbar = el('div', null, 'ws-inbox-toolbar');
     const summaryLine = el('p', '正在加载页面…', 'station-meta');
     const toolbarActions = el('div', null, 'station-actions');
@@ -611,15 +616,79 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
     batchBar.hidden = true;
     const cleanupPanel = el('div', null, 'ws-pages-cleanup-panel');
     cleanupPanel.hidden = true;
-    view.append(toolbar, controls, batchBar, cleanupPanel, listHost);
+    pagesPane.append(toolbar, controls, batchBar, cleanupPanel, listHost);
+
+    // System Clipboard pane (multiple durable cross-device clipboards)
+    const clipToolbar = el('div', null, 'ws-inbox-toolbar');
+    const clipSummary = el('p', '正在加载剪贴板…', 'station-meta');
+    const clipActions = el('div', null, 'station-actions');
+    clipToolbar.append(clipSummary, clipActions);
+
+    const clipSearch = el('input');
+    clipSearch.type = 'search';
+    clipSearch.placeholder = '搜索剪贴板标题或内容…';
+    clipSearch.setAttribute('aria-label', '搜索剪贴板');
+    const clipEditorHost = el('div', null, 'ws-clip-editor-host');
+    clipEditorHost.hidden = true;
+    const clipListHost = el('div', null, 'ws-clip-list');
+    clipPane.append(clipToolbar, clipSearch, clipEditorHost, clipListHost);
+
+    view.append(modeTabs, pagesPane, clipPane);
     hostNode.replaceChildren(view);
 
+    let activeTab = 'pages';
     let allPages = [];
+    let allClipboards = [];
     let selectedFolder = '__all__';
     let query = '';
+    let clipQuery = '';
     let selectMode = false;
     let showCleanup = false;
+    let editingClip = null; // null | { mode: 'create' | 'edit', item?: object }
     const selectedIds = new Set();
+
+    async function copyTextToDevice(text) {
+      if (navigator.clipboard?.writeText) {
+        try {
+          await navigator.clipboard.writeText(text);
+          return true;
+        } catch {}
+      }
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.append(ta);
+      ta.select();
+      let copied = false;
+      try { copied = document.execCommand('copy'); } catch {}
+      ta.remove();
+      return copied;
+    }
+
+    function paintTabs() {
+      const pagesBtn = el('button', `已发布页面（${allPages.length}）`, 'ws-filter-btn' + (activeTab === 'pages' ? ' active' : ''));
+      pagesBtn.type = 'button';
+      pagesBtn.setAttribute('aria-pressed', String(activeTab === 'pages'));
+      pagesBtn.onclick = () => {
+        activeTab = 'pages';
+        pagesPane.hidden = false;
+        clipPane.hidden = true;
+        paintTabs();
+      };
+      const clipBtn = el('button', `系统剪贴板（${allClipboards.length}）`, 'ws-filter-btn' + (activeTab === 'clipboards' ? ' active' : ''));
+      clipBtn.type = 'button';
+      clipBtn.setAttribute('aria-pressed', String(activeTab === 'clipboards'));
+      clipBtn.onclick = () => {
+        activeTab = 'clipboards';
+        pagesPane.hidden = true;
+        clipPane.hidden = false;
+        paintTabs();
+        paintClipboards();
+      };
+      modeTabs.replaceChildren(pagesBtn, clipBtn);
+    }
 
     function getFilteredPages() {
       const q = query.trim().toLowerCase();
@@ -890,6 +959,222 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
       }
     }
 
+    function paintClipEditor() {
+      clipEditorHost.hidden = !editingClip;
+      if (!editingClip) {
+        clipEditorHost.replaceChildren();
+        return;
+      }
+      const isEdit = editingClip.mode === 'edit' && editingClip.item;
+      const form = el('form', null, 'station-card ws-clip-editor');
+      const headingText = el('h3', isEdit ? `编辑剪贴板：${editingClip.item.title}` : '新建系统剪贴板');
+      const titleInput = document.createElement('input');
+      titleInput.type = 'text';
+      titleInput.maxLength = 120;
+      titleInput.placeholder = '标题（可选，留空自动取内容首行）';
+      titleInput.value = isEdit ? (editingClip.item.title || '') : (editingClip.draftTitle || '');
+
+      const contentInput = document.createElement('textarea');
+      contentInput.rows = 6;
+      contentInput.placeholder = '输入或粘贴要跨设备同步的内容（文本、命令、Prompt、链接、代码片段…）';
+      contentInput.value = isEdit ? (editingClip.item.content || '') : (editingClip.draftContent || '');
+
+      const footer = el('div', null, 'ws-clip-editor-footer');
+      const pinLabel = el('label', null, 'ws-deck-toggle');
+      const pinCheck = document.createElement('input');
+      pinCheck.type = 'checkbox';
+      pinCheck.checked = isEdit ? Boolean(editingClip.item.pinned) : Boolean(editingClip.draftPinned);
+      pinLabel.append(pinCheck, '置顶');
+
+      const btns = el('div', null, 'station-actions');
+      const saveBtn = el('button', isEdit ? '保存修改' : '创建剪贴板', 'station-primary');
+      saveBtn.type = 'submit';
+      const cancelBtn = button('取消', () => {
+        editingClip = null;
+        paintClipEditor();
+      });
+      btns.append(saveBtn, cancelBtn);
+      footer.append(pinLabel, btns);
+
+      form.onsubmit = async (event) => {
+        event.preventDefault();
+        const content = contentInput.value;
+        if (!content.length) {
+          alert('剪贴板内容不能为空');
+          contentInput.focus();
+          return;
+        }
+        saveBtn.disabled = true;
+        saveBtn.textContent = '保存中…';
+        try {
+          if (isEdit) {
+            await request('/api/clipboards/' + encodeURIComponent(editingClip.item.id), 'PATCH', {
+              title: titleInput.value,
+              content,
+              pinned: pinCheck.checked,
+            });
+          } else {
+            await request('/api/clipboards', 'POST', {
+              title: titleInput.value,
+              content,
+              pinned: pinCheck.checked,
+            });
+          }
+          editingClip = null;
+          paintClipEditor();
+          await loadClipboards();
+        } catch (err) {
+          alert(err.message || '保存剪贴板失败');
+          saveBtn.disabled = false;
+          saveBtn.textContent = isEdit ? '保存修改' : '创建剪贴板';
+        }
+      };
+
+      form.append(headingText, titleInput, contentInput, footer);
+      clipEditorHost.replaceChildren(form);
+      contentInput.focus();
+    }
+
+    function buildClipboardCard(item) {
+      const card = el('article', null, 'station-card ws-clip-card' + (item.pinned ? ' ws-clip-pinned' : ''));
+      const header = el('div', null, 'ws-clip-card-head');
+      const titleWrap = el('div', null, 'ws-clip-title-wrap');
+      if (item.pinned) titleWrap.append(el('span', '★ 置顶', 'ws-pill ws-pill-recommend'));
+      titleWrap.append(el('strong', item.title || '未命名剪贴板', 'ws-clip-title'));
+      const meta = el('div', null, 'ws-page-meta');
+      meta.append(el('span', `${(item.content || '').length} 字`, 'station-meta'));
+      const t = formatPageTime(item.updatedAt || item.createdAt);
+      if (t) meta.append(el('span', `更新于 ${t}`, 'station-meta'));
+      header.append(titleWrap, meta);
+
+      const preview = el('pre', item.content || '', 'ws-clip-preview');
+      preview.title = '点击展开/收起完整内容';
+      preview.onclick = () => preview.classList.toggle('expanded');
+
+      const actions = el('div', null, 'station-actions ws-clip-actions');
+      const copyBtn = el('button', '复制', 'station-primary');
+      copyBtn.type = 'button';
+      copyBtn.onclick = async () => {
+        const ok = await copyTextToDevice(item.content || '');
+        copyBtn.textContent = ok ? '已复制' : '复制失败';
+        setTimeout(() => { copyBtn.textContent = '复制'; }, 1800);
+      };
+
+      const pasteOverwriteBtn = button('用剪贴板覆盖', async () => {
+        if (!navigator.clipboard?.readText) {
+          editingClip = { mode: 'edit', item };
+          paintClipEditor();
+          return;
+        }
+        try {
+          const text = await navigator.clipboard.readText();
+          if (!text) { alert('当前设备剪贴板为空'); return; }
+          await request('/api/clipboards/' + encodeURIComponent(item.id), 'PATCH', { content: text });
+          await loadClipboards();
+        } catch (err) {
+          alert(err.message || '读取系统剪贴板失败，请点「编辑」手动粘贴');
+        }
+      });
+
+      const editBtn = button('编辑', () => {
+        editingClip = { mode: 'edit', item };
+        paintClipEditor();
+      });
+
+      const pinBtn = button(item.pinned ? '取消置顶' : '置顶', async () => {
+        try {
+          await request('/api/clipboards/' + encodeURIComponent(item.id), 'PATCH', { pinned: !item.pinned });
+          await loadClipboards();
+        } catch (err) {
+          alert(err.message || '更新置顶状态失败');
+        }
+      });
+
+      const delBtn = el('button', '删除', 'ws-page-delete-btn');
+      delBtn.type = 'button';
+      delBtn.onclick = async () => {
+        if (!window.confirm(`确认删除剪贴板「${item.title}」？`)) return;
+        delBtn.disabled = true;
+        try {
+          await request('/api/clipboards/' + encodeURIComponent(item.id), 'DELETE');
+          if (editingClip?.item?.id === item.id) {
+            editingClip = null;
+            paintClipEditor();
+          }
+          await loadClipboards();
+        } catch (err) {
+          alert(err.message || '删除失败');
+          delBtn.disabled = false;
+        }
+      };
+
+      actions.append(copyBtn, pasteOverwriteBtn, editBtn, pinBtn, delBtn);
+      card.append(header, preview, actions);
+      return card;
+    }
+
+    function paintClipToolbar() {
+      const createBtn = el('button', '＋ 新建剪贴板', 'station-primary');
+      createBtn.type = 'button';
+      createBtn.onclick = () => {
+        editingClip = { mode: 'create' };
+        paintClipEditor();
+      };
+      const pasteNewBtn = action('粘贴新建', async () => {
+        if (!navigator.clipboard?.readText) {
+          editingClip = { mode: 'create' };
+          paintClipEditor();
+          return;
+        }
+        try {
+          const text = await navigator.clipboard.readText();
+          if (!text) {
+            editingClip = { mode: 'create' };
+            paintClipEditor();
+            return;
+          }
+          await request('/api/clipboards', 'POST', { content: text });
+          await loadClipboards();
+        } catch {
+          editingClip = { mode: 'create' };
+          paintClipEditor();
+        }
+      });
+      const clearUnpinnedBtn = action('清理非置顶', async () => {
+        const unpinnedCount = allClipboards.filter(c => !c.pinned).length;
+        if (!unpinnedCount) {
+          alert('当前没有可清理的非置顶剪贴板条目。');
+          return;
+        }
+        if (!window.confirm(`确认清空 ${unpinnedCount} 条未置顶剪贴板？置顶条目会保留。`)) return;
+        await request('/api/clipboards/clear', 'POST', { keepPinned: true });
+        await loadClipboards();
+      });
+      clipActions.replaceChildren(createBtn, pasteNewBtn, clearUnpinnedBtn, action('刷新', loadClipboards));
+    }
+
+    function paintClipboards() {
+      const q = clipQuery.trim().toLowerCase();
+      const filtered = allClipboards.filter(c => !q || `${c.title || ''} ${c.content || ''}`.toLowerCase().includes(q));
+      clipSummary.textContent = allClipboards.length
+        ? (filtered.length === allClipboards.length ? `共 ${allClipboards.length} 个系统剪贴板` : `显示 ${filtered.length} / ${allClipboards.length} 个剪贴板`)
+        : '暂无系统剪贴板（点「＋ 新建剪贴板」可创建多个跨设备剪贴板）';
+      clipListHost.replaceChildren();
+      if (!filtered.length) {
+        clipListHost.append(el('p', allClipboards.length ? '没有匹配的剪贴板条目。' : '还没有剪贴板条目，点击上方「＋ 新建剪贴板」或「粘贴新建」。', 'station-empty'));
+        return;
+      }
+      for (const item of filtered) clipListHost.append(buildClipboardCard(item));
+    }
+
+    async function loadClipboards() {
+      const data = await request('/api/clipboards');
+      if (currentRevision !== revision || !view.isConnected) return;
+      allClipboards = data.clipboards || [];
+      paintTabs();
+      paintClipboards();
+    }
+
     async function loadPages() {
       const data = await request('/api/pages');
       if (currentRevision !== revision || !view.isConnected) return;
@@ -899,6 +1184,7 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
         if (!liveSet.has(id)) selectedIds.delete(id);
       }
       updatePagesBadge(allPages.length);
+      paintTabs();
       paintList();
     }
 
@@ -906,8 +1192,14 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
       query = searchInput.value;
       paintList();
     });
+    clipSearch.addEventListener('input', () => {
+      clipQuery = clipSearch.value;
+      paintClipboards();
+    });
+    paintTabs();
     paintToolbar();
-    await loadPages();
+    paintClipToolbar();
+    await Promise.all([loadPages(), loadClipboards().catch(() => {})]);
   }
 
   function paint() {

@@ -221,6 +221,33 @@
 .ws-inbox-body { display: grid; gap: 10px; margin-top: 10px; }
 
 .ws-pages { display: grid; gap: 16px; }
+.ws-pages-tabs { gap: 8px; }
+.ws-pages-pane,
+.ws-clip-pane { display: grid; gap: 14px; }
+.ws-clip-pane[hidden],
+.ws-pages-pane[hidden] { display: none; }
+.ws-clip-list { display: grid; gap: 10px; }
+.ws-clip-card { display: grid; gap: 10px; margin: 0; padding: 12px 14px; }
+.ws-clip-pinned { border-color: #2f6f52; }
+.ws-clip-card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.ws-clip-title-wrap { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.ws-clip-title { font-size: 14px; font-weight: 650; color: var(--ink); word-break: break-word; }
+.ws-clip-preview {
+  margin: 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px;
+  background: var(--surface, rgba(0, 0, 0, 0.16)); color: var(--ink);
+  font-family: "Courier New", monospace; font-size: 12.5px; line-height: 1.48;
+  white-space: pre-wrap; word-break: break-word; max-height: 140px; overflow: auto; cursor: pointer;
+}
+.ws-clip-preview.expanded { max-height: none; }
+.ws-clip-actions { justify-content: flex-end; flex-wrap: wrap; }
+.ws-clip-editor { display: grid; gap: 10px; margin: 0; padding: 14px; }
+.ws-clip-editor h3 { margin: 0; font-size: 14px; }
+.ws-clip-editor textarea {
+  width: 100%; box-sizing: border-box; padding: 10px 12px; border: 1px solid var(--line);
+  border-radius: 8px; background: var(--surface, transparent); color: var(--ink);
+  font-family: "Courier New", monospace; font-size: 13px; line-height: 1.5; resize: vertical;
+}
+.ws-clip-editor-footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 .ws-pages-controls { display: grid; gap: 10px; }
 .ws-pages-filters { flex-wrap: wrap; }
 .ws-pages-groups { display: grid; gap: 16px; }

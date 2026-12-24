@@ -23,6 +23,10 @@ codeck page share source-ID
 codeck page revoke source-ID
 codeck page delete source-ID
 codeck page cleanup --folder quant-research --older-than-days 30 --dry-run
+codeck clipboard list
+codeck clipboard add --title '常用命令' --text 'sudo systemctl restart codeck' --pinned
+codeck clipboard get clip-ID
+codeck clipboard delete clip-ID
 ```
 
 `session create --provider agy` 启动 Google Antigravity 原生终端，默认通过本机 `http://127.0.0.1:7890` 代理，使用 `--dangerously-skip-permissions` 自动批准工具操作；恢复模式使用 `--continue` 继续最近会话。普通模式可直接创建；Remote 创建或选择 AGY 时进入对话页，读取该进程绑定的用户消息与 Agent 回复，输入发往原终端。终端右上角的 `？` 和 `✓` 分别发送目标与进展问询、确认继续的提示词。AGY 支持 CLI 的 `session read` 和 `session checkpoint`，暂不支持 `session send`，首次使用在终端完成 Google 登录。

@@ -42,6 +42,7 @@ import { createTelegramSessionAdapter } from './telegram-session-adapter.js';
 import { understandTelegram } from './telegram-routing.js';
 import { createTelegramTask } from './telegram-task.js';
 import { createPageStore, mountPublishedPages } from './published-pages.js';
+import { createClipboardStore, mountClipboardRoutes } from './clipboards.js';
 import { createAgentImages } from './agent-images.js';
 import { AgentHub, AgentRegistry } from './agent-connection.js';
 import { answerSessionQuestion, capturePanes, createSession, detectWindowSizeSupport, dismissSessionCommand, interruptSession, killSession, listSessions, parseViewport, renameSession, selectSessionCommand, selectSessionModel, sendSessionMessage, submitTerminalInput, validateSessionName } from './tmux.js';
@@ -89,6 +90,7 @@ const dataDir = process.env.CODECK_DATA_DIR || path.join(os.homedir(), '.codeck'
 const checkpoints = await createCheckpoints(path.join(dataDir, 'checkpoints.json'));
 const workfiles = createWorkfiles(path.join(dataDir, 'workfiles'), { uploadRoot });
 const pageStore = createPageStore(path.join(dataDir, 'pages'));
+const clipboardStore = createClipboardStore(path.join(dataDir, 'clipboards.json'));
 const mobileReleases = createMobileReleaseService({ directory: path.join(dataDir, 'ios-releases') });
 const alwaysOnStore = new AlwaysOnStore(path.join(dataDir, 'super-agent.db'));
 const workstation = new WorkstationStore(alwaysOnStore.db);
@@ -109,9 +111,11 @@ const authRateLimiter = createAuthRateLimiter();
 app.disable('x-powered-by');
 app.use(setSecurityHeaders);
 const parseJson = express.json({ limit: '16kb' });
+const parseClipboardJson = express.json({ limit: '512kb' });
 const parsePageJson = express.json({ limit: '20mb' });
 app.use((req, res, next) => {
   if (req.method === 'POST' && ['/api/uploads/images', '/api/uploads/files'].includes(req.path)) return next();
+  if (req.path === '/api/clipboards' || req.path.startsWith('/api/clipboards/')) return parseClipboardJson(req, res, next);
   if (req.path === '/api/pages' || req.path.startsWith('/api/pages/') || req.path.startsWith('/pages/')) return parsePageJson(req, res, next);
   return parseJson(req, res, next);
 });
@@ -227,6 +231,7 @@ app.use('/api', authenticateApiRequest);
 const historySearch = createHistorySearch({ directory: path.join(process.env.CODECK_DATA_DIR || path.join(os.homedir(), '.codeck'), 'history-search') });
 mountHistoryRoutes(app, { history: historySearch, ownerOnly });
 mountWorkfiles(app, { store: workfiles, pages: pageStore, sessions: () => sessionSnapshots.get(), ownerOnly });
+mountClipboardRoutes(app, { store: clipboardStore, ownerOnly });
 mountPublishedPages(app, {
   store: pageStore,
   resolveTarget: async name => sessionTarget(await sessionSnapshots.get(), name),
