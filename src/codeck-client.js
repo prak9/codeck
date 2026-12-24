@@ -54,7 +54,7 @@ export const CLI_HELP = `Codeck：复用现有服务、授权和会话
   codeck telegram list
   codeck bot list
   codeck bot create NAME --session SESSION [--purpose TEXT] [--role lead|worker|critic] [--parent NAME_OR_ID] [--mission-file FILE.json]
-  codeck bot update NAME_OR_ID [--purpose TEXT] [--role lead|worker|critic] [--parent NAME_OR_ID|none] [--mission-file FILE.json]
+  codeck bot update NAME_OR_ID [--session SESSION] [--purpose TEXT] [--role lead|worker|critic] [--parent NAME_OR_ID|none] [--mission-file FILE.json]
   codeck bot org NAME_OR_ID
   codeck bot show NAME_OR_ID
   codeck bot soul NAME_OR_ID [--file SOUL.md]
@@ -153,7 +153,7 @@ export async function runCodeck(argv, connection, { request = clientRequest, rpc
     options[key] = value;
   }
   const commandOptions = {
-    'telegram:list': [], 'bot:list': [], 'bot:create': ['session', 'purpose', 'role', 'parent', 'mission-file'], 'bot:update': ['purpose', 'role', 'parent', 'mission-file'], 'bot:org': [], 'bot:show': [], 'bot:soul': ['file'], 'bot:soul-backups': [],
+    'telegram:list': [], 'bot:list': [], 'bot:create': ['session', 'purpose', 'role', 'parent', 'mission-file'], 'bot:update': ['session', 'purpose', 'role', 'parent', 'mission-file'], 'bot:org': [], 'bot:show': [], 'bot:soul': ['file'], 'bot:soul-backups': [],
     'bot:bind-telegram': ['telegram'], 'bot:unbind-telegram': ['telegram'],
     'session:checkpoint': ['file', 'record'], 'session:list': [], 'session:read': [], 'session:send': ['file', 'allow-agy'], 'session:create': ['provider', 'cwd', 'worktree'], 'session:handoff': ['to', 'provider', 'fallback', 'cwd', 'note'],
     'health:show': ['refresh'], 'system:health': ['refresh'],

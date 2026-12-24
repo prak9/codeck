@@ -53,6 +53,14 @@ export async function runBotCommand(call, area, action, name, options) {
     if (options.parent !== undefined) {
       patch.parentBotId = options.parent === 'none' ? null : resolveBotRef(bots, options.parent).id;
     }
+    if (options.session) {
+      const { sessions } = await call('/api/sessions');
+      const home = sessions.find(s => s.name === options.session);
+      if (!home?.agent?.id || !home.agent.kind || !Number.isSafeInteger(home.createdAt)) {
+        throw new Error('目标主会话不存在或 Agent 身份尚未就绪');
+      }
+      patch.target = { session: home.name, createdAt: home.createdAt, provider: home.agent.kind, threadId: home.agent.id };
+    }
     if (options['mission-file']) {
       patch.missionConfig = JSON.parse(await fs.readFile(options['mission-file'], 'utf8'));
     }

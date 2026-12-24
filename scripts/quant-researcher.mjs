@@ -15,6 +15,8 @@ const REQUIRED_PATHS = [path.join(os.homedir(), '.local', 'bin'), '/usr/local/bi
 const currentPathParts = String(process.env.PATH || '').split(':').filter(Boolean);
 process.env.PATH = [...new Set([...REQUIRED_PATHS, ...currentPathParts])].join(':');
 import { loadClientConnection, clientRequest } from '../src/codeck-client.js';
+import { defaultProviderRunner } from '../src/mission-loop.js';
+import { createSessionLeadRunner } from '../src/session-lead-runner.js';
 import {
   DEFAULT_PY_ROOT,
   DEFAULT_WORKTREE_ROOT,
@@ -38,6 +40,7 @@ const USAGE = `用法：node scripts/quant-researcher.mjs [options]
   --escalation POLICY        major_only（默认）| always_page | always_inbox
   --folder NAME              Codeck Pages 归档文件夹（默认 quant-research）
   --bot NAME_OR_ID           可选关联工作台 Bot 名称或 ID
+  --lead-session NAME        可选常驻主管会话名（如 quant-lead）；启用后主管立题与实验收尾回报直接在该会话内完成并可见
   --timeout SECONDS          单角色调用超时秒数（默认 900）
   --cooldown-minutes N       常规一轮结束后的最小冷却分钟数（默认 10，支持 7x24 连续推进）
   --blocker-cooldown-minutes N  遇到 HARD_BLOCKER / SKIPPED 时的防空转退避分钟数（默认 180）
@@ -63,6 +66,7 @@ function parseArgs(argv) {
     escalation: 'major_only',
     folder: 'quant-research',
     bot: null,
+    leadSession: '',
     timeoutSec: 900,
     cooldownMinutes: 10,
     blockerCooldownMinutes: 180,
@@ -96,6 +100,7 @@ function parseArgs(argv) {
     else if (arg === '--escalation') opts.escalation = argv[++i];
     else if (arg === '--folder') opts.folder = argv[++i];
     else if (arg === '--bot') opts.bot = argv[++i];
+    else if (arg === '--lead-session') opts.leadSession = argv[++i];
     else if (arg === '--timeout') opts.timeoutSec = Number(argv[++i]);
     else throw new Error(`未知参数：${arg}\n${USAGE}`);
   }
@@ -259,6 +264,34 @@ async function main() {
       } catch {}
     }
 
+    let sessionLead = null;
+    let missionRunner = undefined;
+    let onComplete = null;
+    if (connection && opts.leadSession) {
+      sessionLead = createSessionLeadRunner({
+        connection,
+        sessionName: opts.leadSession,
+      });
+      missionRunner = async (params) => {
+        if (params.role === 'lead') {
+          const res = await sessionLead.runTurn({
+            prompt: params.prompt,
+            timeoutMs: params.timeoutMs,
+            expectJson: true,
+          });
+          return { output: res.output, model: params.model || null };
+        }
+        return defaultProviderRunner(params);
+      };
+      onComplete = async (rec) => {
+        if (rec.dryRun || rec.outcome === 'DEFERRED') return;
+        await sessionLead.updateCheckpoint(rec);
+        if (Array.isArray(rec.rounds) && rec.rounds.length > 0) {
+          await sessionLead.postDebrief(rec);
+        }
+      };
+    }
+
     const record = await runQuantResearcherMission({
       pyRoot: opts.pyRoot,
       worktreeRoot: opts.worktreeRoot,
@@ -282,8 +315,10 @@ async function main() {
       ignoreHealth: opts.ignoreHealth,
       dateKey: cstDateKey(),
       healthMonitor,
+      ...(missionRunner ? { runner: missionRunner } : {}),
       publishPageFn,
       pushInboxFn,
+      onComplete,
     });
 
     if (!opts.dryRun && !opts.checkForwardOnly) {

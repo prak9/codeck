@@ -44,5 +44,5 @@ codeck mission show <mission-id>
 
 ```cron
 45 16 * * * PATH=/home/x/.local/bin:/usr/local/bin:/usr/bin:/bin HTTP_PROXY=http://127.0.0.1:7890 HTTPS_PROXY=http://127.0.0.1:7890 /usr/bin/node /data/code/codeck/scripts/quant-researcher.mjs --check-forward-only --bot quant-lead >> /data/logs/quant_forward_guard.log 2>&1 # codeck-quant-forward-guard
-*/15 * * * * PATH=/home/x/.local/bin:/usr/local/bin:/usr/bin:/bin HTTP_PROXY=http://127.0.0.1:7890 HTTPS_PROXY=http://127.0.0.1:7890 /usr/bin/node /data/code/codeck/scripts/quant-researcher.mjs --lead agy --worker agy --critic codex --critic-model gpt-6-luna --max-rounds 2 --cooldown-minutes 10 --blocker-cooldown-minutes 180 --bot quant-lead >> /data/logs/quant_researcher.log 2>&1 # codeck-quant-researcher
+*/15 * * * * PATH=/home/x/.local/bin:/usr/local/bin:/usr/bin:/bin HTTP_PROXY=http://127.0.0.1:7890 HTTPS_PROXY=http://127.0.0.1:7890 /usr/bin/node /data/code/codeck/scripts/quant-researcher.mjs --lead agy --worker agy --critic codex --critic-model gpt-6-luna --max-rounds 2 --cooldown-minutes 10 --blocker-cooldown-minutes 180 --bot quant-lead --lead-session quant-lead >> /data/logs/quant_researcher.log 2>&1 # codeck-quant-researcher
 ```

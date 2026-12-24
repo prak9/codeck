@@ -18,6 +18,7 @@ import {
   mountMissionLoopRoutes,
   readRecentMissionLedger,
 } from '../src/mission-loop.js';
+import { createSessionLeadRunner } from '../src/session-lead-runner.js';
 import { formatClientResult, runCodeck } from '../src/codeck-client.js';
 
 test('Bot org hierarchy supports lead/worker/critic roles, parent reporting, cycle detection, missionConfig, and control-plane summary', async (t) => {
@@ -437,4 +438,132 @@ test('MissionLoop keeps routine DIES silent, enforces deterministic hardVetoReas
   assert.deepEqual(extractStructuredJson('hello\n```json\n{"a":1}\n```\ntrailing'), { a: 1 });
   assert.deepEqual(extractStructuredJson('prefix {"verdict":"REJECT","n":2}'), { verdict: 'REJECT', n: 2 });
   assert.equal(extractStructuredJson('no json here'), null);
+});
+
+test('SessionLeadRunner runs Lead inside a persistent session, defers cleanly when busy, posts debrief & checkpoint, and supports Bot target rebind', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'codeck-session-lead-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+
+  const alwaysOn = new AlwaysOnStore(path.join(root, 'super-agent.db'));
+  const workstation = new WorkstationStore(alwaysOn.db);
+  t.after(() => alwaysOn.close());
+
+  // Bot target rebind preserves ID while switching to a new live session
+  const bot = workstation.createBot({
+    name: 'quant-lead',
+    purpose: '量化主管',
+    role: 'lead',
+    target: { session: 'research', createdAt: 1000, provider: 'agy', threadId: 'th-old' },
+  });
+  const rebound = workstation.updateBot(bot.id, {
+    target: { session: 'quant-lead', createdAt: 2000, provider: 'agy', threadId: 'th-new' },
+  });
+  assert.equal(rebound.id, bot.id);
+  assert.equal(rebound.target.session, 'quant-lead');
+  assert.equal(rebound.target.threadId, 'th-new');
+
+  // 1) Busy session -> defer error -> MissionLoop records DEFERRED without Inbox escalation
+  let busyState = 'working';
+  const sentMessages = [];
+  const checkpoints = [];
+  let turns = [{ id: 't1', status: 'completed', items: [{ type: 'agentMessage', text: 'init' }] }];
+
+  const sessionLead = createSessionLeadRunner({
+    connection: { url: 'https://127.0.0.1:4310', token: 'tok' },
+    sessionName: 'quant-lead',
+    pollIntervalMs: 5,
+    initialWaitMs: 5,
+    sleep: async () => {},
+    request: async (_c, endpoint, method = 'GET', body) => {
+      if (endpoint === '/api/sessions') {
+        return {
+          sessions: [{
+            name: 'quant-lead',
+            createdAt: 2000,
+            executionState: busyState,
+            hasRunningProcess: busyState === 'working',
+            agent: { kind: 'agy', id: 'th-new', cwd: root },
+          }],
+        };
+      }
+      if (endpoint.endsWith('/checkpoint') && method === 'PUT') {
+        checkpoints.push(body);
+        return { ok: true };
+      }
+      throw new Error(`unexpected request ${method} ${endpoint}`);
+    },
+    rpc: async (_c, payload) => {
+      if (payload.type === 'openThread') return { thread: { turns } };
+      if (payload.type === 'sendSessionMessage') {
+        sentMessages.push(payload.text);
+        if (sentMessages.length === 1) {
+          turns = [...turns, {
+            id: 't2',
+            status: 'completed',
+            items: [{
+              type: 'agentMessage',
+              phase: 'final_answer',
+              text: '已核查最新切片。\n```json\n{"action":"explore","topic":"session_test","hypothesis":"h","falsifier":"f","workerBrief":"w"}\n```',
+            }],
+          }];
+        } else {
+          turns = [...turns, {
+            id: 't3',
+            status: 'completed',
+            items: [{ type: 'agentMessage', phase: 'final_answer', text: '已收悉本轮结果。' }],
+          }];
+        }
+        return { submissionStatus: 'submitted' };
+      }
+      throw new Error(`unexpected rpc ${payload.type}`);
+    },
+  });
+
+  const loop = createMissionLoop({
+    directory: path.join(root, 'missions'),
+    workstation,
+    runner: async (params) => {
+      if (params.role === 'lead') {
+        const r = await sessionLead.runTurn({ prompt: params.prompt, timeoutMs: 20_000, expectJson: true });
+        return { output: r.output };
+      }
+      if (params.role === 'worker') {
+        return { output: '```json\n{"status":"dies","claimedVerdict":"DIES","summary":"样本外未过"}\n```' };
+      }
+      return { output: '```json\n{"verdict":"REJECT","summary":"确认淘汰"}\n```' };
+    },
+  });
+
+  // While busy, Lead defers without sending any message into the session!
+  const deferred = await loop.run({
+    title: '忙碌暂缓',
+    objective: '测试忙碌保护',
+    botId: bot.id,
+    leadProvider: 'agy',
+    workerProvider: 'agy',
+    criticProvider: 'codex',
+  });
+  assert.equal(deferred.outcome, 'DEFERRED');
+  assert.equal(sentMessages.length, 0);
+
+  // When idle, Lead runs inside quant-lead, Worker+Critic run isolated, then debrief & checkpoint write back!
+  busyState = 'idle';
+  const done = await loop.run({
+    title: '常驻主管测试',
+    objective: '测试常驻主管闭环',
+    botId: bot.id,
+    leadProvider: 'agy',
+    workerProvider: 'agy',
+    criticProvider: 'codex',
+    onComplete: async (rec) => {
+      await sessionLead.updateCheckpoint(rec);
+      if (rec.rounds.length > 0) await sessionLead.postDebrief(rec);
+    },
+  });
+  assert.equal(done.outcome, 'DIES');
+  assert.equal(done.rounds.length, 1);
+  assert.equal(sentMessages.length, 2, 'Lead planning + Worker/Critic debrief both visible in quant-lead session');
+  assert.match(sentMessages[1], /沙盒实验与异构 Critic 盲审回执/);
+  assert.equal(checkpoints.length, 1);
+  assert.match(checkpoints[0].text, /\[DIES\] session_test/);
 });

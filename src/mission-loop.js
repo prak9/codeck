@@ -564,6 +564,7 @@ export function createMissionLoop({
     evidenceCollector = null,
     publishPageFn = null,
     pushInboxFn = null,
+    onComplete = null,
   } = {}) {
     const bot = resolveBot(botId);
     const botMission = bot?.missionConfig && typeof bot.missionConfig === 'object' ? bot.missionConfig : {};
@@ -697,6 +698,11 @@ export function createMissionLoop({
       record.providers.lead.realized = providers.lead;
       record.providers.lead.model = res?.model || null;
     } catch (error) {
+      if (error?.defer) {
+        record.outcome = 'DEFERRED';
+        record.summary = error.message || `主管会话当前忙碌，已静默暂缓本轮`;
+        return finalizeRecord();
+      }
       record.outcome = 'HARD_BLOCKER';
       record.summary = `主管引擎（${providers.lead}）执行失败（未静默降级）：${error.message}`;
       return finalizeRecord();
@@ -1007,6 +1013,12 @@ export function createMissionLoop({
         } catch (error) {
           record.inbox = { error: error.message };
         }
+      }
+
+      if (typeof onComplete === 'function') {
+        try {
+          await onComplete(record);
+        } catch {}
       }
 
       await saveRecord(record);

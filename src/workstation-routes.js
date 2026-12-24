@@ -67,7 +67,9 @@ export function mountWorkstationRoutes(app, { store, workfiles, sessions, ownerO
     res.status(201).json(created);
   });
   route('patch', '/bots/:id', async (req, res) => {
-    const updated = store.updateBot(req.params.id, req.body || {});
+    const body = req.body || {};
+    if (body.target !== undefined) await requireLive(body.target);
+    const updated = store.updateBot(req.params.id, body);
     if (botSoulStore) await botSoulStore.syncFromBot(updated).catch(() => {});
     res.json(updated);
   });

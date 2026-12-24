@@ -258,10 +258,10 @@ export class WorkstationStore {
     return botRecord(row);
   }
 
-  updateBot(id, { purpose, instructions, role, parentBotId, missionConfig }) {
+  updateBot(id, { purpose, instructions, role, parentBotId, missionConfig, target }) {
     if (purpose === undefined && instructions === undefined && role === undefined
-      && parentBotId === undefined && missionConfig === undefined) {
-      throw workstationError(400, '请填写职责、专属偏好、角色、上级或任务配置');
+      && parentBotId === undefined && missionConfig === undefined && target === undefined) {
+      throw workstationError(400, '请填写职责、专属偏好、角色、上级、主会话或任务配置');
     }
     const existing = this.bot(id);
     if (!existing) throw workstationError(404, 'Bot 不存在');
@@ -272,8 +272,15 @@ export class WorkstationStore {
     const nextMissionJson = missionConfig === undefined
       ? JSON.stringify(existing.missionConfig || {})
       : JSON.stringify(normalizeMissionConfig(missionConfig));
-    const edited = this.db.prepare(`UPDATE workstation_bots SET purpose=?, instructions=?, role=?, parent_bot_id=?, mission_config=?
-      WHERE id=? RETURNING *`).get(nextPurpose, nextInstructions, nextRole, nextParent, nextMissionJson, id);
+    const nextTargetJson = target === undefined
+      ? JSON.stringify(existing.target)
+      : JSON.stringify(canonicalTarget(target));
+    if (target !== undefined) {
+      const conflict = this.db.prepare('SELECT id FROM workstation_bots WHERE target = ? AND id != ?').get(nextTargetJson, id);
+      if (conflict) throw workstationError(409, '此主对话已绑定其他 Bot');
+    }
+    const edited = this.db.prepare(`UPDATE workstation_bots SET purpose=?, instructions=?, role=?, parent_bot_id=?, mission_config=?, target=?
+      WHERE id=? RETURNING *`).get(nextPurpose, nextInstructions, nextRole, nextParent, nextMissionJson, nextTargetJson, id);
     if (!edited) throw workstationError(404, 'Bot 不存在');
     return botRecord(edited);
   }

@@ -418,6 +418,7 @@ export async function runQuantResearcherMission({
   statFn = undefined,
   publishPageFn = null,
   pushInboxFn = null,
+  onComplete = null,
   now = () => Date.now(),
 } = {}) {
   const missionLoop = createMissionLoop({
@@ -504,6 +505,7 @@ export async function runQuantResearcherMission({
       evidenceCollector: checkForwardOnly ? null : sandbox.collectEvidence,
       publishPageFn,
       pushInboxFn,
+      onComplete,
     });
   } finally {
     const keepWorktree = Boolean(record && ['SURVIVES', 'CRITIC_DISAGREE', 'HARD_BLOCKER'].includes(record.outcome));
