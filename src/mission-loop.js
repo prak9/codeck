@@ -685,16 +685,26 @@ export function createMissionLoop({
     });
     const leadStart = now();
     let leadRaw = '';
+    let leadStructured = null;
+    let leadExecutiveBrief = '';
     try {
       const res = await runner({
         role: 'lead',
         provider: providers.lead,
         model: models.lead,
         prompt: leadPrompt,
+        title: cleanTitle,
+        sensorSummary: record.sensor.summary,
         cwd: effectiveCwd,
         timeoutMs: boundedTimeout,
       });
       leadRaw = typeof res === 'string' ? res : String(res?.output || '');
+      leadStructured = res && typeof res === 'object' && res.structured && typeof res.structured === 'object'
+        ? res.structured
+        : null;
+      leadExecutiveBrief = res && typeof res === 'object' && typeof res.humanBrief === 'string'
+        ? res.humanBrief.trim()
+        : '';
       record.providers.lead.realized = providers.lead;
       record.providers.lead.model = res?.model || null;
     } catch (error) {
@@ -707,7 +717,7 @@ export function createMissionLoop({
       record.summary = `主管引擎（${providers.lead}）执行失败（未静默降级）：${error.message}`;
       return finalizeRecord();
     }
-    const parsedLead = extractStructuredJson(leadRaw);
+    const parsedLead = leadStructured || extractStructuredJson(leadRaw);
     if (!parsedLead || !['explore', 'escalate', 'skip'].includes(String(parsedLead.action || '').toLowerCase())) {
       record.leadPlan = { action: 'invalid', rawExcerpt: clipText(leadRaw, 800), durationMs: Math.max(0, now() - leadStart) };
       record.outcome = 'HARD_BLOCKER';
@@ -725,6 +735,7 @@ export function createMissionLoop({
       criticChecklist: Array.isArray(parsedLead.criticChecklist) ? parsedLead.criticChecklist.map((x) => String(x)) : [],
       escalationOutcome: String(parsedLead.escalationOutcome || '').trim(),
       reason: String(parsedLead.reason || '').trim(),
+      ...(leadExecutiveBrief ? { executiveBrief: clipText(leadExecutiveBrief, 2400) } : {}),
       durationMs: Math.max(0, now() - leadStart),
     };
 

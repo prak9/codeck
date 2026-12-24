@@ -1,4 +1,7 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { clientRequest } from './codeck-client.js';
 import { sessionRpc } from './session-rpc.js';
 import { sessionTarget } from './telegram-sessions.js';
@@ -33,10 +36,50 @@ function isSessionBusy(session) {
   return false;
 }
 
+function stripJsonCodeBlocks(text) {
+  return String(text || '')
+    .replace(/```(?:json)?\s*\n[\s\S]*?```/giu, '')
+    .replace(/\n{3,}/gu, '\n\n')
+    .trim();
+}
+
+async function readDecisionFile(filePath) {
+  if (!filePath) return null;
+  try {
+    const raw = await fs.readFile(filePath, 'utf8');
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+export function buildDirectorTurnPrompt({
+  title,
+  briefFile,
+  decisionFile,
+  sensorHeadline = '',
+  timeLabel = '',
+}) {
+  const lines = [
+    `【${timeLabel || '例行巡检'} · ${title}】`,
+    ...(sensorHeadline ? [`速览：${sensorHeadline}`] : []),
+    `完整传感器态势、失效切片、历史墓志铭与红线清单已整理在：${briefFile}`,
+    '',
+    '请你以**量化研究主管**的身份处理本轮巡检：',
+    `1. 按需查阅上述简报与项目现场后，把供后台调度器读取的结构化决策 JSON 直接写入文件 \`${decisionFile}\`（字段：action[explore|escalate|skip], topic, hypothesis, falsifier, editableSurface, workerBrief, criticChecklist, escalationOutcome, reason）。`,
+    '2. **在对话回复中严禁贴出任何 JSON 代码块或机器字段**——直接面向老板写一份像真实研究总监一样的中文汇报：',
+    '   - 先给一句话结论（本轮决定：派小弟做哪项实验 / 为什么按兵不动 / 哪件大事需要老板拍板）；',
+    '   - 再用 2～4 条简洁要点讲清核心判断（说人话、讲业务影响，不堆砌原始路径、mtime 或哈希墙）；',
+    '   - 最后一句明确下一步打算（派工给沙盒的验收标准，或继续盯防什么信号）。',
+  ];
+  return lines.join('\n');
+}
+
 /**
- * Run a Lead prompt inside a persistent live Codeck tmux Agent session (e.g. `quant-lead`),
- * so the owner can open that session in Web/Remote/iOS and see the Lead's complete thinking,
- * planning, and post-experiment debriefs as a continuous conversation.
+ * Run a Lead turn inside a persistent live Codeck tmux Agent session (e.g. `quant-lead`),
+ * keeping the chat strictly natural & director-like while exchanging machine-readable
+ * orchestration receipts via a sidecar JSON file (zero raw JSON in the conversation!).
  */
 export function createSessionLeadRunner({
   connection,
@@ -46,6 +89,7 @@ export function createSessionLeadRunner({
   sleep = defaultSleep,
   pollIntervalMs = 5_000,
   initialWaitMs = 5_000,
+  tempDir = path.join(os.tmpdir(), 'codeck-lead-exchange'),
   now = () => Date.now(),
 } = {}) {
   const cleanName = String(sessionName || '').trim();
@@ -58,7 +102,13 @@ export function createSessionLeadRunner({
     return { sessions, live };
   }
 
-  async function runTurn({ prompt, timeoutMs = 420_000, expectJson = false, commandPrefix = 'mission-lead' } = {}) {
+  async function runTurn({
+    prompt,
+    timeoutMs = 420_000,
+    expectJson = false,
+    decisionFile = null,
+    commandPrefix = 'mission-lead',
+  } = {}) {
     const { sessions, live } = await findLiveSession();
     if (!live || !live.agent?.id || !live.agent?.kind) {
       throw new Error(`主管会话「${cleanName}」不存在或 Agent 尚未就绪`);
@@ -88,6 +138,7 @@ export function createSessionLeadRunner({
     const deadline = now() + Math.max(10_000, Number(timeoutMs) || 420_000);
     let idleStable = 0;
     let lastText = '';
+    let lastTurnId = null;
     if (initialWaitMs > 0) await sleep(initialWaitMs);
 
     while (now() < deadline) {
@@ -99,15 +150,37 @@ export function createSessionLeadRunner({
         const turns = thread.turns || [];
         if (turns.length > beforeTurns) {
           const reply = extractLatestAgentReply(thread);
-          if (reply.text) lastText = reply.text;
+          if (reply.text) {
+            lastText = reply.text;
+            lastTurnId = reply.turnId;
+          }
           if (!busy && reply.text) {
-            const hasValidJson = !expectJson || Boolean(extractStructuredJson(reply.text));
-            if (['completed', 'failed', 'errored', 'interrupted'].includes(reply.status) && hasValidJson) {
-              return { output: reply.text, provider: target.provider, threadId: target.threadId, turnId: reply.turnId, commandId };
+            const fileDecision = decisionFile ? await readDecisionFile(decisionFile) : null;
+            const inlineDecision = expectJson && !fileDecision ? extractStructuredJson(reply.text) : null;
+            const structured = fileDecision || inlineDecision || null;
+            const ready = !expectJson || Boolean(structured);
+            if (['completed', 'failed', 'errored', 'interrupted'].includes(reply.status) && ready) {
+              return {
+                output: reply.text,
+                humanBrief: stripJsonCodeBlocks(reply.text) || reply.text,
+                structured,
+                provider: target.provider,
+                threadId: target.threadId,
+                turnId: reply.turnId,
+                commandId,
+              };
             }
             idleStable += 1;
             if (idleStable >= 2) {
-              return { output: reply.text, provider: target.provider, threadId: target.threadId, turnId: reply.turnId, commandId };
+              return {
+                output: reply.text,
+                humanBrief: stripJsonCodeBlocks(reply.text) || reply.text,
+                structured,
+                provider: target.provider,
+                threadId: target.threadId,
+                turnId: reply.turnId,
+                commandId,
+              };
             }
           } else {
             idleStable = 0;
@@ -120,24 +193,80 @@ export function createSessionLeadRunner({
     }
 
     if (lastText) {
-      return { output: lastText, provider: target.provider, threadId: target.threadId, turnId: null, commandId };
+      const fileDecision = decisionFile ? await readDecisionFile(decisionFile) : null;
+      return {
+        output: lastText,
+        humanBrief: stripJsonCodeBlocks(lastText) || lastText,
+        structured: fileDecision || (expectJson ? extractStructuredJson(lastText) : null),
+        provider: target.provider,
+        threadId: target.threadId,
+        turnId: lastTurnId,
+        commandId,
+      };
     }
     throw new Error(`等待主管会话「${cleanName}」回复超时（commandId: ${commandId}）`);
+  }
+
+  /**
+   * High-level Lead decision turn: writes the verbose sensor brief to a sidecar file,
+   * sends a clean executive prompt into the live session, and reads the machine decision
+   * back from a sidecar JSON receipt so the conversation stays 100% human & director-like.
+   */
+  async function runLeadDecision({
+    title = '例行巡检',
+    fullPrompt = '',
+    sensorHeadline = '',
+    timeoutMs = 420_000,
+  } = {}) {
+    await fs.mkdir(tempDir, { recursive: true, mode: 0o700 });
+    const token = `${Date.now().toString(36)}-${crypto.randomUUID().slice(0, 6)}`;
+    const briefFile = path.join(tempDir, `brief-${token}.md`);
+    const decisionFile = path.join(tempDir, `decision-${token}.json`);
+    await fs.writeFile(briefFile, `${String(fullPrompt || '').trim()}\n`, { mode: 0o600, encoding: 'utf8' });
+
+    const timeLabel = new Intl.DateTimeFormat('zh-CN', {
+      timeZone: 'Asia/Shanghai',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).format(new Date(now()));
+
+    const prompt = buildDirectorTurnPrompt({
+      title,
+      briefFile,
+      decisionFile,
+      sensorHeadline,
+      timeLabel,
+    });
+
+    try {
+      const res = await runTurn({
+        prompt,
+        timeoutMs,
+        expectJson: true,
+        decisionFile,
+        commandPrefix: 'mission-lead',
+      });
+      return res;
+    } finally {
+      await fs.rm(decisionFile, { force: true }).catch(() => {});
+      await fs.rm(briefFile, { force: true }).catch(() => {});
+    }
   }
 
   async function postDebrief(record, { timeoutMs = 120_000 } = {}) {
     if (!record || !Array.isArray(record.rounds) || record.rounds.length === 0) return null;
     const lastRound = record.rounds.at(-1);
     const lines = [
-      `【沙盒实验与异构 Critic 盲审回执 · ${record.id}】`,
-      `- 选题：${record.leadPlan?.topic || record.title}`,
-      `- 最终终态：${record.outcome}（共 ${record.rounds.length} 轮互审，${record.escalation?.escalated ? '已升级 Inbox' : '静默归档'}）`,
-      `- Worker（${record.providers?.worker?.realized || record.providers?.worker?.requested}）：${lastRound?.worker?.parsed?.summary || lastRound?.worker?.error || '—'}`,
-      `- Cold-Start Critic（${record.providers?.critic?.realized || record.providers?.critic?.requested}）：${lastRound?.critic?.verdict || '—'} — ${lastRound?.critic?.summary || '—'}`,
-      ...(record.page?.url ? [`- 报告页：${record.page.url}`] : []),
-      ...(record.inbox?.id ? [`- Inbox 拍板卡：${record.inbox.id}`] : []),
+      `【团队实验交卷 · ${record.leadPlan?.topic || record.title}】`,
+      `- 沙盒研究员（${record.providers?.worker?.realized || record.providers?.worker?.requested}）结果：${lastRound?.worker?.parsed?.summary || lastRound?.worker?.error || '—'}`,
+      `- 异构审稿人（${record.providers?.critic?.realized || record.providers?.critic?.requested}）裁决：${lastRound?.critic?.verdict || '—'}（${lastRound?.critic?.summary || '—'}）`,
+      `- 终态判定：${record.outcome}（共 ${record.rounds.length} 轮互审，${record.escalation?.escalated ? '已推老板 Inbox 拍板' : '已静默入账'}）`,
+      ...(record.page?.url ? [`- 完整实验报告：${record.page.url}`] : []),
       '',
-      '请用 3 句以内简短确认已收悉本轮结果，并记下对下一轮立题最关键的 1 条教训（无需再执行任何工具或脚本）。',
+      '请以量化研究主管的口吻，给老板写一段简短复盘（3～5 句、不要贴 JSON）：这次假设为什么成立或被证伪、审稿人抓到了什么关键点、以及你对下一轮研究方向的调整。',
     ];
     try {
       return await runTurn({
@@ -156,9 +285,12 @@ export function createSessionLeadRunner({
       const { sessions, live } = await findLiveSession();
       if (!live?.agent?.id) return false;
       const target = sessionTarget(sessions, cleanName, { allowAgy: true });
+      const headline = (record.leadPlan?.executiveBrief || record.summary || '')
+        .replace(/\s+/gu, ' ')
+        .trim();
       const text = [
         `[${record.outcome}] ${record.leadPlan?.topic || record.title}`,
-        record.summary || '',
+        headline,
         record.page?.url ? `Page: ${record.page.url}` : '',
         record.inbox?.id ? `Inbox: ${record.inbox.id}` : '',
       ].filter(Boolean).join(' · ').slice(0, 900);
@@ -175,6 +307,7 @@ export function createSessionLeadRunner({
   return {
     sessionName: cleanName,
     runTurn,
+    runLeadDecision,
     postDebrief,
     updateCheckpoint,
   };

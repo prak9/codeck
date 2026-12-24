@@ -563,7 +563,58 @@ test('SessionLeadRunner runs Lead inside a persistent session, defers cleanly wh
   assert.equal(done.outcome, 'DIES');
   assert.equal(done.rounds.length, 1);
   assert.equal(sentMessages.length, 2, 'Lead planning + Worker/Critic debrief both visible in quant-lead session');
-  assert.match(sentMessages[1], /沙盒实验与异构 Critic 盲审回执/);
+  assert.match(sentMessages[1], /团队实验交卷/);
   assert.equal(checkpoints.length, 1);
   assert.match(checkpoints[0].text, /\[DIES\] session_test/);
+
+  // 2) Director-style runLeadDecision: Lead writes structured JSON to sidecar file and speaks pure human prose in chat!
+  let decisionTurns = [{ id: 'd0', status: 'completed', items: [{ type: 'agentMessage', text: 'ready' }] }];
+  const directorLead = createSessionLeadRunner({
+    connection: { url: 'https://127.0.0.1:4310', token: 'tok' },
+    sessionName: 'quant-lead',
+    pollIntervalMs: 5,
+    initialWaitMs: 5,
+    tempDir: path.join(root, 'exchange'),
+    sleep: async () => {},
+    request: async (_c, endpoint) => {
+      if (endpoint === '/api/sessions') {
+        return {
+          sessions: [{
+            name: 'quant-lead',
+            createdAt: 2000,
+            executionState: 'idle',
+            hasRunningProcess: false,
+            agent: { kind: 'agy', id: 'th-new', cwd: root },
+          }],
+        };
+      }
+      return {};
+    },
+    rpc: async (_c, payload) => {
+      if (payload.type === 'openThread') return { thread: { turns: decisionTurns } };
+      if (payload.type === 'sendSessionMessage') {
+        const match = payload.text.match(/写入文件 `([^`]+)`/u);
+        assert.ok(match?.[1], 'Prompt must provide a sidecar decisionFile path');
+        await fs.writeFile(match[1], JSON.stringify({ action: 'skip', topic: 'quiet-evening', reason: '无新信号' }));
+        decisionTurns = [...decisionTurns, {
+          id: 'd1',
+          status: 'completed',
+          items: [{ type: 'agentMessage', phase: 'final_answer', text: '本轮先按兵不动，上游断供尚未恢复，继续盯防。' }],
+        }];
+        return { submissionStatus: 'submitted' };
+      }
+      throw new Error(`unexpected rpc ${payload.type}`);
+    },
+  });
+
+  const decisionRes = await directorLead.runLeadDecision({
+    title: '晚间巡检',
+    fullPrompt: 'full sensor brief',
+    sensorHeadline: 'SOTA=t3 | RED=4',
+    timeoutMs: 20_000,
+  });
+  assert.equal(decisionRes.structured.action, 'skip');
+  assert.equal(decisionRes.structured.topic, 'quiet-evening');
+  assert.doesNotMatch(decisionRes.humanBrief, /```json/);
+  assert.match(decisionRes.humanBrief, /按兵不动/);
 });

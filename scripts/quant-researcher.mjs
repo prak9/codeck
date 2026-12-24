@@ -274,12 +274,24 @@ async function main() {
       });
       missionRunner = async (params) => {
         if (params.role === 'lead') {
-          const res = await sessionLead.runTurn({
-            prompt: params.prompt,
+          const firstLine = String(params.sensorSummary || '')
+            .split('\n')
+            .filter((l) => l.trim().startsWith('- '))
+            .slice(0, 2)
+            .map((l) => l.replace(/^-\s*/, '').replace(/\*\*/g, ''))
+            .join(' | ');
+          const res = await sessionLead.runLeadDecision({
+            title: params.title || '每日量化策略探索',
+            fullPrompt: params.prompt,
+            sensorHeadline: firstLine,
             timeoutMs: params.timeoutMs,
-            expectJson: true,
           });
-          return { output: res.output, model: params.model || null };
+          return {
+            output: res.output,
+            humanBrief: res.humanBrief,
+            structured: res.structured,
+            model: params.model || null,
+          };
         }
         return defaultProviderRunner(params);
       };
