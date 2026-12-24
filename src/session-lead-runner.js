@@ -161,7 +161,7 @@ export function createSessionLeadRunner({
         record.summary || '',
         record.page?.url ? `Page: ${record.page.url}` : '',
         record.inbox?.id ? `Inbox: ${record.inbox.id}` : '',
-      ].filter(Boolean).join(' · ').slice(0, 1200);
+      ].filter(Boolean).join(' · ').slice(0, 900);
       await request(connection, `/api/sessions/${encodeURIComponent(cleanName)}/checkpoint`, 'PUT', {
         text,
         threadId: target.threadId,
