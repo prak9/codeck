@@ -57,21 +57,13 @@ async function readDecisionFile(filePath) {
 export function buildDirectorTurnPrompt({
   title,
   briefFile,
-  decisionFile,
   sensorHeadline = '',
   timeLabel = '',
 }) {
   const lines = [
     `【${timeLabel || '例行巡检'} · ${title}】`,
     ...(sensorHeadline ? [`速览：${sensorHeadline}`] : []),
-    `完整传感器态势、失效切片、历史墓志铭与红线清单已整理在：${briefFile}`,
-    '',
-    '请你以**量化研究主管**的身份处理本轮巡检：',
-    `1. 按需查阅上述简报与项目现场后，把供后台调度器读取的结构化决策 JSON 直接写入文件 \`${decisionFile}\`（字段：action[explore|escalate|skip], topic, hypothesis, falsifier, editableSurface, workerBrief, criticChecklist, escalationOutcome, reason）。`,
-    '2. **在对话回复中严禁贴出任何 JSON 代码块或机器字段**——直接面向老板写一份像真实研究总监一样的中文汇报：',
-    '   - 先给一句话结论（本轮决定：派小弟做哪项实验 / 为什么按兵不动 / 哪件大事需要老板拍板）；',
-    '   - 再用 2～4 条简洁要点讲清核心判断（说人话、讲业务影响，不堆砌原始路径、mtime 或哈希墙）；',
-    '   - 最后一句明确下一步打算（派工给沙盒的验收标准，或继续盯防什么信号）。',
+    `详细简报与后台回执路径已整理到 ${briefFile}，请你查阅后直接用自然的主管口吻跟我汇报当前判断、派工决定或下一步计划（对话里不要出现 JSON、代码字段或原始日志墙）。`,
   ];
   return lines.join('\n');
 }
@@ -222,7 +214,17 @@ export function createSessionLeadRunner({
     const token = `${Date.now().toString(36)}-${crypto.randomUUID().slice(0, 6)}`;
     const briefFile = path.join(tempDir, `brief-${token}.md`);
     const decisionFile = path.join(tempDir, `decision-${token}.json`);
-    await fs.writeFile(briefFile, `${String(fullPrompt || '').trim()}\n`, { mode: 0o600, encoding: 'utf8' });
+    const briefContent = [
+      String(fullPrompt || '').trim(),
+      '',
+      '---',
+      '## 后台回执与对话要求（仅供你执行，勿复述到对话中）',
+      `1. 请将结构化决策 JSON 静默写入文件：\`${decisionFile}\``,
+      '   字段：action("explore"|"escalate"|"skip"), topic, hypothesis, falsifier, editableSurface, workerBrief, criticChecklist(string[]), escalationOutcome("MAJOR_DISCONFIRMATION"|"HARD_BLOCKER"|""), reason',
+      '2. 对话回复完全面向老板，像真实量化研究总监那样自然、简洁地汇报（结论先行、说人话、讲判断与下一步），严禁在对话里输出任何 JSON 代码块、字段名或长日志堆砌。',
+      '',
+    ].join('\n');
+    await fs.writeFile(briefFile, briefContent, { mode: 0o600, encoding: 'utf8' });
 
     const timeLabel = new Intl.DateTimeFormat('zh-CN', {
       timeZone: 'Asia/Shanghai',
@@ -236,7 +238,6 @@ export function createSessionLeadRunner({
     const prompt = buildDirectorTurnPrompt({
       title,
       briefFile,
-      decisionFile,
       sensorHeadline,
       timeLabel,
     });

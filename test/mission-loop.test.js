@@ -593,9 +593,13 @@ test('SessionLeadRunner runs Lead inside a persistent session, defers cleanly wh
     rpc: async (_c, payload) => {
       if (payload.type === 'openThread') return { thread: { turns: decisionTurns } };
       if (payload.type === 'sendSessionMessage') {
-        const match = payload.text.match(/写入文件 `([^`]+)`/u);
-        assert.ok(match?.[1], 'Prompt must provide a sidecar decisionFile path');
-        await fs.writeFile(match[1], JSON.stringify({ action: 'skip', topic: 'quiet-evening', reason: '无新信号' }));
+        assert.doesNotMatch(payload.text, /workerBrief|criticChecklist/, 'Visible chat prompt must stay natural without schema fields');
+        const briefMatch = payload.text.match(/整理到\s+(\S+\.md)/u);
+        assert.ok(briefMatch?.[1], 'Prompt must reference sidecar briefFile');
+        const briefText = await fs.readFile(briefMatch[1], 'utf8');
+        const decMatch = briefText.match(/写入文件：`([^`]+)`/u);
+        assert.ok(decMatch?.[1], 'Brief file must carry sidecar decisionFile path');
+        await fs.writeFile(decMatch[1], JSON.stringify({ action: 'skip', topic: 'quiet-evening', reason: '无新信号' }));
         decisionTurns = [...decisionTurns, {
           id: 'd1',
           status: 'completed',
