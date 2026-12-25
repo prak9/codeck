@@ -5,6 +5,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { extractLocalImageRefs, renderMarkdownDocument } from './page-markdown.js';
 import { COUNCIL_PROVIDER_IDS, getProviderAdapter, isCouncilProvider } from './provider-registry.js';
+import { buildSiteFrameBridgeScript, renderBlackboardIndexHtml, renderBlackboardSiteHtml } from './blackboard-site.js';
 
 const execFileAsync = promisify(execFile);
 const defaultReportCss = await fs.readFile(new URL('./page-report.css', import.meta.url), 'utf8');
@@ -39,6 +40,60 @@ const DEFAULT_DISCOVERY_CANDIDATES = Object.freeze([
 const READABLE_EXTS = new Set([
   '.md', '.markdown', '.txt', '.tsv', '.csv', '.json', '.yaml', '.yml', '.toml',
 ]);
+
+const SENSITIVE_NAME_PATTERNS = [
+  /^\.env(?:\..+)?$/iu,
+  /\.(?:pem|key|p12|pfx|jks|keystore)$/iu,
+  /^id_(?:rsa|ed25519|ecdsa|dsa)(?:\.pub)?$/iu,
+  /^\.(?:npmrc|netrc|pypirc|htpasswd|pgpass)$/iu,
+  /^(?:client|auth|credentials?|secrets?)\.json$/iu,
+  /(?:^|[._-])(?:secret|secrets|credential|credentials|private[_-]?key|api[_-]?key|token|tokens|password|passwd)(?=[._-]|$).*\.(?:json|ya?ml|toml|txt|env|ini|conf)$/iu,
+];
+
+export function isSensitiveFilePath(relOrName) {
+  const base = path.basename(String(relOrName || '')).trim();
+  if (!base) return true;
+  return SENSITIVE_NAME_PATTERNS.some((re) => re.test(base));
+}
+
+export function parseFrontmatter(raw) {
+  const text = String(raw || '');
+  const match = text.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/u);
+  if (!match) return { meta: {}, body: text };
+  const block = match[1];
+  const body = text.slice(match[0].length);
+  const meta = {};
+  const lines = block.split(/\r?\n/u);
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    const kv = line.match(/^([a-zA-Z_][a-zA-Z0-9_-]*)\s*:\s*(.*)$/u);
+    if (!kv) continue;
+    const key = kv[1].toLowerCase();
+    const rawVal = kv[2].trim();
+    const unquote = (s) => s.replace(/^["']|["']$/gu, '').trim();
+    if (key === 'title' && rawVal) meta.title = unquote(rawVal).slice(0, 120);
+    else if ((key === 'weight' || key === 'order') && /^-?\d+(?:\.\d+)?$/u.test(rawVal)) meta.weight = Number(rawVal);
+    else if (key === 'status' && rawVal) meta.status = unquote(rawVal).slice(0, 32);
+    else if (key === 'date' && rawVal) meta.date = unquote(rawVal).slice(0, 32);
+    else if ((key === 'summary' || key === 'description') && rawVal) meta.summary = unquote(rawVal).slice(0, 200);
+    else if (key === 'tags') {
+      if (rawVal.startsWith('[') && rawVal.endsWith(']')) {
+        meta.tags = rawVal.slice(1, -1).split(',').map((t) => unquote(t)).filter(Boolean).slice(0, 8);
+      } else if (rawVal) {
+        meta.tags = rawVal.split(',').map((t) => unquote(t)).filter(Boolean).slice(0, 8);
+      } else {
+        const list = [];
+        while (i + 1 < lines.length && /^\s*-\s+/.test(lines[i + 1])) {
+          i += 1;
+          const item = unquote(lines[i].replace(/^\s*-\s+/, '').trim());
+          if (item) list.push(item);
+        }
+        if (list.length) meta.tags = list.slice(0, 8);
+      }
+    }
+  }
+  return { meta, body };
+}
 
 const IMAGE_MIME_BY_EXT = {
   '.png': 'image/png',
@@ -139,26 +194,32 @@ async function discoverDefaultDocPaths(realRoot) {
   return found.length ? found : ['.'];
 }
 
-async function extractMarkdownTitle(absPath, fallbackName) {
+async function extractMarkdownMeta(absPath, fallbackName) {
   let fh;
   try {
     fh = await fs.open(absPath, 'r');
-    const buf = Buffer.alloc(2048);
+    const buf = Buffer.alloc(3072);
     const { bytesRead } = await fh.read(buf, 0, buf.length, 0);
     const head = buf.subarray(0, bytesRead).toString('utf8');
-    const fm = head.match(/^---\r?\n([\s\S]*?)\r?\n---/u);
-    if (fm) {
-      const fmTitle = fm[1].match(/^title\s*:\s*["']?(.+?)["']?\s*$/mu);
-      if (fmTitle?.[1]?.trim()) return fmTitle[1].trim().slice(0, 120);
+    const { meta, body } = parseFrontmatter(head);
+    let title = meta.title || '';
+    if (!title) {
+      const h1 = body.match(/^#\s+(.+)$/mu);
+      if (h1?.[1]?.trim()) title = h1[1].replace(/[*`#]/gu, '').trim().slice(0, 120);
     }
-    const h1 = head.match(/^#\s+(.+)$/mu);
-    if (h1?.[1]?.trim()) return h1[1].replace(/[*`#]/gu, '').trim().slice(0, 120);
+    return {
+      title: title || fallbackName,
+      weight: Number.isFinite(meta.weight) ? meta.weight : null,
+      status: meta.status || '',
+      tags: Array.isArray(meta.tags) ? meta.tags : [],
+      date: meta.date || '',
+      summary: meta.summary || '',
+    };
   } catch {
-    // Fallback to filename.
+    return { title: fallbackName, weight: null, status: '', tags: [], date: '', summary: '' };
   } finally {
     await fh?.close().catch(() => {});
   }
-  return fallbackName;
 }
 
 function parseDelimitedRows(raw, delimiter) {
@@ -534,6 +595,7 @@ export function createBlackboardStore(filePath, {
       if (!isContained(realRoot, absReal)) return;
       const rel = toPosixRel(path.relative(realRoot, absReal));
       if (!rel || seen.has(rel)) return;
+      if (isSensitiveFilePath(rel)) return;
       const ext = path.extname(rel).toLowerCase();
       if (!READABLE_EXTS.has(ext)) return;
       seen.add(rel);
@@ -613,9 +675,9 @@ export function createBlackboardStore(filePath, {
     for (const item of selected) {
       const base = path.basename(item.rel);
       const isConstitution = !item.rel.includes('/') && CONSTITUTION_FILES.has(base);
-      const title = (item.ext === '.md' || item.ext === '.markdown')
-        ? await extractMarkdownTitle(item.absReal, base)
-        : base;
+      const mdMeta = (item.ext === '.md' || item.ext === '.markdown')
+        ? await extractMarkdownMeta(item.absReal, base)
+        : { title: base, weight: null, status: '', tags: [], date: '', summary: '' };
       const group = isConstitution
         ? '项目宪法'
         : (item.rel.includes('/') ? item.rel.split('/')[0] : '根目录');
@@ -623,7 +685,12 @@ export function createBlackboardStore(filePath, {
         path: item.rel,
         absPath: item.absReal,
         name: base,
-        title,
+        title: mdMeta.title,
+        weight: mdMeta.weight,
+        status: mdMeta.status,
+        tags: mdMeta.tags,
+        date: mdMeta.date,
+        summary: mdMeta.summary,
         ext: item.ext,
         group,
         isConstitution,
@@ -642,7 +709,13 @@ export function createBlackboardStore(filePath, {
     }
     const groups = [...groupMap.entries()].map(([group, files]) => ({
       group,
-      files: files.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.path.localeCompare(b.path)),
+      files: files.sort((a, b) => {
+        const aw = a.weight !== null && a.weight !== undefined;
+        const bw = b.weight !== null && b.weight !== undefined;
+        if (aw && bw && a.weight !== b.weight) return a.weight - b.weight;
+        if (aw !== bw) return aw ? -1 : 1;
+        return b.updatedAt.localeCompare(a.updatedAt) || a.path.localeCompare(b.path);
+      }),
     }));
 
     return {
@@ -672,9 +745,12 @@ export function createBlackboardStore(filePath, {
     };
   }
 
-  async function readFile(id, relPath) {
+  async function readFile(id, relPath, { forSite = false } = {}) {
     const bb = await get(id);
     const cleanRel = sanitizeRelPath(relPath);
+    if (isSensitiveFilePath(cleanRel)) {
+      throw bbError(403, '安全策略禁止通过项目黑板读取敏感凭据或密钥文件');
+    }
     const realRoot = await resolveRootDir(bb.rootPath);
     const candidate = path.resolve(realRoot, cleanRel);
     let realFile;
@@ -688,6 +764,9 @@ export function createBlackboardStore(filePath, {
     if (!isContained(realRoot, realFile)) {
       throw bbError(403, '禁止访问黑板根目录以外的文件');
     }
+    if (isSensitiveFilePath(realFile)) {
+      throw bbError(403, '安全策略禁止通过项目黑板读取敏感凭据或密钥文件');
+    }
     if (!stat.isFile()) throw bbError(400, '目标路径不是文件');
     const ext = path.extname(realFile).toLowerCase();
     if (!READABLE_EXTS.has(ext)) {
@@ -700,12 +779,17 @@ export function createBlackboardStore(filePath, {
     const raw = await fs.readFile(realFile, 'utf8');
     const updatedAt = stat.mtime.toISOString();
     let title = path.basename(cleanRel);
+    let frontmatter = {};
     let markdownForRender = raw;
     let images = {};
 
     if (ext === '.md' || ext === '.markdown') {
-      title = await extractMarkdownTitle(realFile, title);
-      images = await inlineLocalMarkdownImages(raw, realFile, realRoot);
+      const parsed = parseFrontmatter(raw);
+      frontmatter = parsed.meta;
+      markdownForRender = parsed.body;
+      const h1 = parsed.body.match(/^#\s+(.+)$/mu);
+      title = frontmatter.title || (h1?.[1] ? h1[1].replace(/[*`#]/gu, '').trim().slice(0, 120) : title);
+      images = await inlineLocalMarkdownImages(markdownForRender, realFile, realRoot);
     } else if (ext === '.tsv' || ext === '.csv') {
       markdownForRender = delimitedToMarkdown(raw, cleanRel, ext === '.tsv' ? '\t' : ',');
     } else {
@@ -713,7 +797,7 @@ export function createBlackboardStore(filePath, {
       markdownForRender = `# ${title}\n\n> 路径：\`${cleanRel}\`\n\n\`\`\`${lang}\n${raw}\n\`\`\``;
     }
 
-    const html = renderMarkdownDocument({
+    let html = renderMarkdownDocument({
       title: `${bb.name} · ${title}`,
       markdown: markdownForRender,
       images,
@@ -721,6 +805,10 @@ export function createBlackboardStore(filePath, {
       revision: cleanRel,
       updatedAt,
     });
+    if (forSite) {
+      const bridge = buildSiteFrameBridgeScript(cleanRel);
+      html = html.includes('</body>') ? html.replace('</body>', `${bridge}</body>`) : `${html}${bridge}`;
+    }
 
     const notes = (bb.notes || [])
       .filter((n) => !n.docPath || n.docPath === cleanRel)
@@ -731,13 +819,51 @@ export function createBlackboardStore(filePath, {
       path: cleanRel,
       absPath: realFile,
       title,
+      frontmatter,
       ext,
       bytes: stat.size,
+      mtimeMs: Math.round(stat.mtimeMs),
       updatedAt,
       raw,
       html,
       notes,
     };
+  }
+
+  async function watchFile(id, relPath = '') {
+    const bb = await get(id);
+    const base = {
+      id: bb.id,
+      path: '',
+      exists: false,
+      mtimeMs: 0,
+      size: 0,
+      updatedAt: null,
+      noteCount: (bb.notes || []).length,
+      bbUpdatedAt: bb.updatedAt || null,
+    };
+    if (!String(relPath || '').trim()) return base;
+    const cleanRel = sanitizeRelPath(relPath);
+    if (isSensitiveFilePath(cleanRel)) throw bbError(403, '安全策略禁止访问敏感凭据或密钥文件');
+    const realRoot = await resolveRootDir(bb.rootPath);
+    try {
+      const realFile = await fs.realpath(path.resolve(realRoot, cleanRel));
+      if (!isContained(realRoot, realFile) || isSensitiveFilePath(realFile)) {
+        throw bbError(403, '禁止访问黑板根目录以外或受保护的文件');
+      }
+      const stat = await fs.stat(realFile);
+      return {
+        ...base,
+        path: cleanRel,
+        exists: stat.isFile(),
+        mtimeMs: Math.round(stat.mtimeMs),
+        size: stat.size,
+        updatedAt: stat.mtime.toISOString(),
+      };
+    } catch (error) {
+      if (error.status) throw error;
+      return { ...base, path: cleanRel, exists: false };
+    }
   }
 
   async function renderLlmsTxt(id) {
@@ -1084,7 +1210,7 @@ export function createBlackboardStore(filePath, {
         line: snippet.line,
         excerpt: snippet.excerpt,
         updatedAt: f.updatedAt,
-        viewUrl: `/blackboards/${encodeURIComponent(bb.id)}/view?path=${encodeURIComponent(f.path)}`,
+        viewUrl: `/blackboards/${encodeURIComponent(bb.id)}/doc/${f.path.split('/').map(encodeURIComponent).join('/')}`,
         score,
       });
     }
@@ -1128,6 +1254,7 @@ export function createBlackboardStore(filePath, {
     remove,
     tree,
     readFile,
+    watchFile,
     search,
     searchAll,
     renderLlmsTxt,
@@ -1144,6 +1271,7 @@ export function mountBlackboardRoutes(app, {
   ownerOnly,
   pageAuth,
   pageStore = null,
+  listSessions = null,
   resolveTarget = null,
   sendToSession = null,
 }) {
@@ -1275,14 +1403,163 @@ export function mountBlackboardRoutes(app, {
   }));
 
   if (pageAuth) {
-    app.get('/blackboards/:id/view', pageAuth, noCache, run(async (req, res) => {
-      const file = await store.readFile(req.params.id, String(req.query.path || ''));
-      // Strict opaque-origin sandbox CSP matching /pages/:id/content security boundary.
+    const CONTENT_SANDBOX_CSP = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; frame-src 'none'; frame-ancestors 'self'; form-action 'none'; base-uri 'none'";
+
+    // Strict anti-CSRF guard for all mutating Docs Site requests (matches /pages/:id/comments security model).
+    const siteAction = (req, res, next) => {
+      if (req.get('Sec-Fetch-Site') === 'cross-site') {
+        return res.status(403).json({ error: '禁止跨站写操作' });
+      }
+      if (!req.headers.authorization && req.get('X-Codeck-Blackboard-Action') !== 'site') {
+        return res.status(403).json({ error: '缺少防 CSRF 请求头' });
+      }
+      next();
+    };
+
+    const sendSiteShell = async (req, res, initialDocPath = '') => {
+      const bb = await store.get(req.params.id);
+      const nonce = crypto.randomBytes(18).toString('base64');
       res.set({
-        'Content-Security-Policy': "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob: https:; font-src data:; media-src data: blob:; connect-src 'none'; frame-src 'none'; frame-ancestors 'self'; form-action 'none'; base-uri 'none'",
+        'Content-Security-Policy': `default-src 'none'; script-src 'nonce-${nonce}'; connect-src 'self'; style-src 'unsafe-inline'; frame-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`,
+        'X-Frame-Options': 'DENY',
+        'Referrer-Policy': 'no-referrer',
+        'X-Content-Type-Options': 'nosniff',
+      });
+      res.type('html').send(renderBlackboardSiteHtml({ blackboard: bb, initialDocPath, nonce }));
+    };
+
+    app.get('/blackboards', pageAuth, noCache, run(async (_req, res) => {
+      const list = await store.list();
+      res.set({
+        'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+        'X-Frame-Options': 'DENY',
+        'Referrer-Policy': 'no-referrer',
+        'X-Content-Type-Options': 'nosniff',
+      });
+      res.type('html').send(renderBlackboardIndexHtml(list));
+    }));
+
+    app.get('/blackboards/:id', pageAuth, noCache, run((req, res) => sendSiteShell(req, res, String(req.query.path || ''))));
+    app.get('/blackboards/:id/', pageAuth, noCache, run((req, res) => sendSiteShell(req, res, String(req.query.path || ''))));
+    app.get('/blackboards/:id/doc/*', pageAuth, noCache, run((req, res) => {
+      const docPath = String(req.params[0] || '');
+      return sendSiteShell(req, res, docPath);
+    }));
+
+    const sendSandboxedContent = run(async (req, res) => {
+      const file = await store.readFile(req.params.id, String(req.query.path || ''), {
+        forSite: req.query.site === '1',
+      });
+      res.set({
+        'Content-Security-Policy': CONTENT_SANDBOX_CSP,
         'X-Frame-Options': 'SAMEORIGIN',
+        'Referrer-Policy': 'no-referrer',
+        'X-Content-Type-Options': 'nosniff',
       });
       res.type('html').send(file.html);
+    });
+    app.get('/blackboards/:id/content', pageAuth, noCache, sendSandboxedContent);
+    app.get('/blackboards/:id/view', pageAuth, noCache, sendSandboxedContent);
+
+    app.get('/blackboards/:id/llms.txt', pageAuth, noCache, run(async (req, res) => {
+      const text = await store.renderLlmsTxt(req.params.id);
+      res.set('X-Content-Type-Options', 'nosniff');
+      res.type('text/plain; charset=utf-8').send(text);
+    }));
+
+    app.get('/blackboards/:id/raw', pageAuth, noCache, run(async (req, res) => {
+      const file = await store.readFile(req.params.id, String(req.query.path || ''));
+      res.set('X-Content-Type-Options', 'nosniff');
+      res.type('text/plain; charset=utf-8').send(file.raw);
+    }));
+
+    app.get('/blackboards/:id/data/list', pageAuth, noCache, run(async (_req, res) => {
+      res.json({ blackboards: await store.list() });
+    }));
+    app.get('/blackboards/:id/data/tree', pageAuth, noCache, run(async (req, res) => {
+      res.json(await store.tree(req.params.id));
+    }));
+    app.get('/blackboards/:id/data/search', pageAuth, noCache, run(async (req, res) => {
+      res.json(await store.search(req.params.id, String(req.query.q || ''), { limit: req.query.limit }));
+    }));
+    app.get('/blackboards/:id/data/watch', pageAuth, noCache, run(async (req, res) => {
+      res.json(await store.watchFile(req.params.id, String(req.query.path || '')));
+    }));
+    app.get('/blackboards/:id/data/anchor', pageAuth, noCache, run(async (req, res) => {
+      const prompt = await store.buildAnchorPrompt(req.params.id, {
+        docPath: String(req.query.path || ''),
+        goal: String(req.query.goal || ''),
+      });
+      res.json({ id: req.params.id, prompt });
+    }));
+    app.get('/blackboards/:id/data/sessions', pageAuth, noCache, run(async (_req, res) => {
+      const raw = typeof listSessions === 'function' ? await listSessions() : [];
+      const sessions = (raw || [])
+        .filter((s) => s?.agent?.id && s?.agent?.kind)
+        .map((s) => ({ name: s.name, provider: s.agent.kind, cwd: s.agent.cwd || s.cwd || '' }));
+      res.json({ sessions });
+    }));
+
+    app.post('/blackboards/:id/notes', pageAuth, siteAction, noCache, run(async (req, res) => {
+      const body = req.body || {};
+      const note = await store.addNote(req.params.id, {
+        docPath: body.docPath || '',
+        text: body.text,
+        kind: body.kind || 'note',
+        provider: body.provider || null,
+      });
+      res.status(201).json(note);
+    }));
+    app.delete('/blackboards/:id/notes/:noteId', pageAuth, siteAction, noCache, run(async (req, res) => {
+      await store.removeNote(req.params.id, req.params.noteId);
+      res.sendStatus(204);
+    }));
+    app.post('/blackboards/:id/review', pageAuth, siteAction, noCache, run(async (req, res) => {
+      const body = req.body || {};
+      const result = await store.runAdversarialReview(req.params.id, {
+        docPath: body.docPath || '',
+        provider: body.provider || 'codex',
+        model: body.model || '',
+        focus: body.focus || '',
+        includeDiff: Boolean(body.includeDiff),
+        timeoutMs: body.timeoutMs,
+        publishPage: Boolean(body.publishPage),
+        folder: body.folder || 'blackboard-reviews',
+        pageStore,
+      });
+      res.status(201).json(result);
+    }));
+    app.post('/blackboards/:id/dispatch', pageAuth, siteAction, noCache, run(async (req, res) => {
+      if (typeof resolveTarget !== 'function' || typeof sendToSession !== 'function') {
+        throw bbError(501, '当前服务未启用会话派发通道');
+      }
+      const body = req.body || {};
+      const sessionName = String(body.session || '').trim();
+      if (!sessionName) throw bbError(400, '请指定目标会话名（session）');
+      const built = await store.buildDispatchPrompt(req.params.id, {
+        docPath: body.docPath || '',
+        noteId: body.noteId || '',
+        instruction: body.instruction || '',
+      });
+      let target;
+      try {
+        target = await resolveTarget(sessionName);
+      } catch (error) {
+        throw bbError(400, error.message || `无法解析会话：${sessionName}`);
+      }
+      const commandId = `bb-${crypto.randomUUID().slice(0, 12)}`;
+      const delivery = await sendToSession(target, built.prompt, commandId);
+      res.status(201).json({
+        dispatched: true,
+        blackboardId: built.blackboardId,
+        docPath: built.docPath,
+        noteId: built.noteId,
+        session: target.tmuxSession || sessionName,
+        provider: target.provider || null,
+        commandId,
+        delivery: delivery || null,
+        promptPreview: built.prompt.slice(0, 400),
+      });
     }));
   }
 }

@@ -118,7 +118,7 @@ const parseClipboardJson = express.json({ limit: '512kb' });
 const parsePageJson = express.json({ limit: '20mb' });
 app.use((req, res, next) => {
   if (req.method === 'POST' && ['/api/uploads/images', '/api/uploads/files'].includes(req.path)) return next();
-  if (req.path === '/api/clipboards' || req.path.startsWith('/api/clipboards/') || req.path === '/api/blackboards' || req.path.startsWith('/api/blackboards/')) return parseClipboardJson(req, res, next);
+  if (req.path === '/api/clipboards' || req.path.startsWith('/api/clipboards/') || req.path === '/api/blackboards' || req.path.startsWith('/api/blackboards/') || req.path.startsWith('/blackboards/')) return parseClipboardJson(req, res, next);
   if (req.path === '/api/pages' || req.path.startsWith('/api/pages/') || req.path.startsWith('/pages/')) return parsePageJson(req, res, next);
   return parseJson(req, res, next);
 });
@@ -257,6 +257,7 @@ mountBlackboardRoutes(app, {
   ownerOnly,
   pageAuth,
   pageStore,
+  listSessions: () => sessionSnapshots.get(),
   resolveTarget: async (name) => sessionTarget(await sessionSnapshots.get(), name, { allowAgy: true }),
   sendToSession: (target, text, commandId) => sessionRpc(
     { url: `https://127.0.0.1:${port}`, token: accessToken, ca: String(tls.cert) },

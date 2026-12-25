@@ -1610,7 +1610,7 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
             itemBtn.type = 'button';
             itemBtn.title = f.path;
             itemBtn.append(el('span', f.title || f.name, 'ws-bb-file-title'));
-            const sub = el('span', f.path + (f.noteCount ? ` · ${f.noteCount}注` : ''), 'ws-bb-file-sub');
+            const sub = el('span', f.path + (f.status ? ` · [${f.status}]` : '') + (f.noteCount ? ` · ${f.noteCount}注` : ''), 'ws-bb-file-sub');
             itemBtn.append(sub);
             itemBtn.onclick = () => void loadBlackboardFile(selectedBbId, f.path);
             ul.append(itemBtn);
@@ -1641,8 +1641,8 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
         docTitleBox.append(docMeta);
 
         const docBtns = el('div', null, 'station-actions');
-        const fullLink = el('a', '全屏阅读', 'station-primary ws-page-open');
-        fullLink.href = `/blackboards/${encodeURIComponent(selectedBbId)}/view?path=${encodeURIComponent(activeBbFile.path)}`;
+        const fullLink = el('a', '文档站阅读 ↗', 'station-primary ws-page-open');
+        fullLink.href = `/blackboards/${encodeURIComponent(selectedBbId)}/doc/${activeBbFile.path.split('/').map(encodeURIComponent).join('/')}`;
         fullLink.target = '_blank';
         fullLink.rel = 'noopener';
 
@@ -1794,6 +1794,10 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
         info.append(titleRow, el('span', currentBb.rootPath + (currentBb.description ? ` · ${currentBb.description}` : ''), 'station-meta'));
 
         const acts = el('div', null, 'station-actions');
+        const siteLink = el('a', '打开文档站 ↗', 'station-primary ws-page-open');
+        siteLink.href = `/blackboards/${encodeURIComponent(currentBb.id)}/`;
+        siteLink.target = '_blank';
+        siteLink.rel = 'noopener';
         const copyLlmsBtn = button('复制 llms.txt', async () => {
           copyLlmsBtn.disabled = true;
           try {
@@ -1838,7 +1842,7 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
           paintBbReviewPanel();
           await loadBlackboards();
         };
-        acts.append(copyLlmsBtn, copyAnchorBtn, reviewBtn, removeBtn);
+        acts.append(siteLink, copyLlmsBtn, copyAnchorBtn, reviewBtn, removeBtn);
         bar.append(info, acts);
         bbHeaderHost.append(bar);
       }

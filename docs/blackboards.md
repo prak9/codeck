@@ -4,16 +4,16 @@
 
 ## 核心能力
 
-1. **零拷贝只读挂载与安全边界**
-   - 挂载配置与人类侧栏批注全部存储在 `~/.codeck/blackboards.json`，**绝不往你的项目 Git 仓库写入隐藏目录或污染工作区**。
-   - 所有目录遍历和文件读取均通过 `fs.realpath()` 做根目录严格约束，阻断 `..` 路径穿越与越界符号链接；网页全屏视图 `/blackboards/:id/view` 与 Pages 共用不透明源沙盒 CSP（`sandbox allow-scripts`）。
-2. **原生渲染与实时浏览（Web & 手机 Remote）**
-   - 在 **Pages → 项目黑板** 页签中直接浏览项目宪法、文档树、Markdown（自动内联本地相对路径图片、告警块、悬浮目录与明暗主题）以及宽表数据账本（`.tsv` / `.csv` 自动转为可横向滚动表格）。
+1. **内置全屏实时文档站（`/blackboards/:id/`）**
+   - 无需外挂 Hugo/Oink，挂载即可获得完整独立文档站：左栏多级折叠目录 + 正文搜索（快捷键 `/`）、中栏面包屑 + 上/下一篇 + 站内相对 `.md` 链接原生跳转、右栏批注/对抗 Review/派发抽屉，支持 YAML frontmatter（`title / weight / status / tags / date`）与类 `hugo serve` 的实时热刷新（文档落盘自动更新）。
+2. **五层纵深安全边界**
+   - **双层不透明源沙盒防 XSS**：外层文档站壳锁定 `script-src 'nonce-...'` 且绝不拼接 Markdown HTML；正文帧 `/blackboards/:id/content` 运行在 `sandbox allow-scripts` 不透明源（`connect-src 'none'`、`img-src data: blob:`），无法访问父页 DOM/Cookie/API，也不能通过外链图片回传数据。
+   - **严格只读与敏感文件硬屏蔽**：所有目录和文件经 `fs.realpath()` 根目录隔离，强制屏蔽 `.env* / *.pem / *.key / id_rsa* / secrets.* / credentials.json / client.json` 等凭据文件；批注存于 `~/.codeck/blackboards.json`，绝不污染业务 Git 仓库。
+   - **防 CSRF 与只读沙盒盲审**：文档站写操作强制校验 `Sec-Fetch-Site !== 'cross-site'` + `X-Codeck-Blackboard-Action: site`；冷启动对抗 Review 强制在只读沙盒执行；派发到会话必须人工显式确认。
 3. **自动 `llms.txt` 与黑板锚定交接（Blackboard-Anchored Handoff）**
-   - 一键复制 `llms.txt` 全量索引或精简交接锚点 Prompt，包含项目宪法路径、聚焦文档与近期人工批注。
-   - 执行跨引擎交接 `codeck session handoff` 时，若指定 `--blackboard <ID>`（或当前会话 `cwd` 命中已挂载黑板），交接单会自动锚定项目公共黑板。
-4. **一键冷启动异构对抗 Review**
-   - 无需配置复杂 Bot 组织，直接针对某份 Spec/ADR 或项目总览唤起零上下文只读异构模型（`codex` / `claude` / `agy` / `qodercli`）独立挑刺，支持附带当前 `git diff` 并同步发布为 Codeck Page。
+   - 独立提供 `/blackboards/:id/llms.txt` 与 `/blackboards/:id/raw?path=...`，一键复制交接锚点 Prompt；执行 `codeck session handoff` 时自动按目录匹配或 `--blackboard` 显式锚定。
+4. **一键冷启动异构对抗 Review 与派发到活会话**
+   - 直接针对某份 Spec/ADR 或整站总览唤起零上下文只读异构模型（`codex` / `claude` / `agy` / `qodercli`）独立挑刺，并可一键派发给活 Agent 会话落地修改。
 
 ## 常用 CLI 命令
 

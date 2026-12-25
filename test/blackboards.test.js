@@ -405,4 +405,135 @@ test('Blackboard dispatch-to-session, handoff opt-out (none), control-plane summ
   assert.match(remoteHtml, /id="handoffBlackboardSelect"/);
   assert.match(wsJs, /派发到会话/);
   assert.match(wsJs, /\/dispatch/);
+  assert.match(wsJs, /打开文档站/);
+});
+
+test('Built-in Docs Site enforces 5-layer security (secret blocklist, dual sandbox CSP, anti-CSRF), parses frontmatter weight/status, and supports live watch', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'codeck-bb-site-sec-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+
+  const repoDir = path.join(root, 'sec-repo');
+  await fs.mkdir(path.join(repoDir, 'spec'), { recursive: true });
+  await fs.writeFile(path.join(repoDir, 'AGENTS.md'), '# Sec Repo Constitution\n');
+  // Legitimate docs with frontmatter weight/status/tags + relative link
+  await fs.writeFile(
+    path.join(repoDir, 'spec', 'b-second.md'),
+    '---\ntitle: 第二篇设计\nweight: 20\nstatus: draft\ntags: [api, security]\n---\n# 正文标题\n\n回到 [第一篇](a-first.md)\n',
+  );
+  await fs.writeFile(
+    path.join(repoDir, 'spec', 'a-first.md'),
+    '---\ntitle: 第一篇总纲\nweight: 10\nstatus: accepted\ntags:\n  - core\n  - architecture\n---\n# 总纲\n\n<script>window.pwned=1</script>安全说明。\n',
+  );
+  // Sensitive credential/secret files that MUST be blocked everywhere
+  await fs.writeFile(path.join(repoDir, '.env'), 'SECRET_TOKEN=leaked_env_value\n');
+  await fs.writeFile(path.join(repoDir, 'spec', '.env.prod'), 'DB_PASS=leaked_prod\n');
+  await fs.writeFile(path.join(repoDir, 'spec', 'secrets.json'), '{"api_key":"leaked_json"}\n');
+  await fs.writeFile(path.join(repoDir, 'spec', 'api_token.txt'), 'leaked_token_txt\n');
+  await fs.writeFile(path.join(repoDir, 'spec', 'server.key'), '-----BEGIN PRIVATE KEY-----\n');
+  await fs.writeFile(path.join(repoDir, 'spec', 'credentials.json'), '{"password":"leaked"}\n');
+
+  const store = createBlackboardStore(path.join(root, 'blackboards.json'));
+  const bb = await store.create({ name: 'SecRepo', rootPath: repoDir, docPaths: ['AGENTS.md', 'spec'] });
+
+  const app = express();
+  app.use(express.json());
+  const ownerOnly = (req, res, next) => (req.headers.authorization === 'Bearer owner' ? next() : res.status(403).json({ error: 'forbidden' }));
+  // Simulate cookie-authenticated browser session (no Authorization header) OR Bearer owner token
+  const pageAuth = (req, res, next) => {
+    if (req.headers.authorization === 'Bearer owner' || req.headers.cookie === 'codeck_web_session=valid') return next();
+    return res.status(401).json({ error: 'unauthorized' });
+  };
+  mountBlackboardRoutes(app, {
+    store,
+    ownerOnly,
+    pageAuth,
+    listSessions: async () => [{ name: 'codeck', agent: { kind: 'agy', id: 'th-1', cwd: repoDir } }],
+  });
+
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const cookieHeaders = { Cookie: 'codeck_web_session=valid' };
+
+  // 1. Auth enforced on Docs Site routes
+  assert.equal((await fetch(`${base}/blackboards/${bb.id}/`)).status, 401);
+  assert.equal((await fetch(`${base}/blackboards/${bb.id}/content?path=AGENTS.md`)).status, 401);
+
+  // 2. Sensitive files never appear in tree, search, or llms.txt, and direct reads return 403
+  const tree = await (await fetch(`${base}/blackboards/${bb.id}/data/tree`, { headers: cookieHeaders })).json();
+  const paths = tree.files.map((f) => f.path);
+  assert.deepEqual(paths, ['AGENTS.md', 'spec/a-first.md', 'spec/b-second.md'], 'weight 10 must sort before weight 20 and all secret files must be excluded');
+  const firstMeta = tree.files.find((f) => f.path === 'spec/a-first.md');
+  assert.equal(firstMeta.title, '第一篇总纲');
+  assert.equal(firstMeta.status, 'accepted');
+  assert.deepEqual(firstMeta.tags, ['core', 'architecture']);
+
+  for (const secretPath of ['.env', 'spec/.env.prod', 'spec/secrets.json', 'spec/api_token.txt', 'spec/server.key', 'spec/credentials.json']) {
+    assert.equal((await fetch(`${base}/blackboards/${bb.id}/content?path=${encodeURIComponent(secretPath)}`, { headers: cookieHeaders })).status, 403, `content must block ${secretPath}`);
+    assert.equal((await fetch(`${base}/blackboards/${bb.id}/raw?path=${encodeURIComponent(secretPath)}`, { headers: cookieHeaders })).status, 403, `raw must block ${secretPath}`);
+    assert.equal((await fetch(`${base}/blackboards/${bb.id}/data/watch?path=${encodeURIComponent(secretPath)}`, { headers: cookieHeaders })).status, 403, `watch must block ${secretPath}`);
+  }
+  const secretSearch = await (await fetch(`${base}/blackboards/${bb.id}/data/search?q=leaked`, { headers: cookieHeaders })).json();
+  assert.equal(secretSearch.results.length, 0, 'search must never leak content from blocked secret files');
+
+  // 3. Outer Docs Site shell has strict nonce CSP & frame-ancestors none; never injects raw markdown HTML
+  const siteRes = await fetch(`${base}/blackboards/${bb.id}/doc/spec/a-first.md`, { headers: cookieHeaders });
+  assert.equal(siteRes.status, 200);
+  const siteCsp = siteRes.headers.get('content-security-policy') || '';
+  assert.match(siteCsp, /script-src 'nonce-[A-Za-z0-9+/=]+'/);
+  assert.match(siteCsp, /frame-ancestors 'none'/);
+  assert.equal(siteRes.headers.get('x-frame-options'), 'DENY');
+  assert.match(siteRes.headers.get('cache-control') || '', /no-store/);
+  const siteHtml = await siteRes.text();
+  assert.match(siteHtml, /sandbox="allow-scripts"/);
+  assert.doesNotMatch(siteHtml, /window\.pwned/, 'untrusted markdown content must never be embedded in outer site shell DOM');
+
+  // 4. Inner content frame has strict opaque-origin sandbox CSP (connect-src none, no external https img-src), strips frontmatter, and embeds relative-link bridge
+  const contentRes = await fetch(`${base}/blackboards/${bb.id}/content?path=spec/a-first.md&site=1`, { headers: cookieHeaders });
+  assert.equal(contentRes.status, 200);
+  const contentCsp = contentRes.headers.get('content-security-policy') || '';
+  assert.match(contentCsp, /sandbox allow-scripts/);
+  assert.match(contentCsp, /connect-src 'none'/);
+  assert.match(contentCsp, /img-src data: blob:;/);
+  const contentHtml = await contentRes.text();
+  assert.match(contentHtml, /codeck-bb-nav/, 'site=1 content must include relative link navigation bridge');
+  assert.doesNotMatch(contentHtml, /weight:\s*10/, 'YAML frontmatter must be stripped from rendered article body');
+
+  // 5. Anti-CSRF protection on cookie-authenticated mutations
+  const missingCsrf = await fetch(`${base}/blackboards/${bb.id}/notes`, {
+    method: 'POST',
+    headers: { ...cookieHeaders, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ docPath: 'spec/a-first.md', text: 'evil csrf' }),
+  });
+  assert.equal(missingCsrf.status, 403, 'cookie mutation without X-Codeck-Blackboard-Action header must be rejected');
+
+  const crossSite = await fetch(`${base}/blackboards/${bb.id}/notes`, {
+    method: 'POST',
+    headers: { ...cookieHeaders, 'Content-Type': 'application/json', 'X-Codeck-Blackboard-Action': 'site', 'Sec-Fetch-Site': 'cross-site' },
+    body: JSON.stringify({ docPath: 'spec/a-first.md', text: 'cross site csrf' }),
+  });
+  assert.equal(crossSite.status, 403, 'cross-site mutation must be rejected');
+
+  const validNote = await fetch(`${base}/blackboards/${bb.id}/notes`, {
+    method: 'POST',
+    headers: { ...cookieHeaders, 'Content-Type': 'application/json', 'X-Codeck-Blackboard-Action': 'site', 'Sec-Fetch-Site': 'same-origin' },
+    body: JSON.stringify({ docPath: 'spec/a-first.md', text: '合法站内批注' }),
+  });
+  assert.equal(validNote.status, 201);
+
+  // 6. Live reload watch detects file modification on disk
+  const watchBefore = await (await fetch(`${base}/blackboards/${bb.id}/data/watch?path=spec/a-first.md`, { headers: cookieHeaders })).json();
+  await new Promise((r) => setTimeout(r, 25));
+  await fs.appendFile(path.join(repoDir, 'spec', 'a-first.md'), '\n新增一行热更新内容。\n');
+  const watchAfter = await (await fetch(`${base}/blackboards/${bb.id}/data/watch?path=spec/a-first.md`, { headers: cookieHeaders })).json();
+  assert.ok(watchAfter.size > watchBefore.size, 'watch endpoint must reflect updated file size/mtime immediately');
+
+  // 7. Index page, llms.txt, raw text, and sessions list work cleanly under pageAuth
+  assert.equal((await fetch(`${base}/blackboards`, { headers: cookieHeaders })).status, 200);
+  const rawRes = await fetch(`${base}/blackboards/${bb.id}/raw?path=spec/a-first.md`, { headers: cookieHeaders });
+  assert.equal(rawRes.status, 200);
+  assert.match(rawRes.headers.get('content-type') || '', /text\/plain/);
+  const sessRes = await (await fetch(`${base}/blackboards/${bb.id}/data/sessions`, { headers: cookieHeaders })).json();
+  assert.equal(sessRes.sessions[0].name, 'codeck');
 });

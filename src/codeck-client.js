@@ -743,7 +743,7 @@ export function formatClientResult(value) {
   if (value.deletedClipboard && value.id) return `已删除剪贴板 ${value.id}`;
   if (value.deletedBlackboard && value.id) return `已移除项目黑板 ${value.id}`;
   if (value.blackboards) {
-    return value.blackboards.map((b) => `${b.id}\t${b.name}\t${b.rootPath}\t批注:${b.noteCount || 0}`).join('\n') || '暂无已挂载的项目黑板';
+    return value.blackboards.map((b) => `${b.id}\t${b.name}\t${b.rootPath}\t批注:${b.noteCount || 0}\t/blackboards/${b.id}/`).join('\n') || '暂无已挂载的项目黑板';
   }
   if (typeof value.llmsTxt === 'string') return value.llmsTxt.trimEnd();
   if (value.id && typeof value.prompt === 'string' && !value.proposal) return value.prompt;
