@@ -7,11 +7,13 @@ import { promisify } from 'node:util';
 const exec = promisify(execFile);
 export function historyRoots(env = process.env) {
   const codex = env.CODEX_HOME || path.join(os.homedir(), '.codex');
+  const agyHome = env.AGY_HOME || path.join(os.homedir(), '.gemini', 'antigravity-cli');
   return [
     { provider: 'codex', directory: path.join(codex, 'sessions') },
     { provider: 'codex', directory: path.join(codex, 'archived_sessions') },
     { provider: 'claude', directory: path.join(env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'projects') },
     { provider: 'qodercli', directory: path.join(env.QODER_CONFIG_DIR || path.join(env.QODER_CLI_HOME || os.homedir(), env.QODER_CONFIG_DIR_NAME || '.qoder'), 'projects') },
+    { provider: 'agy', directory: path.join(agyHome, 'brain') },
   ];
 }
 export function createHistorySearch({ directory, roots = historyRoots() }) {
@@ -45,8 +47,9 @@ export function createHistorySearch({ directory, roots = historyRoots() }) {
   return {
     search: (query, options) => call('search', { query, options }),
     context: id => call('context', { id }),
+    stats: () => call('stats', {}),
     async link({ provider, threadId, repo, commit }) {
-      if (!['codex', 'claude', 'qodercli'].includes(provider) || typeof threadId !== 'string' || !threadId || threadId.length > 256
+      if (!['codex', 'claude', 'qodercli', 'agy'].includes(provider) || typeof threadId !== 'string' || !threadId || threadId.length > 256
         || !path.isAbsolute(repo || '') || !/^[0-9a-f]{7,40}$/i.test(commit || '')) throw new Error('请提供 provider、threadId、项目绝对路径和提交 SHA');
       const { stdout: top } = await exec('git', ['-C', repo, 'rev-parse', '--show-toplevel'], { timeout: 5000 });
       const actual = await fs.realpath(top.trim());

@@ -44,6 +44,7 @@ import { createTelegramTask } from './telegram-task.js';
 import { createPageStore, mountPublishedPages } from './published-pages.js';
 import { createClipboardStore, mountClipboardRoutes } from './clipboards.js';
 import { createBlackboardStore, mountBlackboardRoutes } from './blackboards.js';
+import { createContextHub, mountContextRoutes } from './context-search.js';
 import { createAgentImages } from './agent-images.js';
 import { AgentHub, AgentRegistry } from './agent-connection.js';
 import { answerSessionQuestion, capturePanes, createSession, detectWindowSizeSupport, dismissSessionCommand, interruptSession, killSession, listSessions, parseViewport, renameSession, selectSessionCommand, selectSessionModel, sendSessionMessage, submitTerminalInput, validateSessionName } from './tmux.js';
@@ -232,6 +233,16 @@ app.post('/api/web-logout', (_req, res) => {
 app.use('/api', authenticateApiRequest);
 const historySearch = createHistorySearch({ directory: path.join(process.env.CODECK_DATA_DIR || path.join(os.homedir(), '.codeck'), 'history-search') });
 mountHistoryRoutes(app, { history: historySearch, ownerOnly });
+const contextHub = createContextHub({
+  historySearch,
+  blackboardStore,
+  pageStore,
+  clipboardStore,
+  botSoulStore,
+  workstation,
+  legacyMemoryStore: alwaysOnMemory,
+});
+mountContextRoutes(app, { contextHub, ownerOnly });
 mountWorkfiles(app, { store: workfiles, pages: pageStore, sessions: () => sessionSnapshots.get(), ownerOnly });
 const pageAuth = (req, res, next) => {
   if (req.headers.authorization) return authenticateApiRequest(req, res, () => ownerOnly(req, res, next));

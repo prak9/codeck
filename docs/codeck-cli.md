@@ -52,11 +52,17 @@ codeck bot soul-backups codeckbot
 # 跨引擎热交接（支持显式 --fallback 与项目黑板锚定，绝不静默降级）
 codeck session handoff research --provider codex --fallback claude,qodercli --blackboard bb-py --doc RESEARCH.md --note "切到 Codex 跑回归"
 
-# 项目公共黑板（零拷贝挂载本地文档、llms.txt 索引、侧栏批注与冷启动异构对抗 Review）
+# 项目公共黑板（零拷贝挂载本地文档、正文搜索、llms.txt、侧栏批注与冷启动异构对抗 Review）
 codeck blackboard add Codeck --root /data/code/codeck --desc "Codeck 架构与文档黑板"
+codeck blackboard search bb-codeck --text "realpath"
 codeck blackboard llms bb-codeck
 codeck blackboard review bb-codeck --path docs/blackboards.md --provider codex --diff --publish
 codeck blackboard dispatch bb-codeck --session codeck --path docs/blackboards.md --text "核实并补齐单测"
+
+# 统一跨库上下文检索（横跨 AGY/Codex/Claude/QoderCLI 历史、黑板正文与批注、Pages、剪贴板、Bot SOUL）
+codeck context search "Blackboard"
+codeck context search "RESEARCH" --scope blackboard
+codeck context overview
 
 # 查看本机健康状态（CPU/内存/僵尸 pane/孤立 worktree/CLI 可用性）
 codeck health --refresh

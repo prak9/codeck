@@ -7,7 +7,7 @@
 | 分层 | 核心模块 | 职责与边界 |
 | :--- | :--- | :--- |
 | **原生会话附着层** | `src/tmux.js`, `src/agents.js`, `src/provider-registry.js`, `src/agent-connection.js`, `src/terminal-connection.js`, `src/session-handoff.js`, `src/session-checkpoints.js`, `src/workfiles.js` | 直接附着宿主机真实 `tmux` 与原生 CLI（AGY / Codex / Claude / QoderCLI）；统一 Provider 契约；跨引擎显式 Handoff（支持项目黑板锚定）；工作文件与进度便签。 |
-| **白盒黑板与交付面** | `src/blackboards.js`, `src/published-pages.js`, `src/page-markdown.js`, `src/clipboards.js` | **Pages** 承载三块轻资产：已发布只读页面（含分享/批注/清理）、零拷贝项目公共黑板（直读本地 Markdown/TSV + `llms.txt` + 侧栏批注 + 冷启动对抗 Review + 一键派发到活会话）、多条目跨设备系统剪贴板。 |
+| **白盒黑板与交付面** | `src/blackboards.js`, `src/context-search.js`, `src/history-search.js`, `src/history-index.js`, `src/published-pages.js`, `src/page-markdown.js`, `src/clipboards.js` | **统一白盒上下文库**：项目公共黑板（零拷贝直读 Markdown/TSV + 正文全文检索 + `llms.txt` + 侧栏批注 + 冷启动对抗 Review + 一键派发到活会话）、跨引擎历史全文索引（AGY + Codex + Claude + QoderCLI）、已发布页面、多条目系统剪贴板、Bot `SOUL.md`，统一由 `GET /api/context/search` 与 `GET /api/context/overview` 收口检索与盘点。 |
 | **工作台与异步闭环** | `src/workstation-store.js`, `src/workstation-inbox.js`, `src/workstation-routes.js`, `src/workstation-actions.js`, `src/workstation-automations.js`, `src/bot-soul.js`, `src/mission-loop.js`, `src/mission-pack.js`, `src/session-lead-runner.js`, `src/decision-council.js`, `src/control-plane.js`, `src/node-health.js` | Bot 组织层级（`lead/worker/critic` + 白盒 `SOUL.md`）、高信噪比 Inbox 决策流、按需多引擎会诊、按实例配置的 Mission Packs（`~/.codeck/mission-packs/`）与节点过载守卫。 |
 | **接入与通道层** | `src/server.js`, `src/codeck-client.js`, `src/telegram-*.js`, `src/mobile-releases.js`, `public/app.js`, `public/remote.js`, `public/workstation.js` | HTTPS + Token / Web Session 鉴权、CLI 客户端、Telegram 双向路由、桌面终端 Web 与移动端 Remote UI。 |
 

@@ -61,9 +61,11 @@ export const CLI_HELP = `Codeck：复用现有服务、授权和会话
   codeck bot soul-backups NAME_OR_ID
   codeck bot bind-telegram NAME_OR_ID --telegram @USERNAME_OR_ID
   codeck bot unbind-telegram NAME_OR_ID --telegram @USERNAME_OR_ID
-  codeck history search QUERY [--provider codex]
+  codeck history search QUERY [--provider agy|codex|claude|qodercli]
   codeck history context ID
   codeck history link SESSION --repo /project --commit SHA
+  codeck context search QUERY [--scope all|history|blackboard|page|clipboard|soul] [--provider agy|codex|claude|qodercli] [--blackboard ID]
+  codeck context overview
   codeck task list
   codeck task put ID --file TASK.json
   codeck task remove ID
@@ -72,7 +74,7 @@ export const CLI_HELP = `Codeck：复用现有服务、授权和会话
   codeck timer pause ID
   codeck timer resume ID
   codeck timer remove ID
-  codeck memory list
+  codeck memory list              (legacy Always-On 兼容层，新资料请用 blackboard / bot soul)
   codeck memory read PATH
   codeck memory write PATH --file CONTENT.md
   codeck memory dream
@@ -105,6 +107,7 @@ export const CLI_HELP = `Codeck：复用现有服务、授权和会话
   codeck blackboard remove ID
   codeck blackboard tree ID
   codeck blackboard read ID --path REL_PATH
+  codeck blackboard search ID --text QUERY
   codeck blackboard llms ID
   codeck blackboard anchor ID [--path REL_PATH] [--goal TEXT]
   codeck blackboard note ID (--text TEXT | --file FILE) [--path REL_PATH]
@@ -156,7 +159,7 @@ export async function runCodeck(argv, connection, { request = clientRequest, rpc
     action = 'show';
   }
   const positional = [], options = {};
-  const allowed = new Set(['layout', 'folder', 'file', 'record', 'repo', 'commit', 'evidence', 'provider', 'providers', 'fallback', 'worktree', 'cwd', 'title', 'id', 'source-key', 'session', 'purpose', 'role', 'parent', 'mission-file', 'lead', 'worker', 'critic', 'max-rounds', 'escalation', 'escalated-only', 'dry-run', 'older-than-days', 'keep-latest', 'text', 'pinned', 'telegram', 'revision', 'in', 'at', 'reason', 'to', 'note', 'ttl', 'out', 'kind', 'summary', 'prompt', 'bot', 'dedupe-key', 'url', 'source', 'source-session', 'allow-agy', 'refresh', 'publish', 'timeout', 'apply-soul', 'root', 'docs', 'desc', 'path', 'goal', 'focus', 'model', 'diff', 'blackboard', 'doc', 'note-id']);
+  const allowed = new Set(['layout', 'folder', 'file', 'record', 'repo', 'commit', 'evidence', 'provider', 'providers', 'fallback', 'worktree', 'cwd', 'title', 'id', 'source-key', 'session', 'purpose', 'role', 'parent', 'mission-file', 'lead', 'worker', 'critic', 'max-rounds', 'escalation', 'escalated-only', 'dry-run', 'older-than-days', 'keep-latest', 'text', 'pinned', 'telegram', 'revision', 'in', 'at', 'reason', 'to', 'note', 'ttl', 'out', 'kind', 'summary', 'prompt', 'bot', 'dedupe-key', 'url', 'source', 'source-session', 'allow-agy', 'refresh', 'publish', 'timeout', 'apply-soul', 'root', 'docs', 'desc', 'path', 'goal', 'focus', 'model', 'diff', 'blackboard', 'doc', 'note-id', 'scope']);
   const booleanFlags = new Set(['allow-agy', 'refresh', 'publish', 'apply-soul', 'escalated-only', 'dry-run', 'pinned', 'diff']);
   for (let i = 0; i < args.length; i++) {
     if (!args[i].startsWith('--')) { positional.push(args[i]); continue; }
@@ -176,6 +179,7 @@ export async function runCodeck(argv, connection, { request = clientRequest, rpc
     'mission:list': ['bot', 'escalated-only'], 'mission:show': [], 'mission:run': ['title', 'prompt', 'file', 'bot', 'cwd', 'lead', 'worker', 'critic', 'max-rounds', 'escalation', 'folder', 'timeout', 'dry-run'],
     'workfiles:list': [], 'workfiles:add': ['record'],
     'history:search': ['provider'], 'history:context': [], 'history:link': ['repo', 'commit', 'provider'],
+    'context:search': ['scope', 'provider', 'blackboard'], 'context:overview': [],
     'task:list': [], 'task:put': ['file'], 'task:remove': [],
     'timer:list': [], 'timer:followup': ['in', 'at', 'reason', 'session', 'id'], 'timer:pause': [], 'timer:resume': [], 'timer:remove': [],
     'memory:list': [], 'memory:read': [], 'memory:write': ['file'], 'memory:dream': [],
@@ -189,7 +193,7 @@ export async function runCodeck(argv, connection, { request = clientRequest, rpc
     'review:list': [], 'review:run': [], 'review:show': [], 'review:approve': ['id', 'apply-soul', 'note'], 'review:reject': ['id', 'note'],
     'page:list': ['folder'], 'page:read': [], 'page:export': ['out'], 'page:publish': ['layout', 'folder', 'title', 'id', 'source-key', 'session', 'revision', 'evidence'], 'page:share': ['ttl'], 'page:revoke': [], 'page:delete': [], 'page:cleanup': ['folder', 'older-than-days', 'keep-latest', 'dry-run'],
     'clipboard:list': [], 'clipboard:get': [], 'clipboard:add': ['title', 'text', 'file', 'pinned'], 'clipboard:update': ['title', 'text', 'file', 'pinned'], 'clipboard:delete': [],
-    'blackboard:list': [], 'blackboard:add': ['root', 'id', 'docs', 'desc'], 'blackboard:remove': [], 'blackboard:tree': [], 'blackboard:read': ['path'], 'blackboard:llms': [], 'blackboard:anchor': ['path', 'goal'], 'blackboard:note': ['text', 'file', 'path'], 'blackboard:review': ['path', 'provider', 'model', 'focus', 'diff', 'publish', 'folder', 'timeout'], 'blackboard:dispatch': ['session', 'path', 'note-id', 'text'],
+    'blackboard:list': [], 'blackboard:add': ['root', 'id', 'docs', 'desc'], 'blackboard:remove': [], 'blackboard:tree': [], 'blackboard:read': ['path'], 'blackboard:search': ['text'], 'blackboard:llms': [], 'blackboard:anchor': ['path', 'goal'], 'blackboard:note': ['text', 'file', 'path'], 'blackboard:review': ['path', 'provider', 'model', 'focus', 'diff', 'publish', 'folder', 'timeout'], 'blackboard:dispatch': ['session', 'path', 'note-id', 'text'],
   }[area + ':' + action];
   if (!commandOptions || Object.keys(options).some(key => !commandOptions.includes(key))) throw new Error('未知命令或该命令不支持此参数');
   const name = positional[0];
@@ -313,8 +317,22 @@ export async function runCodeck(argv, connection, { request = clientRequest, rpc
     if (!name) throw new Error('请提供搜索词、记录 ID 或会话名');
     if (action === 'search') return call('/api/history/search?' + new URLSearchParams({ q: name, ...(options.provider ? { provider: options.provider } : {}) }));
     if (action === 'context') return call('/api/history/context/' + encodeURIComponent(name));
-    const target = options.provider ? { provider: options.provider, threadId: name } : sessionTarget((await call('/api/sessions')).sessions, name);
+    const target = options.provider ? { provider: options.provider, threadId: name } : sessionTarget((await call('/api/sessions')).sessions, name, { allowAgy: true });
     return call('/api/history/commits', 'POST', { provider: target.provider, threadId: target.threadId, repo: options.repo, commit: options.commit });
+  }
+  if (area === 'context') {
+    if (action === 'overview') return call('/api/context/overview');
+    if (action === 'search') {
+      if (!name) throw new Error('请提供检索关键词');
+      const q = new URLSearchParams({
+        q: name,
+        ...(options.scope ? { scope: options.scope } : {}),
+        ...(options.provider ? { provider: options.provider } : {}),
+        ...(options.blackboard ? { blackboardId: options.blackboard } : {}),
+      });
+      return call(`/api/context/search?${q}`);
+    }
+    throw new Error('未知 context 命令');
   }
   if (area === 'task') {
     if (action === 'list') return call('/api/tasks');
@@ -553,6 +571,10 @@ export async function runCodeck(argv, connection, { request = clientRequest, rpc
       if (!options.path) throw new Error('读取黑板文档需提供 --path 相对路径');
       return call(`/api/blackboards/${encodeURIComponent(name)}/file?${new URLSearchParams({ path: options.path })}`);
     }
+    if (action === 'search') {
+      if (!options.text) throw new Error('黑板全文搜索需提供 --text 关键词');
+      return call(`/api/blackboards/${encodeURIComponent(name)}/search?${new URLSearchParams({ q: options.text })}`);
+    }
     if (action === 'llms') {
       return call(`/api/blackboards/${encodeURIComponent(name)}/llms.txt?format=json`);
     }
@@ -674,6 +696,29 @@ export function formatClientResult(value) {
     if (Object.hasOwn(value, 'telegram')) lines.push(value.telegram ? `Telegram @${value.telegram.username} · ${value.telegram.status}` : 'Telegram 未绑定');
     if (value.bot.purpose) lines.push(value.bot.purpose);
     return lines.join('\n');
+  }
+  if (value.architecture && value.layers) {
+    const l = value.layers;
+    const prov = Object.entries(l.history?.filesByProvider || {}).map(([k, v]) => `${k}:${v}`).join(', ') || '索引中';
+    return [
+      `Codeck 白盒上下文总览（${value.architecture}）`,
+      `- 项目黑板：${l.blackboards?.count ?? 0} 个（批注 ${l.blackboards?.totalNotes ?? 0} 条）`,
+      `- 历史全文库：${l.history?.totalFiles ?? 0} 份对话 / ${l.history?.totalChunks ?? 0} 切片 / ${l.history?.totalCommits ?? 0} 关联提交（${prov}）`,
+      `- 已发布页面：${l.pages?.count ?? 0} 篇`,
+      `- 系统剪贴板：${l.clipboards?.count ?? 0} 条（置顶 ${l.clipboards?.pinnedCount ?? 0}）`,
+      `- Bot SOUL：${l.botSouls?.withSoul ?? 0}/${l.botSouls?.bots ?? 0} 已就绪`,
+      `- 旧 Always-On 记忆层：${l.legacyMemory?.status || 'frozen'}（自定义文件 ${l.legacyMemory?.customFiles ?? 0}）`,
+    ].join('\n');
+  }
+  if (value.scope && Array.isArray(value.results) && value.counts) {
+    const head = `全局上下文检索「${value.query}」(${value.scope})：共 ${value.results.length} 条（黑板:${value.counts.blackboard || 0} 历史:${value.counts.history || 0} 页面:${value.counts.page || 0} 剪贴板:${value.counts.clipboard || 0} SOUL:${value.counts.soul || 0}）`;
+    const body = value.results.map((r) => `[${r.kind}${r.provider ? `/${r.provider}` : ''}] ${r.title} · ${r.subtitle}\n  ${r.excerpt}`).join('\n\n');
+    return body ? `${head}\n\n${body}` : head;
+  }
+  if (value.blackboard && Array.isArray(value.results) && typeof value.query === 'string') {
+    const head = `黑板检索 ${value.blackboard.name}「${value.query}」：共 ${value.results.length} 条`;
+    const body = value.results.map((r) => `[${r.subKind}] ${r.docPath || '全局'}${r.line ? `:L${r.line}` : ''}\t${r.title}\n  ${r.excerpt}`).join('\n\n');
+    return body ? `${head}\n\n${body}` : head;
   }
   if (value.results) return [value.status?.indexing ? '索引中，结果尚不完整' : value.status?.error || '', ...value.results.map(r => `${r.id}\t${r.provider}/${r.threadId}\n${r.excerpt}`)].filter(Boolean).join('\n\n');
   if (value.exportedHtml) return value.exportedHtml;

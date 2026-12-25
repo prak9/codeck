@@ -673,6 +673,8 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
     let activeBbDocPath = '';
     let activeBbFile = null;
     let bbFileQuery = '';
+    let bbContentHits = null; // null | { query, results }
+    let bbSearchTimer = null;
     let bbTreeLoading = false;
     let bbFileLoading = false;
     const selectedIds = new Set();
@@ -1534,15 +1536,58 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
       const sidebar = el('aside', null, 'ws-bb-sidebar');
       const fileSearch = document.createElement('input');
       fileSearch.type = 'search';
-      fileSearch.placeholder = '过滤文档标题或路径…';
-      fileSearch.setAttribute('aria-label', '过滤黑板文档');
+      fileSearch.placeholder = '搜索文档标题、路径或正文内容…';
+      fileSearch.setAttribute('aria-label', '搜索黑板文档与正文');
       fileSearch.value = bbFileQuery;
+      const contentHitsHost = el('div', null, 'ws-bb-file-list');
+      const fileListHost = el('div', null, 'ws-bb-file-list');
+      sidebar.append(fileSearch, contentHitsHost, fileListHost);
+
+      function paintBbContentHits() {
+        contentHitsHost.replaceChildren();
+        const q = bbFileQuery.trim();
+        if (q.length < 2 || !bbContentHits || bbContentHits.query !== q) return;
+        const hits = bbContentHits.results || [];
+        if (!hits.length) return;
+        const details = el('details', null, 'ws-bb-group');
+        details.open = true;
+        details.append(el('summary', `正文与批注全文命中（${hits.length}）`));
+        const ul = el('div', null, 'ws-bb-group-items');
+        for (const h of hits.slice(0, 12)) {
+          const btn = el('button', null, 'ws-bb-file-btn' + (h.docPath && activeBbDocPath === h.docPath ? ' active' : ''));
+          btn.type = 'button';
+          btn.append(el('span', `${h.subKind === 'note' ? '[批注] ' : ''}${h.title}${h.line ? ` :L${h.line}` : ''}`, 'ws-bb-file-title'));
+          btn.append(el('span', h.excerpt || h.docPath || '', 'ws-bb-file-sub'));
+          btn.onclick = () => {
+            if (h.docPath) void loadBlackboardFile(selectedBbId, h.docPath);
+          };
+          ul.append(btn);
+        }
+        details.append(ul);
+        contentHitsHost.append(details);
+      }
+
       fileSearch.oninput = () => {
         bbFileQuery = fileSearch.value;
         paintBbFileList(fileListHost);
+        clearTimeout(bbSearchTimer);
+        const q = bbFileQuery.trim();
+        if (q.length < 2) {
+          bbContentHits = null;
+          paintBbContentHits();
+          return;
+        }
+        const curBbId = selectedBbId;
+        bbSearchTimer = setTimeout(async () => {
+          try {
+            const res = await request(`/api/blackboards/${encodeURIComponent(curBbId)}/search?q=${encodeURIComponent(q)}&limit=12`);
+            if (selectedBbId !== curBbId || bbFileQuery.trim() !== q || !fileSearch.isConnected) return;
+            bbContentHits = { query: q, results: res.results || [] };
+            paintBbContentHits();
+          } catch {}
+        }, 260);
       };
-      const fileListHost = el('div', null, 'ws-bb-file-list');
-      sidebar.append(fileSearch, fileListHost);
+      paintBbContentHits();
 
       function paintBbFileList(host) {
         host.replaceChildren();
@@ -1725,6 +1770,7 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
           activeBbDocPath = '';
           activeBbFile = null;
           bbFileQuery = '';
+          bbContentHits = null;
           showBbReview = false;
           bbDispatchTarget = null;
           paintBbReviewPanel();

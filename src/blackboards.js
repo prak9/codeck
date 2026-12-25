@@ -297,6 +297,43 @@ export function buildAdversarialReviewPrompt({
   return lines.join('\n');
 }
 
+function matchTerms(haystack, terms, phrase) {
+  const lower = String(haystack || '').toLowerCase();
+  if (!lower || !terms.length) return null;
+  let firstPos = -1;
+  for (const term of terms) {
+    const idx = lower.indexOf(term);
+    if (idx === -1) return null;
+    if (firstPos === -1 || idx < firstPos) firstPos = idx;
+  }
+  const exactPos = phrase ? lower.indexOf(phrase) : -1;
+  return {
+    pos: exactPos >= 0 ? exactPos : firstPos,
+    exact: exactPos >= 0,
+  };
+}
+
+function buildTextExcerpt(raw, pos, queryLen) {
+  const text = String(raw || '');
+  const start = Math.max(0, pos - 90);
+  const end = Math.min(text.length, pos + Math.max(queryLen, 20) + 180);
+  const prefix = start > 0 ? '…' : '';
+  const suffix = end < text.length ? '…' : '';
+  const line = text.slice(0, pos).split('\n').length;
+  return {
+    line,
+    excerpt: `${prefix}${text.slice(start, end).replace(/\r?\n/gu, ' ').trim()}${suffix}`,
+  };
+}
+
+function parseSearchQuery(raw) {
+  const clean = String(raw || '').trim();
+  if (!clean || clean.length > 200) throw bbError(400, '搜索词需要 1–200 字');
+  const phrase = clean.toLowerCase();
+  const terms = [...new Set(phrase.split(/\s+/u).filter(Boolean))].slice(0, 8);
+  return { clean, phrase, terms };
+}
+
 export function createBlackboardStore(filePath, {
   reportCss = defaultReportCss,
   now = () => Date.now(),
@@ -980,6 +1017,108 @@ export function createBlackboardStore(filePath, {
     };
   }
 
+  async function searchInBlackboard(bb, { clean, phrase, terms }, { limit = 30 } = {}) {
+    const cap = Math.min(100, Math.max(1, Number(limit) || 30));
+    const results = [];
+
+    // 1. Search sidecar human notes & adversarial reviews first (highest signal!)
+    for (const note of (bb.notes || [])) {
+      const combined = `${note.docPath || ''} ${note.text || ''}`;
+      const hit = matchTerms(combined, terms, phrase);
+      if (!hit) continue;
+      const bodyHit = matchTerms(note.text || '', terms, phrase);
+      const snippet = bodyHit
+        ? buildTextExcerpt(note.text || '', bodyHit.pos, clean.length)
+        : { line: 1, excerpt: String(note.text || '').replace(/\s+/gu, ' ').trim().slice(0, 220) };
+      results.push({
+        subKind: 'note',
+        blackboardId: bb.id,
+        blackboardName: bb.name,
+        docPath: note.docPath || '',
+        noteId: note.id,
+        noteKind: note.kind || 'note',
+        provider: note.provider || null,
+        title: note.kind === 'review' ? `对抗Review · ${note.docPath || '全局'}` : `黑板批注 · ${note.docPath || '全局'}`,
+        line: snippet.line,
+        excerpt: snippet.excerpt,
+        updatedAt: note.createdAt || bb.updatedAt,
+        score: (hit.exact ? 115 : 95) + (note.kind === 'review' ? 5 : 0),
+      });
+    }
+
+    // 2. Search mounted documents (title, path, AND full body text)
+    const scanned = await scanFiles(bb);
+    const bodyReadLimit = 250; // cap disk reads per blackboard to stay fast
+    let reads = 0;
+    for (const f of scanned.files) {
+      const metaText = `${f.title || ''} ${f.path || ''}`;
+      const metaHit = matchTerms(metaText, terms, phrase);
+      let bodyHit = null;
+      let rawText = '';
+      if (f.bytes <= MAX_FILE_BYTES && reads < bodyReadLimit) {
+        reads += 1;
+        try {
+          rawText = await fs.readFile(f.absPath, 'utf8');
+          bodyHit = matchTerms(rawText, terms, phrase);
+        } catch {
+          rawText = '';
+        }
+      }
+      if (!metaHit && !bodyHit) continue;
+      const snippet = bodyHit
+        ? buildTextExcerpt(rawText, bodyHit.pos, clean.length)
+        : { line: 1, excerpt: (rawText || f.path).replace(/\s+/gu, ' ').trim().slice(0, 220) };
+      let score = 70;
+      if (f.isConstitution) score += 20;
+      if (metaHit?.exact) score += 25;
+      else if (metaHit) score += 12;
+      if (bodyHit?.exact) score += 18;
+      results.push({
+        subKind: 'file',
+        blackboardId: bb.id,
+        blackboardName: bb.name,
+        docPath: f.path,
+        absPath: f.absPath,
+        isConstitution: Boolean(f.isConstitution),
+        title: f.title || f.name,
+        line: snippet.line,
+        excerpt: snippet.excerpt,
+        updatedAt: f.updatedAt,
+        viewUrl: `/blackboards/${encodeURIComponent(bb.id)}/view?path=${encodeURIComponent(f.path)}`,
+        score,
+      });
+    }
+
+    results.sort((a, b) => (b.score - a.score) || String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+    return results.slice(0, cap);
+  }
+
+  async function search(id, query, { limit = 30 } = {}) {
+    const parsed = parseSearchQuery(query);
+    const bb = await get(id);
+    const results = await searchInBlackboard(bb, parsed, { limit });
+    return {
+      blackboard: summarizeBlackboard(bb),
+      query: parsed.clean,
+      total: results.length,
+      results,
+    };
+  }
+
+  async function searchAll(query, { blackboardId = '', limit = 30 } = {}) {
+    const parsed = parseSearchQuery(query);
+    const cap = Math.min(100, Math.max(1, Number(limit) || 30));
+    const all = blackboardId ? [await get(blackboardId)] : await readAll();
+    const batches = await Promise.all(all.map((bb) => searchInBlackboard(bb, parsed, { limit: cap }).catch(() => [])));
+    const merged = batches.flat();
+    merged.sort((a, b) => (b.score - a.score) || String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+    return {
+      query: parsed.clean,
+      total: merged.length,
+      results: merged.slice(0, cap),
+    };
+  }
+
   return {
     list,
     get,
@@ -989,6 +1128,8 @@ export function createBlackboardStore(filePath, {
     remove,
     tree,
     readFile,
+    search,
+    searchAll,
     renderLlmsTxt,
     buildAnchorPrompt,
     buildDispatchPrompt,
@@ -1048,6 +1189,10 @@ export function mountBlackboardRoutes(app, {
 
   app.get('/api/blackboards/:id/file', ownerOnly, noCache, run(async (req, res) => {
     res.json(await store.readFile(req.params.id, String(req.query.path || '')));
+  }));
+
+  app.get('/api/blackboards/:id/search', ownerOnly, noCache, run(async (req, res) => {
+    res.json(await store.search(req.params.id, String(req.query.q || ''), { limit: req.query.limit }));
   }));
 
   app.get('/api/blackboards/:id/llms.txt', ownerOnly, noCache, run(async (req, res) => {

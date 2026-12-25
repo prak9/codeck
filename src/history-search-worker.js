@@ -10,10 +10,11 @@ function refresh() {
 }
 parentPort.on('message', ({ id, method, params }) => {
   try {
-    if (method === 'search') refresh();
+    if (method === 'search' || method === 'stats') refresh();
     const result = method === 'search' ? index.search(params.query, params.options)
       : method === 'context' ? index.context(params.id)
-        : method === 'link' ? index.link(params) : (() => { throw new Error('未知索引操作'); })();
+        : method === 'stats' ? index.stats()
+          : method === 'link' ? index.link(params) : (() => { throw new Error('未知索引操作'); })();
     parentPort.postMessage({ id, result });
   } catch (e) { parentPort.postMessage({ id, error: e.message }); }
 });

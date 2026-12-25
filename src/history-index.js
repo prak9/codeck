@@ -3,8 +3,43 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
 const MAX_LINE = 16 * 1024 * 1024;
+const HISTORY_PROVIDERS = new Set(['codex', 'claude', 'qodercli', 'agy']);
+const AGY_SKIP_DIRS = new Set(['scratch', 'steps', 'tasks', 'media_cas', 'cache']);
 const hash = value => crypto.createHash('sha256').update(value).digest('hex');
+
+function stripAgyWrappers(raw) {
+  return String(raw || '')
+    .replace(/<CONTEXT_SUMMARY>[\s\S]*?<\/CONTEXT_SUMMARY>/giu, '')
+    .replace(/<ADDITIONAL_METADATA>[\s\S]*?<\/ADDITIONAL_METADATA>/giu, '')
+    .replace(/<USER_SETTINGS_CHANGE>[\s\S]*?<\/USER_SETTINGS_CHANGE>/giu, '')
+    .replace(/<SYSTEM_MESSAGE>[\s\S]*?<\/SYSTEM_MESSAGE>/giu, '')
+    .replace(/<\/?USER_REQUEST>/giu, '')
+    .trim();
+}
+
+function deriveAgyThreadId(file) {
+  const norm = String(file || '').replaceAll('\\', '/');
+  const brainMatch = norm.match(/\/([^/]+)\/\.system_generated\/logs\/transcript\.jsonl$/iu);
+  if (brainMatch?.[1]) return brainMatch[1];
+  const parts = norm.split('/').filter(Boolean);
+  for (let i = parts.length - 2; i >= 0; i -= 1) {
+    if (!['logs', '.system_generated'].includes(parts[i])) return parts[i];
+  }
+  return path.basename(file, '.jsonl');
+}
+
 function message(entry, provider) {
+  if (provider === 'agy') {
+    if (entry.type === 'USER_INPUT' && typeof entry.content === 'string') {
+      const text = stripAgyWrappers(entry.content);
+      return text ? { role: 'user', text } : null;
+    }
+    if (entry.type === 'PLANNER_RESPONSE' && typeof entry.content === 'string') {
+      const text = entry.content.trim();
+      return text ? { role: 'assistant', text } : null;
+    }
+    return null;
+  }
   const value = provider === 'codex' && entry.type === 'response_item' ? entry.payload : provider !== 'codex' ? entry.message : null;
   if (!value || !['user', 'assistant'].includes(value.role) || entry.isSidechain || entry.isMeta || entry.isCompactSummary) return null;
   const content = value.content;
@@ -13,16 +48,23 @@ function message(entry, provider) {
     ? content.filter(b => ['text', 'input_text', 'output_text'].includes(b?.type) && typeof b.text === 'string').map(b => b.text).join('\n') : '';
   return text.trim() ? { role: value.role, text } : null;
 }
-async function filesIn(directory) {
+async function filesIn(directory, provider = '') {
   let entries;
   try { entries = await fs.readdir(directory, { withFileTypes: true }); }
   catch (e) { if (e.code === 'ENOENT') return []; throw e; }
   const files = [];
   for (const e of entries) {
     if (e.isSymbolicLink()) continue;
+    if (provider === 'agy' && e.isDirectory() && AGY_SKIP_DIRS.has(e.name)) continue;
     const file = path.join(directory, e.name);
-    if (e.isDirectory()) files.push(...await filesIn(file));
-    else if (e.isFile() && e.name.endsWith('.jsonl')) files.push(file);
+    if (e.isDirectory()) files.push(...await filesIn(file, provider));
+    else if (e.isFile()) {
+      if (provider === 'agy') {
+        if (e.name === 'transcript.jsonl') files.push(file);
+      } else if (e.name.endsWith('.jsonl')) {
+        files.push(file);
+      }
+    }
   }
   return files;
 }
@@ -45,7 +87,7 @@ export class HistoryIndex {
     this.status = { ...this.status, indexing: true, scanned: 0, total: 0, error: null };
     try {
       const files = [];
-      for (const root of roots) for (const file of await filesIn(root.directory)) files.push({ file, provider: root.provider });
+      for (const root of roots) for (const file of await filesIn(root.directory, root.provider)) files.push({ file, provider: root.provider });
       this.status.total = files.length;
       for (const item of files) { await this.indexFile(item); this.status.scanned++; }
       const present = new Set(files.map(f => f.file));
@@ -65,7 +107,7 @@ export class HistoryIndex {
       if (old && old.ino === String(stat.ino) && old.size === stat.size && old.mtime === stat.mtimeMs) return;
       const append = old && old.ino === String(stat.ino) && stat.size > old.size && old.boundary === await boundary(handle, old.offset);
       let offset = append ? old.offset : 0, readAt = offset, parts = [], pendingBytes = 0, oversized = false;
-      let threadId = append ? old.threadId : path.basename(file, '.jsonl'), cwd = append ? old.cwd : '', skipped = append ? old.skipped : 0;
+      let threadId = append ? old.threadId : (provider === 'agy' ? deriveAgyThreadId(file) : path.basename(file, '.jsonl')), cwd = append ? old.cwd : '', skipped = append ? old.skipped : 0;
       {
         if (!append) this.db.prepare('DELETE FROM messages WHERE file=?').run(file);
         else this.db.prepare('DELETE FROM messages WHERE file=? AND offset >= ?').run(file, offset);
@@ -73,15 +115,16 @@ export class HistoryIndex {
         const processLine = (bytes, position) => {
           let entry; try { entry = JSON.parse(bytes.toString('utf8')); } catch { skipped++; return; }
           if (!entry || typeof entry !== 'object') { skipped++; return; }
-          const meta = provider === 'codex' ? entry.type === 'session_meta' ? entry.payload : null : entry;
+          const meta = provider === 'codex' ? entry.type === 'session_meta' ? entry.payload : null : provider === 'agy' ? null : entry;
           const id = provider === 'codex' ? meta?.id : meta?.sessionId;
           if (typeof id === 'string' && id.length <= 256) threadId = id;
           if (typeof meta?.cwd === 'string' && meta.cwd.length <= 4096) cwd = meta.cwd;
           const value = message(entry, provider); if (!value) return;
+          const at = String(entry.timestamp || entry.created_at || '');
           for (let start = 0; start < value.text.length;) {
             let end = Math.min(start + 4000, value.text.length);
             if (end < value.text.length && /[\uD800-\uDBFF]/.test(value.text[end - 1])) end--;
-            insert.run(hash(JSON.stringify([file, provider, position, start, value.text.slice(start, end)])), file, provider, threadId, cwd, value.role, String(entry.timestamp || ''), position, value.text.slice(start, end));
+            insert.run(hash(JSON.stringify([file, provider, position, start, value.text.slice(start, end)])), file, provider, threadId, cwd, value.role, at, position, value.text.slice(start, end));
             if (end === value.text.length) break;
             start = end - 200;
           }
@@ -115,7 +158,7 @@ export class HistoryIndex {
   search(query, { provider = '', limit = 30 } = {}) {
     const q = String(query || '').trim();
     if (!q || q.length > 200) throw new Error('搜索词需要1–200字');
-    if (provider && !['codex', 'claude', 'qodercli'].includes(provider)) throw new Error('未知 provider');
+    if (provider && !HISTORY_PROVIDERS.has(provider)) throw new Error('未知 provider');
     const trigram = [...q].length >= 3;
     const where = trigram ? 'messages MATCH ?' : 'instr(lower(text),lower(?)) > 0';
     const values = [trigram ? `text : "${q.replaceAll('"', '""')}"` : q];
@@ -136,5 +179,22 @@ export class HistoryIndex {
   link(value) {
     this.db.prepare('INSERT OR REPLACE INTO commits VALUES(?,?,?,?,?,?)').run(value.provider, value.threadId, value.repo, value.sha, value.subject, new Date().toISOString());
     return value;
+  }
+  stats() {
+    const byProvider = {};
+    for (const row of this.db.prepare('SELECT provider, COUNT(*) AS n FROM files GROUP BY provider').all()) {
+      byProvider[row.provider] = row.n;
+    }
+    const totalFiles = this.db.prepare('SELECT COUNT(*) AS n FROM files').get().n;
+    const totalChunks = this.db.prepare('SELECT COUNT(*) AS n FROM messages').get().n;
+    const totalCommits = this.db.prepare('SELECT COUNT(*) AS n FROM commits').get().n;
+    const skipped = this.db.prepare('SELECT coalesce(sum(skipped),0) AS n FROM files').get().n;
+    return {
+      filesByProvider: byProvider,
+      totalFiles,
+      totalChunks,
+      totalCommits,
+      status: { ...this.status, skipped },
+    };
   }
 }
