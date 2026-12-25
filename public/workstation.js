@@ -595,6 +595,8 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
     const view = el('section', null, 'ws-pages');
     const modeTabs = el('div', null, 'ws-inbox-filters ws-pages-tabs');
     const pagesPane = el('div', null, 'ws-pages-pane');
+    const bbPane = el('div', null, 'ws-pages-pane');
+    bbPane.hidden = true;
     const clipPane = el('div', null, 'ws-clip-pane');
     clipPane.hidden = true;
 
@@ -633,11 +635,27 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
     const clipListHost = el('div', null, 'ws-clip-list');
     clipPane.append(clipToolbar, clipSearch, clipEditorHost, clipListHost);
 
-    view.append(modeTabs, pagesPane, clipPane);
+    // Project Blackboard pane (zero-copy local doc mounting + llms.txt + adversarial review + sidecar notes)
+    const bbToolbar = el('div', null, 'ws-inbox-toolbar');
+    const bbSummary = el('p', '正在加载项目黑板…', 'station-meta');
+    const bbActions = el('div', null, 'station-actions');
+    bbToolbar.append(bbSummary, bbActions);
+
+    const bbMountHost = el('div', null, 'ws-clip-editor-host');
+    bbMountHost.hidden = true;
+    const bbPickerBar = el('div', null, 'ws-inbox-filters ws-pages-filters');
+    const bbHeaderHost = el('div', null, 'ws-bb-header-host');
+    const bbReviewHost = el('div', null, 'ws-clip-editor-host');
+    bbReviewHost.hidden = true;
+    const bbWorkspace = el('div', null, 'ws-bb-workspace');
+    bbPane.append(bbToolbar, bbMountHost, bbPickerBar, bbHeaderHost, bbReviewHost, bbWorkspace);
+
+    view.append(modeTabs, pagesPane, bbPane, clipPane);
     hostNode.replaceChildren(view);
 
     let activeTab = 'pages';
     let allPages = [];
+    let allBlackboards = [];
     let allClipboards = [];
     let selectedFolder = '__all__';
     let query = '';
@@ -645,6 +663,15 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
     let selectMode = false;
     let showCleanup = false;
     let editingClip = null; // null | { mode: 'create' | 'edit', item?: object }
+    let showBbMount = false;
+    let showBbReview = false;
+    let selectedBbId = '';
+    let activeBbTree = null;
+    let activeBbDocPath = '';
+    let activeBbFile = null;
+    let bbFileQuery = '';
+    let bbTreeLoading = false;
+    let bbFileLoading = false;
     const selectedIds = new Set();
 
     async function copyTextToDevice(text) {
@@ -667,27 +694,36 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
       return copied;
     }
 
+    function switchTab(next) {
+      activeTab = next;
+      pagesPane.hidden = activeTab !== 'pages';
+      bbPane.hidden = activeTab !== 'blackboards';
+      clipPane.hidden = activeTab !== 'clipboards';
+      paintTabs();
+      if (activeTab === 'clipboards') paintClipboards();
+      if (activeTab === 'blackboards') {
+        paintBlackboards();
+        if (selectedBbId && !activeBbTree && !bbTreeLoading) void loadBlackboardTree(selectedBbId);
+      }
+    }
+
     function paintTabs() {
       const pagesBtn = el('button', `已发布页面（${allPages.length}）`, 'ws-filter-btn' + (activeTab === 'pages' ? ' active' : ''));
       pagesBtn.type = 'button';
       pagesBtn.setAttribute('aria-pressed', String(activeTab === 'pages'));
-      pagesBtn.onclick = () => {
-        activeTab = 'pages';
-        pagesPane.hidden = false;
-        clipPane.hidden = true;
-        paintTabs();
-      };
+      pagesBtn.onclick = () => switchTab('pages');
+
+      const bbBtn = el('button', `项目黑板（${allBlackboards.length}）`, 'ws-filter-btn' + (activeTab === 'blackboards' ? ' active' : ''));
+      bbBtn.type = 'button';
+      bbBtn.setAttribute('aria-pressed', String(activeTab === 'blackboards'));
+      bbBtn.onclick = () => switchTab('blackboards');
+
       const clipBtn = el('button', `系统剪贴板（${allClipboards.length}）`, 'ws-filter-btn' + (activeTab === 'clipboards' ? ' active' : ''));
       clipBtn.type = 'button';
       clipBtn.setAttribute('aria-pressed', String(activeTab === 'clipboards'));
-      clipBtn.onclick = () => {
-        activeTab = 'clipboards';
-        pagesPane.hidden = true;
-        clipPane.hidden = false;
-        paintTabs();
-        paintClipboards();
-      };
-      modeTabs.replaceChildren(pagesBtn, clipBtn);
+      clipBtn.onclick = () => switchTab('clipboards');
+
+      modeTabs.replaceChildren(pagesBtn, bbBtn, clipBtn);
     }
 
     function getFilteredPages() {
@@ -1175,6 +1211,496 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
       paintClipboards();
     }
 
+    function paintBbMountForm() {
+      bbMountHost.hidden = !showBbMount;
+      if (!showBbMount) {
+        bbMountHost.replaceChildren();
+        return;
+      }
+      const form = el('form', null, 'station-card ws-clip-editor');
+      form.append(el('h3', '挂载本地项目公共黑板（零拷贝只读，绝不改动你的 Git 仓库）'));
+
+      const nameInput = document.createElement('input');
+      nameInput.type = 'text';
+      nameInput.maxLength = 80;
+      nameInput.placeholder = '项目名称（可选，留空自动取目录名，如 Codeck / py）';
+
+      const rootInput = document.createElement('input');
+      rootInput.type = 'text';
+      rootInput.required = true;
+      rootInput.placeholder = '项目根目录绝对路径（如 /data/code/codeck 或 /home/x/py）';
+
+      const docsInput = document.createElement('input');
+      docsInput.type = 'text';
+      docsInput.placeholder = '文档路径（可选，逗号分隔，如 AGENTS.md,docs,spec,journal；留空自动发现）';
+
+      const descInput = document.createElement('input');
+      descInput.type = 'text';
+      descInput.maxLength = 400;
+      descInput.placeholder = '一句话说明（可选）';
+
+      const btns = el('div', null, 'station-actions');
+      const submitBtn = el('button', '挂载黑板', 'station-primary');
+      submitBtn.type = 'submit';
+      btns.append(submitBtn, button('取消', () => { showBbMount = false; paintBbMountForm(); }));
+
+      form.onsubmit = async (event) => {
+        event.preventDefault();
+        const rootPath = rootInput.value.trim();
+        if (!rootPath) { rootInput.focus(); return; }
+        submitBtn.disabled = true;
+        submitBtn.textContent = '挂载中…';
+        try {
+          const docPaths = docsInput.value.split(',').map(s => s.trim()).filter(Boolean);
+          const created = await request('/api/blackboards', 'POST', {
+            ...(nameInput.value.trim() ? { name: nameInput.value.trim() } : {}),
+            rootPath,
+            ...(docPaths.length ? { docPaths } : {}),
+            ...(descInput.value.trim() ? { description: descInput.value.trim() } : {}),
+          });
+          showBbMount = false;
+          selectedBbId = created.id;
+          activeBbTree = null;
+          activeBbDocPath = '';
+          activeBbFile = null;
+          paintBbMountForm();
+          await loadBlackboards();
+        } catch (err) {
+          alert(err.message || '挂载项目黑板失败');
+          submitBtn.disabled = false;
+          submitBtn.textContent = '挂载黑板';
+        }
+      };
+
+      form.append(nameInput, rootInput, docsInput, descInput, btns);
+      bbMountHost.replaceChildren(form);
+      rootInput.focus();
+    }
+
+    function paintBbReviewPanel() {
+      bbReviewHost.hidden = !showBbReview || !selectedBbId;
+      if (!showBbReview || !selectedBbId) {
+        bbReviewHost.replaceChildren();
+        return;
+      }
+      const form = el('form', null, 'station-card ws-clip-editor');
+      const targetDesc = activeBbDocPath ? `当前文档：${activeBbDocPath}` : '当前黑板总览（llms.txt）';
+      form.append(el('h3', `冷启动异构对抗 Review（${targetDesc}）`));
+
+      const row = el('div', null, 'ws-pages-cleanup-row');
+      const providerSelect = document.createElement('select');
+      providerSelect.setAttribute('aria-label', '选择审稿引擎');
+      for (const [val, label] of [
+        ['codex', 'Codex (gpt-6-luna)'],
+        ['claude', 'Claude Code'],
+        ['agy', 'Antigravity (AGY)'],
+        ['qodercli', 'QoderCLI'],
+      ]) {
+        const opt = document.createElement('option');
+        opt.value = val;
+        opt.textContent = label;
+        providerSelect.append(opt);
+      }
+      const diffLabel = el('label', null, 'ws-deck-toggle');
+      const diffCheck = document.createElement('input');
+      diffCheck.type = 'checkbox';
+      diffLabel.append(diffCheck, '附带 git diff');
+
+      const pubLabel = el('label', null, 'ws-deck-toggle');
+      const pubCheck = document.createElement('input');
+      pubCheck.type = 'checkbox';
+      pubCheck.checked = true;
+      pubLabel.append(pubCheck, '同步发布为 Page');
+
+      row.append(providerSelect, diffLabel, pubLabel);
+
+      const focusInput = document.createElement('input');
+      focusInput.type = 'text';
+      focusInput.placeholder = '可选：指定审查重点（如「找出过度抽象、安全漏洞与缺少证伪条件的地方」）';
+
+      const statusLine = el('p', '', 'station-meta');
+      const btns = el('div', null, 'station-actions');
+      const runBtn = el('button', '发起对抗 Review', 'station-primary');
+      runBtn.type = 'submit';
+      btns.append(runBtn, button('收起', () => { showBbReview = false; paintBbReviewPanel(); }));
+
+      form.onsubmit = async (event) => {
+        event.preventDefault();
+        runBtn.disabled = true;
+        runBtn.textContent = '审稿中（冷启动只读）…';
+        statusLine.textContent = '正在调用异构引擎独立挑刺，请稍候…';
+        try {
+          const res = await request('/api/blackboards/' + encodeURIComponent(selectedBbId) + '/review', 'POST', {
+            docPath: activeBbDocPath || '',
+            provider: providerSelect.value,
+            focus: focusInput.value.trim(),
+            includeDiff: diffCheck.checked,
+            publishPage: pubCheck.checked,
+          });
+          statusLine.textContent = res.page?.url
+            ? '对抗 Review 已完成并写入黑板批注，同时发布为 Page。'
+            : '对抗 Review 已完成并写入黑板批注。';
+          await loadBlackboardTree(selectedBbId, { keepDoc: true });
+          if (res.page?.url) void loadPages().catch(() => {});
+          showBbReview = false;
+          paintBbReviewPanel();
+        } catch (err) {
+          statusLine.textContent = err.message || '对抗 Review 失败';
+          runBtn.disabled = false;
+          runBtn.textContent = '发起对抗 Review';
+        }
+      };
+
+      form.append(row, focusInput, statusLine, btns);
+      bbReviewHost.replaceChildren(form);
+    }
+
+    function paintBbToolbar() {
+      const addBtn = el('button', '＋ 挂载黑板', 'station-primary');
+      addBtn.type = 'button';
+      addBtn.onclick = () => {
+        showBbMount = !showBbMount;
+        paintBbMountForm();
+      };
+      bbActions.replaceChildren(addBtn, action('刷新', async () => {
+        await loadBlackboards();
+        if (selectedBbId) await loadBlackboardTree(selectedBbId, { keepDoc: true });
+      }));
+    }
+
+    async function loadBlackboardFile(bbId, docPath) {
+      if (!bbId || !docPath) return;
+      activeBbDocPath = docPath;
+      bbFileLoading = true;
+      paintBbWorkspace();
+      try {
+        const data = await request('/api/blackboards/' + encodeURIComponent(bbId) + '/file?path=' + encodeURIComponent(docPath));
+        if (currentRevision !== revision || !view.isConnected || selectedBbId !== bbId || activeBbDocPath !== docPath) return;
+        activeBbFile = data;
+      } catch (err) {
+        if (selectedBbId === bbId && activeBbDocPath === docPath) {
+          activeBbFile = { error: err.message || '读取文档失败', path: docPath };
+        }
+      } finally {
+        bbFileLoading = false;
+        if (currentRevision === revision && view.isConnected) {
+          paintBbReviewPanel();
+          paintBbWorkspace();
+        }
+      }
+    }
+
+    async function loadBlackboardTree(bbId, { keepDoc = false } = {}) {
+      if (!bbId) return;
+      bbTreeLoading = true;
+      paintBlackboards();
+      try {
+        const data = await request('/api/blackboards/' + encodeURIComponent(bbId));
+        if (currentRevision !== revision || !view.isConnected || selectedBbId !== bbId) return;
+        activeBbTree = data;
+        const files = data.files || [];
+        const hasCurrent = keepDoc && activeBbDocPath && files.some(f => f.path === activeBbDocPath);
+        const targetDoc = hasCurrent ? activeBbDocPath : (data.constitution?.[0]?.path || files[0]?.path || '');
+        bbTreeLoading = false;
+        paintBlackboards();
+        if (targetDoc) {
+          await loadBlackboardFile(bbId, targetDoc);
+        } else {
+          activeBbDocPath = '';
+          activeBbFile = null;
+          paintBbWorkspace();
+        }
+      } catch (err) {
+        bbTreeLoading = false;
+        if (selectedBbId === bbId) {
+          activeBbTree = { error: err.message || '读取项目黑板失败' };
+          paintBlackboards();
+        }
+      }
+    }
+
+    function paintBbWorkspace() {
+      bbWorkspace.replaceChildren();
+      if (!selectedBbId) return;
+      if (bbTreeLoading && !activeBbTree) {
+        bbWorkspace.append(el('p', '正在扫描项目黑板文档…', 'station-empty'));
+        return;
+      }
+      if (!activeBbTree) return;
+      if (activeBbTree.error) {
+        bbWorkspace.append(el('p', activeBbTree.error, 'station-empty'));
+        return;
+      }
+
+      const sidebar = el('aside', null, 'ws-bb-sidebar');
+      const fileSearch = document.createElement('input');
+      fileSearch.type = 'search';
+      fileSearch.placeholder = '过滤文档标题或路径…';
+      fileSearch.setAttribute('aria-label', '过滤黑板文档');
+      fileSearch.value = bbFileQuery;
+      fileSearch.oninput = () => {
+        bbFileQuery = fileSearch.value;
+        paintBbFileList(fileListHost);
+      };
+      const fileListHost = el('div', null, 'ws-bb-file-list');
+      sidebar.append(fileSearch, fileListHost);
+
+      function paintBbFileList(host) {
+        host.replaceChildren();
+        const q = bbFileQuery.trim().toLowerCase();
+        const sections = [];
+        if (activeBbTree.constitution?.length) sections.push({ group: '项目宪法', files: activeBbTree.constitution });
+        for (const grp of (activeBbTree.groups || [])) sections.push(grp);
+
+        let renderedCount = 0;
+        for (const sec of sections) {
+          const matched = sec.files.filter(f => !q || `${f.title || ''} ${f.path || ''}`.toLowerCase().includes(q));
+          if (!matched.length) continue;
+          renderedCount += matched.length;
+          const details = el('details', null, 'ws-bb-group');
+          details.open = true;
+          const sum = el('summary', `${sec.group}（${matched.length}）`);
+          const ul = el('div', null, 'ws-bb-group-items');
+          for (const f of matched) {
+            const itemBtn = el('button', null, 'ws-bb-file-btn' + (activeBbDocPath === f.path ? ' active' : ''));
+            itemBtn.type = 'button';
+            itemBtn.title = f.path;
+            itemBtn.append(el('span', f.title || f.name, 'ws-bb-file-title'));
+            const sub = el('span', f.path + (f.noteCount ? ` · ${f.noteCount}注` : ''), 'ws-bb-file-sub');
+            itemBtn.append(sub);
+            itemBtn.onclick = () => void loadBlackboardFile(selectedBbId, f.path);
+            ul.append(itemBtn);
+          }
+          details.append(sum, ul);
+          host.append(details);
+        }
+        if (!renderedCount) {
+          host.append(el('p', activeBbTree.files?.length ? '没有匹配的文档。' : '未在该黑板路径下发现可读文档。', 'station-empty'));
+        }
+      }
+      paintBbFileList(fileListHost);
+
+      const reader = el('section', null, 'ws-bb-reader');
+      if (bbFileLoading) {
+        reader.append(el('p', `正在读取 ${activeBbDocPath}…`, 'station-empty'));
+      } else if (activeBbFile?.error) {
+        reader.append(el('p', activeBbFile.error, 'station-empty'));
+      } else if (activeBbFile) {
+        const docHead = el('div', null, 'ws-bb-doc-head');
+        const docTitleBox = el('div', null, 'ws-page-main');
+        docTitleBox.append(el('strong', activeBbFile.title || activeBbFile.path, 'ws-clip-title'));
+        const docMeta = el('div', null, 'ws-page-meta');
+        docMeta.append(el('span', activeBbFile.path, 'ws-pill ws-pill-info'));
+        docMeta.append(el('span', `${Math.max(1, Math.round((activeBbFile.bytes || 0) / 1024))} KB`, 'station-meta'));
+        const t = formatPageTime(activeBbFile.updatedAt);
+        if (t) docMeta.append(el('span', `修改于 ${t}`, 'station-meta'));
+        docTitleBox.append(docMeta);
+
+        const docBtns = el('div', null, 'station-actions');
+        const fullLink = el('a', '全屏阅读', 'station-primary ws-page-open');
+        fullLink.href = `/blackboards/${encodeURIComponent(selectedBbId)}/view?path=${encodeURIComponent(activeBbFile.path)}`;
+        fullLink.target = '_blank';
+        fullLink.rel = 'noopener';
+
+        const copyPathBtn = button('复制路径', async () => {
+          const ok = await copyTextToDevice(activeBbFile.absPath || activeBbFile.path);
+          copyPathBtn.textContent = ok ? '已复制' : '失败';
+          setTimeout(() => { copyPathBtn.textContent = '复制路径'; }, 1500);
+        });
+        const copyRawBtn = button('复制原文', async () => {
+          const ok = await copyTextToDevice(activeBbFile.raw || '');
+          copyRawBtn.textContent = ok ? '已复制' : '失败';
+          setTimeout(() => { copyRawBtn.textContent = '复制原文'; }, 1500);
+        });
+        docBtns.append(fullLink, copyPathBtn, copyRawBtn);
+        docHead.append(docTitleBox, docBtns);
+
+        const frame = document.createElement('iframe');
+        frame.className = 'ws-bb-frame';
+        frame.title = activeBbFile.title || activeBbFile.path;
+        frame.setAttribute('sandbox', 'allow-scripts');
+        frame.setAttribute('referrerpolicy', 'no-referrer');
+        frame.srcdoc = activeBbFile.html || '';
+
+        reader.append(docHead, frame);
+      } else {
+        reader.append(el('p', '从左侧选择一份文档开始阅读。', 'station-empty'));
+      }
+
+      // Sidecar human notes & adversarial review strip (stored in ~/.codeck/blackboards.json, zero git pollution)
+      const notesBox = el('div', null, 'station-card ws-bb-notes');
+      notesBox.append(el('h3', `黑板批注与对抗 Review（${(activeBbTree.notes || []).length}）`));
+      const noteForm = el('form', null, 'ws-quick-note-row');
+      const noteInput = document.createElement('input');
+      noteInput.type = 'text';
+      noteInput.className = 'ws-quick-note-input';
+      noteInput.placeholder = activeBbDocPath
+        ? `给 ${activeBbDocPath} 记一条批注或纠偏（存于 Codeck 侧栏，不改 git）…`
+        : '给本项目黑板记一条全局批注或架构指示…';
+      const noteBtn = el('button', '记批注', 'station-primary');
+      noteBtn.type = 'submit';
+      noteForm.onsubmit = async (event) => {
+        event.preventDefault();
+        const text = noteInput.value.trim();
+        if (!text) return;
+        noteBtn.disabled = true;
+        try {
+          await request('/api/blackboards/' + encodeURIComponent(selectedBbId) + '/notes', 'POST', {
+            docPath: activeBbDocPath || '',
+            text,
+          });
+          noteInput.value = '';
+          await loadBlackboardTree(selectedBbId, { keepDoc: true });
+        } catch (err) {
+          alert(err.message || '保存批注失败');
+          noteBtn.disabled = false;
+        }
+      };
+      noteForm.append(noteInput, noteBtn);
+      notesBox.append(noteForm);
+
+      const notes = (activeBbTree.notes || []).filter(n => !activeBbDocPath || !n.docPath || n.docPath === activeBbDocPath);
+      if (!notes.length) {
+        notesBox.append(el('p', '暂无批注或 Review 记录。', 'station-meta'));
+      } else {
+        const noteList = el('div', null, 'ws-bb-note-list');
+        for (const n of notes.slice(0, 12)) {
+          const card = el('article', null, 'ws-bb-note-item');
+          const head = el('div', null, 'ws-clip-card-head');
+          const badges = el('div', null, 'ws-page-meta');
+          badges.append(el('span', n.docPath || '全局', 'ws-pill ws-pill-info'));
+          if (n.kind === 'review') {
+            badges.append(el('span', `对抗Review${n.provider ? ` · ${n.provider}` : ''}`, 'ws-pill ws-pill-recommend'));
+          }
+          const nt = formatPageTime(n.createdAt);
+          if (nt) badges.append(el('span', nt, 'station-meta'));
+          const delNote = el('button', '删除', 'ws-page-delete-btn');
+          delNote.type = 'button';
+          delNote.onclick = async () => {
+            if (!window.confirm('确认删除此条黑板批注？')) return;
+            await request(`/api/blackboards/${encodeURIComponent(selectedBbId)}/notes/${encodeURIComponent(n.id)}`, 'DELETE');
+            await loadBlackboardTree(selectedBbId, { keepDoc: true });
+          };
+          head.append(badges, delNote);
+          const body = el('pre', n.text || '', 'ws-clip-preview');
+          body.title = '点击展开/收起';
+          body.onclick = () => body.classList.toggle('expanded');
+          card.append(head, body);
+          noteList.append(card);
+        }
+        notesBox.append(noteList);
+      }
+
+      reader.append(notesBox);
+      bbWorkspace.append(sidebar, reader);
+    }
+
+    function paintBlackboards() {
+      bbSummary.textContent = allBlackboards.length
+        ? `已挂载 ${allBlackboards.length} 个项目公共黑板（零拷贝直读本地文档 + llms.txt）`
+        : '尚未挂载项目黑板（点「＋ 挂载黑板」即可将本地项目的 AGENTS.md / docs / spec 变成随身伴生文档站）';
+
+      bbPickerBar.replaceChildren();
+      for (const bb of allBlackboards) {
+        const btn = el('button', `${bb.name}${bb.noteCount ? ` (${bb.noteCount})` : ''}`, 'ws-filter-btn' + (selectedBbId === bb.id ? ' active' : ''));
+        btn.type = 'button';
+        btn.setAttribute('aria-pressed', String(selectedBbId === bb.id));
+        btn.onclick = () => {
+          if (selectedBbId === bb.id) return;
+          selectedBbId = bb.id;
+          activeBbTree = null;
+          activeBbDocPath = '';
+          activeBbFile = null;
+          bbFileQuery = '';
+          showBbReview = false;
+          paintBbReviewPanel();
+          void loadBlackboardTree(bb.id);
+        };
+        bbPickerBar.append(btn);
+      }
+
+      bbHeaderHost.replaceChildren();
+      const currentBb = allBlackboards.find(b => b.id === selectedBbId);
+      if (currentBb) {
+        const bar = el('div', null, 'station-card ws-bb-active-bar');
+        const info = el('div', null, 'ws-page-main');
+        const titleRow = el('div', null, 'ws-page-meta');
+        titleRow.append(el('strong', currentBb.name, 'ws-clip-title'));
+        titleRow.append(el('span', currentBb.id, 'ws-pill ws-pill-info'));
+        if (activeBbTree?.stats) {
+          titleRow.append(el('span', `${activeBbTree.stats.totalFiles} 份文档 · ${activeBbTree.stats.constitutionCount} 份宪法`, 'station-meta'));
+        }
+        info.append(titleRow, el('span', currentBb.rootPath + (currentBb.description ? ` · ${currentBb.description}` : ''), 'station-meta'));
+
+        const acts = el('div', null, 'station-actions');
+        const copyLlmsBtn = button('复制 llms.txt', async () => {
+          copyLlmsBtn.disabled = true;
+          try {
+            const res = await request('/api/blackboards/' + encodeURIComponent(currentBb.id) + '/llms.txt?format=json');
+            const ok = await copyTextToDevice(res.llmsTxt || '');
+            copyLlmsBtn.textContent = ok ? '已复制 llms.txt' : '复制失败';
+            setTimeout(() => { copyLlmsBtn.textContent = '复制 llms.txt'; }, 1800);
+          } catch (err) {
+            alert(err.message || '生成 llms.txt 失败');
+          } finally {
+            copyLlmsBtn.disabled = false;
+          }
+        });
+        const copyAnchorBtn = button('复制交接锚点', async () => {
+          copyAnchorBtn.disabled = true;
+          try {
+            const q = activeBbDocPath ? `?path=${encodeURIComponent(activeBbDocPath)}` : '';
+            const res = await request('/api/blackboards/' + encodeURIComponent(currentBb.id) + '/anchor' + q);
+            const ok = await copyTextToDevice(res.prompt || '');
+            copyAnchorBtn.textContent = ok ? '已复制锚点' : '复制失败';
+            setTimeout(() => { copyAnchorBtn.textContent = '复制交接锚点'; }, 1800);
+          } catch (err) {
+            alert(err.message || '生成交接锚点失败');
+          } finally {
+            copyAnchorBtn.disabled = false;
+          }
+        });
+        const reviewBtn = button(showBbReview ? '收起 Review' : '对抗 Review', () => {
+          showBbReview = !showBbReview;
+          paintBbReviewPanel();
+        });
+        const removeBtn = el('button', '移除挂载', 'ws-page-delete-btn');
+        removeBtn.type = 'button';
+        removeBtn.onclick = async () => {
+          if (!window.confirm(`确认从 Codeck 移除项目黑板「${currentBb.name}」？（仅移除挂载配置，绝不会删除你本地目录里的任何文件）`)) return;
+          await request('/api/blackboards/' + encodeURIComponent(currentBb.id), 'DELETE');
+          selectedBbId = '';
+          activeBbTree = null;
+          activeBbDocPath = '';
+          activeBbFile = null;
+          showBbReview = false;
+          paintBbReviewPanel();
+          await loadBlackboards();
+        };
+        acts.append(copyLlmsBtn, copyAnchorBtn, reviewBtn, removeBtn);
+        bar.append(info, acts);
+        bbHeaderHost.append(bar);
+      }
+      paintBbWorkspace();
+    }
+
+    async function loadBlackboards() {
+      const data = await request('/api/blackboards');
+      if (currentRevision !== revision || !view.isConnected) return;
+      allBlackboards = data.blackboards || [];
+      if (!allBlackboards.some(b => b.id === selectedBbId)) {
+        selectedBbId = allBlackboards[0]?.id || '';
+        activeBbTree = null;
+        activeBbDocPath = '';
+        activeBbFile = null;
+      }
+      paintTabs();
+      paintBlackboards();
+      if (activeTab === 'blackboards' && selectedBbId && !activeBbTree && !bbTreeLoading) {
+        void loadBlackboardTree(selectedBbId);
+      }
+    }
+
     async function loadPages() {
       const data = await request('/api/pages');
       if (currentRevision !== revision || !view.isConnected) return;
@@ -1198,8 +1724,9 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
     });
     paintTabs();
     paintToolbar();
+    paintBbToolbar();
     paintClipToolbar();
-    await Promise.all([loadPages(), loadClipboards().catch(() => {})]);
+    await Promise.all([loadPages(), loadBlackboards().catch(() => {}), loadClipboards().catch(() => {})]);
   }
 
   function paint() {

@@ -43,7 +43,7 @@ export const CLI_HELP = `Codeck：复用现有服务、授权和会话
   codeck session read NAME
   codeck session send NAME --file PROMPT.txt [--allow-agy]
   codeck session create NAME --provider codex --cwd /project [--worktree /path/to/new-worktree]
-  codeck session handoff NAME [--to NEW_NAME] [--provider agy] [--fallback codex,claude] [--cwd /project] [--note TEXT]
+  codeck session handoff NAME [--to NEW_NAME] [--provider agy] [--fallback codex,claude] [--cwd /project] [--blackboard BB_ID] [--doc REL_PATH] [--note TEXT]
   codeck health [--refresh]
   codeck council list
   codeck council show ID
@@ -100,6 +100,15 @@ export const CLI_HELP = `Codeck：复用现有服务、授权和会话
   codeck clipboard add (--text TEXT | --file FILE) [--title TITLE] [--pinned]
   codeck clipboard update ID [--title TITLE] [--text TEXT | --file FILE] [--pinned]
   codeck clipboard delete ID
+  codeck blackboard list
+  codeck blackboard add NAME --root /project [--id bb-proj] [--docs AGENTS.md,docs,spec] [--desc TEXT]
+  codeck blackboard remove ID
+  codeck blackboard tree ID
+  codeck blackboard read ID --path REL_PATH
+  codeck blackboard llms ID
+  codeck blackboard anchor ID [--path REL_PATH] [--goal TEXT]
+  codeck blackboard note ID (--text TEXT | --file FILE) [--path REL_PATH]
+  codeck blackboard review ID [--path REL_PATH] [--provider codex|claude|agy] [--model MODEL] [--focus TEXT] [--diff] [--publish] [--folder NAME] [--timeout SECONDS]
 配置：~/.config/codeck/client.json（url、tokenFile、caFile），或 CODECK_URL / CODECK_TOKEN / CODECK_CA_FILE。
 可加 --json。发送不自动重试；返回 accepted 仅代表提交路径完成，不代表 Agent 收到或任务完成。`;
 
@@ -117,7 +126,7 @@ export async function loadClientConnection(env = process.env) {
   return { url: parsed.origin, token, ...(caFile ? { ca: await fs.readFile(caFile, 'utf8') } : {}) };
 }
 
-export function clientRequest(connection, endpoint, method = 'GET', body) {
+export function clientRequest(connection, endpoint, method = 'GET', body, { timeoutMs = 60_000 } = {}) {
   return new Promise((resolve, reject) => {
     const data = body === undefined ? null : JSON.stringify(body);
     const req = https.request(new URL(endpoint, connection.url), { method, ca: connection.ca,
@@ -132,7 +141,7 @@ export function clientRequest(connection, endpoint, method = 'GET', body) {
         resolve(value);
       });
     });
-    req.setTimeout(60_000, () => req.destroy(new Error('请求超时；结果未确认，请查询状态，勿重复发送')));
+    req.setTimeout(Math.max(5_000, Number(timeoutMs) || 60_000), () => req.destroy(new Error('请求超时；结果未确认，请查询状态，勿重复发送')));
     req.on('error', error => reject(new Error(`连接失败或结果未确认：${error.message}；请核实状态，勿重复发送`)));
     req.end(data);
   });
@@ -146,8 +155,8 @@ export async function runCodeck(argv, connection, { request = clientRequest, rpc
     action = 'show';
   }
   const positional = [], options = {};
-  const allowed = new Set(['layout', 'folder', 'file', 'record', 'repo', 'commit', 'evidence', 'provider', 'providers', 'fallback', 'worktree', 'cwd', 'title', 'id', 'source-key', 'session', 'purpose', 'role', 'parent', 'mission-file', 'lead', 'worker', 'critic', 'max-rounds', 'escalation', 'escalated-only', 'dry-run', 'older-than-days', 'keep-latest', 'text', 'pinned', 'telegram', 'revision', 'in', 'at', 'reason', 'to', 'note', 'ttl', 'out', 'kind', 'summary', 'prompt', 'bot', 'dedupe-key', 'url', 'source', 'source-session', 'allow-agy', 'refresh', 'publish', 'timeout', 'apply-soul']);
-  const booleanFlags = new Set(['allow-agy', 'refresh', 'publish', 'apply-soul', 'escalated-only', 'dry-run', 'pinned']);
+  const allowed = new Set(['layout', 'folder', 'file', 'record', 'repo', 'commit', 'evidence', 'provider', 'providers', 'fallback', 'worktree', 'cwd', 'title', 'id', 'source-key', 'session', 'purpose', 'role', 'parent', 'mission-file', 'lead', 'worker', 'critic', 'max-rounds', 'escalation', 'escalated-only', 'dry-run', 'older-than-days', 'keep-latest', 'text', 'pinned', 'telegram', 'revision', 'in', 'at', 'reason', 'to', 'note', 'ttl', 'out', 'kind', 'summary', 'prompt', 'bot', 'dedupe-key', 'url', 'source', 'source-session', 'allow-agy', 'refresh', 'publish', 'timeout', 'apply-soul', 'root', 'docs', 'desc', 'path', 'goal', 'focus', 'model', 'diff', 'blackboard', 'doc']);
+  const booleanFlags = new Set(['allow-agy', 'refresh', 'publish', 'apply-soul', 'escalated-only', 'dry-run', 'pinned', 'diff']);
   for (let i = 0; i < args.length; i++) {
     if (!args[i].startsWith('--')) { positional.push(args[i]); continue; }
     const key = args[i].slice(2);
@@ -160,7 +169,7 @@ export async function runCodeck(argv, connection, { request = clientRequest, rpc
   const commandOptions = {
     'telegram:list': [], 'bot:list': [], 'bot:create': ['session', 'purpose', 'role', 'parent', 'mission-file'], 'bot:update': ['session', 'purpose', 'role', 'parent', 'mission-file'], 'bot:org': [], 'bot:show': [], 'bot:soul': ['file'], 'bot:soul-backups': [],
     'bot:bind-telegram': ['telegram'], 'bot:unbind-telegram': ['telegram'],
-    'session:checkpoint': ['file', 'record'], 'session:list': [], 'session:read': [], 'session:send': ['file', 'allow-agy'], 'session:create': ['provider', 'cwd', 'worktree'], 'session:handoff': ['to', 'provider', 'fallback', 'cwd', 'note'],
+    'session:checkpoint': ['file', 'record'], 'session:list': [], 'session:read': [], 'session:send': ['file', 'allow-agy'], 'session:create': ['provider', 'cwd', 'worktree'], 'session:handoff': ['to', 'provider', 'fallback', 'cwd', 'blackboard', 'doc', 'note'],
     'health:show': ['refresh'], 'system:health': ['refresh'],
     'council:list': [], 'council:show': [], 'council:run': ['title', 'prompt', 'file', 'providers', 'cwd', 'publish', 'folder', 'timeout'],
     'mission:list': ['bot', 'escalated-only'], 'mission:show': [], 'mission:run': ['title', 'prompt', 'file', 'bot', 'cwd', 'lead', 'worker', 'critic', 'max-rounds', 'escalation', 'folder', 'timeout', 'dry-run'],
@@ -179,11 +188,12 @@ export async function runCodeck(argv, connection, { request = clientRequest, rpc
     'review:list': [], 'review:run': [], 'review:show': [], 'review:approve': ['id', 'apply-soul', 'note'], 'review:reject': ['id', 'note'],
     'page:list': ['folder'], 'page:read': [], 'page:export': ['out'], 'page:publish': ['layout', 'folder', 'title', 'id', 'source-key', 'session', 'revision', 'evidence'], 'page:share': ['ttl'], 'page:revoke': [], 'page:delete': [], 'page:cleanup': ['folder', 'older-than-days', 'keep-latest', 'dry-run'],
     'clipboard:list': [], 'clipboard:get': [], 'clipboard:add': ['title', 'text', 'file', 'pinned'], 'clipboard:update': ['title', 'text', 'file', 'pinned'], 'clipboard:delete': [],
+    'blackboard:list': [], 'blackboard:add': ['root', 'id', 'docs', 'desc'], 'blackboard:remove': [], 'blackboard:tree': [], 'blackboard:read': ['path'], 'blackboard:llms': [], 'blackboard:anchor': ['path', 'goal'], 'blackboard:note': ['text', 'file', 'path'], 'blackboard:review': ['path', 'provider', 'model', 'focus', 'diff', 'publish', 'folder', 'timeout'],
   }[area + ':' + action];
   if (!commandOptions || Object.keys(options).some(key => !commandOptions.includes(key))) throw new Error('未知命令或该命令不支持此参数');
   const name = positional[0];
   if (positional.length > 1) throw new Error('参数过多；正文请使用 --file');
-  const call = (endpoint, method, body) => request(connection, endpoint, method, body);
+  const call = (endpoint, method, body, reqOpts) => request(connection, endpoint, method, body, reqOpts);
   if (area === 'health' || (area === 'system' && action === 'health')) {
     return call(`/api/system/health${options.refresh ? '?refresh=1' : ''}`);
   }
@@ -278,6 +288,8 @@ export async function runCodeck(argv, connection, { request = clientRequest, rpc
         ...(options.provider ? { client: options.provider } : {}),
         ...(fallbackProviders.length ? { fallbackProviders } : {}),
         ...(options.cwd ? { cwd: options.cwd } : {}),
+        ...(options.blackboard ? { blackboard: options.blackboard } : {}),
+        ...(options.doc ? { blackboardDoc: options.doc } : {}),
         ...(options.note ? { note: options.note } : {}),
       });
     }
@@ -515,6 +527,65 @@ export async function runCodeck(argv, connection, { request = clientRequest, rpc
     }
     throw new Error('未知 clipboard 命令');
   }
+  if (area === 'blackboard') {
+    if (action === 'list') return call('/api/blackboards');
+    if (action === 'add') {
+      if (!options.root) throw new Error('挂载项目黑板需提供 --root /abs/path');
+      const docPaths = options.docs
+        ? options.docs.split(',').map((s) => s.trim()).filter(Boolean)
+        : undefined;
+      return call('/api/blackboards', 'POST', {
+        ...(name ? { name } : {}),
+        ...(options.id ? { id: options.id } : {}),
+        rootPath: options.root,
+        ...(docPaths ? { docPaths } : {}),
+        ...(options.desc ? { description: options.desc } : {}),
+      });
+    }
+    if (!name) throw new Error('请指定项目黑板 ID');
+    if (action === 'remove') {
+      await call(`/api/blackboards/${encodeURIComponent(name)}`, 'DELETE');
+      return { deletedBlackboard: true, id: name };
+    }
+    if (action === 'tree') return call(`/api/blackboards/${encodeURIComponent(name)}`);
+    if (action === 'read') {
+      if (!options.path) throw new Error('读取黑板文档需提供 --path 相对路径');
+      return call(`/api/blackboards/${encodeURIComponent(name)}/file?${new URLSearchParams({ path: options.path })}`);
+    }
+    if (action === 'llms') {
+      return call(`/api/blackboards/${encodeURIComponent(name)}/llms.txt?format=json`);
+    }
+    if (action === 'anchor') {
+      const q = new URLSearchParams();
+      if (options.path) q.set('path', options.path);
+      if (options.goal) q.set('goal', options.goal);
+      return call(`/api/blackboards/${encodeURIComponent(name)}/anchor${q.toString() ? `?${q}` : ''}`);
+    }
+    if (action === 'note') {
+      if (options.text && options.file) throw new Error('--text 与 --file 请只选一个');
+      const text = options.file ? await fs.readFile(options.file, 'utf8') : (options.text || '');
+      if (!text.trim()) throw new Error('请提供 --text 或 --file 批注内容');
+      return call(`/api/blackboards/${encodeURIComponent(name)}/notes`, 'POST', {
+        text,
+        ...(options.path ? { docPath: options.path } : {}),
+      });
+    }
+    if (action === 'review') {
+      const timeoutMs = options.timeout ? Math.round(Number(options.timeout) * 1000) : 240_000;
+      const result = await call(`/api/blackboards/${encodeURIComponent(name)}/review`, 'POST', {
+        ...(options.path ? { docPath: options.path } : {}),
+        ...(options.provider ? { provider: options.provider } : {}),
+        ...(options.model ? { model: options.model } : {}),
+        ...(options.focus ? { focus: options.focus } : {}),
+        ...(options.diff ? { includeDiff: true } : {}),
+        ...(options.publish ? { publishPage: true } : {}),
+        ...(options.folder ? { folder: options.folder } : {}),
+        timeoutMs,
+      }, { timeoutMs: timeoutMs + 15_000 });
+      return result.page?.url ? { ...result, page: { ...result.page, url: new URL(result.page.url, connection.url).href } } : result;
+    }
+    throw new Error('未知 blackboard 命令');
+  }
   throw new Error(CLI_HELP);
 }
 
@@ -615,6 +686,33 @@ export function formatClientResult(value) {
     return `${value.id}${value.pinned ? ' ★' : ''} · ${value.title}\n\n${value.content}`;
   }
   if (value.deletedClipboard && value.id) return `已删除剪贴板 ${value.id}`;
+  if (value.deletedBlackboard && value.id) return `已移除项目黑板 ${value.id}`;
+  if (value.blackboards) {
+    return value.blackboards.map((b) => `${b.id}\t${b.name}\t${b.rootPath}\t批注:${b.noteCount || 0}`).join('\n') || '暂无已挂载的项目黑板';
+  }
+  if (typeof value.llmsTxt === 'string') return value.llmsTxt.trimEnd();
+  if (value.id && typeof value.prompt === 'string' && !value.proposal) return value.prompt;
+  if (value.blackboard && Array.isArray(value.files)) {
+    const lines = [
+      `项目黑板 ${value.blackboard.name}（${value.blackboard.id}） · ${value.blackboard.rootPath}`,
+      `共 ${value.stats?.totalFiles ?? value.files.length} 份文档（宪法 ${value.stats?.constitutionCount ?? 0} · 批注 ${value.stats?.noteCount ?? 0}）`,
+      '',
+      ...value.files.map((f) => `${f.isConstitution ? '[宪法] ' : ''}${f.path}\t${f.title}${f.noteCount ? ` (${f.noteCount}注)` : ''}`),
+    ];
+    return lines.join('\n');
+  }
+  if (value.blackboard && typeof value.raw === 'string' && value.path) {
+    return `# ${value.blackboard.name} · ${value.path}\n\n${value.raw}`;
+  }
+  if (value.blackboardId && typeof value.reviewMarkdown === 'string') {
+    const lines = [
+      `对抗 Review（${value.blackboardId}${value.docPath ? ` · ${value.docPath}` : ''} · ${value.provider}${value.model ? `/${value.model}` : ''}）`,
+      ...(value.page?.url ? [`Page：${value.page.url}`] : []),
+      '',
+      value.reviewMarkdown,
+    ];
+    return lines.join('\n');
+  }
   if (value.deleted && value.id) return `已删除页面 ${value.id}`;
   if (Object.hasOwn(value, 'deletedCount') && Object.hasOwn(value, 'matchedCount')) {
     if (value.dryRun) {

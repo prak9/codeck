@@ -43,6 +43,7 @@ import { understandTelegram } from './telegram-routing.js';
 import { createTelegramTask } from './telegram-task.js';
 import { createPageStore, mountPublishedPages } from './published-pages.js';
 import { createClipboardStore, mountClipboardRoutes } from './clipboards.js';
+import { createBlackboardStore, mountBlackboardRoutes } from './blackboards.js';
 import { createAgentImages } from './agent-images.js';
 import { AgentHub, AgentRegistry } from './agent-connection.js';
 import { answerSessionQuestion, capturePanes, createSession, detectWindowSizeSupport, dismissSessionCommand, interruptSession, killSession, listSessions, parseViewport, renameSession, selectSessionCommand, selectSessionModel, sendSessionMessage, submitTerminalInput, validateSessionName } from './tmux.js';
@@ -91,6 +92,7 @@ const checkpoints = await createCheckpoints(path.join(dataDir, 'checkpoints.json
 const workfiles = createWorkfiles(path.join(dataDir, 'workfiles'), { uploadRoot });
 const pageStore = createPageStore(path.join(dataDir, 'pages'));
 const clipboardStore = createClipboardStore(path.join(dataDir, 'clipboards.json'));
+const blackboardStore = createBlackboardStore(path.join(dataDir, 'blackboards.json'));
 const mobileReleases = createMobileReleaseService({ directory: path.join(dataDir, 'ios-releases') });
 const alwaysOnStore = new AlwaysOnStore(path.join(dataDir, 'super-agent.db'));
 const workstation = new WorkstationStore(alwaysOnStore.db);
@@ -115,7 +117,7 @@ const parseClipboardJson = express.json({ limit: '512kb' });
 const parsePageJson = express.json({ limit: '20mb' });
 app.use((req, res, next) => {
   if (req.method === 'POST' && ['/api/uploads/images', '/api/uploads/files'].includes(req.path)) return next();
-  if (req.path === '/api/clipboards' || req.path.startsWith('/api/clipboards/')) return parseClipboardJson(req, res, next);
+  if (req.path === '/api/clipboards' || req.path.startsWith('/api/clipboards/') || req.path === '/api/blackboards' || req.path.startsWith('/api/blackboards/')) return parseClipboardJson(req, res, next);
   if (req.path === '/api/pages' || req.path.startsWith('/api/pages/') || req.path.startsWith('/pages/')) return parsePageJson(req, res, next);
   return parseJson(req, res, next);
 });
@@ -231,7 +233,15 @@ app.use('/api', authenticateApiRequest);
 const historySearch = createHistorySearch({ directory: path.join(process.env.CODECK_DATA_DIR || path.join(os.homedir(), '.codeck'), 'history-search') });
 mountHistoryRoutes(app, { history: historySearch, ownerOnly });
 mountWorkfiles(app, { store: workfiles, pages: pageStore, sessions: () => sessionSnapshots.get(), ownerOnly });
+const pageAuth = (req, res, next) => {
+  if (req.headers.authorization) return authenticateApiRequest(req, res, () => ownerOnly(req, res, next));
+  if (requestHasWebSession(req)) return next();
+  res.set('Cache-Control', 'no-store');
+  return webAuthEnabled ? res.redirect(`/login.html?next=${encodeURIComponent(req.originalUrl)}`)
+    : res.status(401).json({ error: '请使用主 Token 访问；浏览器登录需启用 CODECK_WEB_AUTH' });
+};
 mountClipboardRoutes(app, { store: clipboardStore, ownerOnly });
+mountBlackboardRoutes(app, { store: blackboardStore, ownerOnly, pageAuth, pageStore });
 mountPublishedPages(app, {
   store: pageStore,
   resolveTarget: async name => sessionTarget(await sessionSnapshots.get(), name),
@@ -247,13 +257,7 @@ mountPublishedPages(app, {
     return sessionRpc({ url: `https://127.0.0.1:${port}`, token: accessToken, ca: String(tls.cert) }, { type: 'sendSessionMessage', ...target, text, commandId });
   },
   apiAuth: (_req, _res, next) => next(), // Already authenticated by the /api middleware above.
-  pageAuth: (req, res, next) => {
-    if (req.headers.authorization) return authenticateApiRequest(req, res, () => ownerOnly(req, res, next));
-    if (requestHasWebSession(req)) return next();
-    res.set('Cache-Control', 'no-store');
-    return webAuthEnabled ? res.redirect(`/login.html?next=${encodeURIComponent(req.originalUrl)}`)
-      : res.status(401).json({ error: '请使用主 Token 访问；浏览器登录需启用 CODECK_WEB_AUTH' });
-  },
+  pageAuth,
 });
 
 app.get('/api/tasks', ownerOnly, async (_req, res, next) => {
@@ -441,6 +445,8 @@ app.post('/api/sessions/:name/handoff', ownerOnly, async (req, res, next) => {
       client: body.client || body.provider,
       cwd: body.cwd,
       note: body.note,
+      blackboard: body.blackboard,
+      blackboardDoc: body.blackboardDoc,
       fallbackProviders: Array.isArray(body.fallbackProviders) ? body.fallbackProviders : [],
       rebind: body.rebind !== false,
     }, {
@@ -449,6 +455,7 @@ app.post('/api/sessions/:name/handoff', ownerOnly, async (req, res, next) => {
       killSession,
       checkpoints,
       workfiles,
+      blackboards: blackboardStore,
       workstation,
       openThread: (provider, threadId, options) => agentRegistry.openThread(provider, threadId, options),
       invalidateSessions: () => invalidateSessionSnapshots().catch(() => {}),

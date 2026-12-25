@@ -1,0 +1,229 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import express from 'express';
+import { createBlackboardStore, mountBlackboardRoutes } from '../src/blackboards.js';
+import { createPageStore } from '../src/published-pages.js';
+import { handoffSession } from '../src/session-handoff.js';
+import { formatClientResult, runCodeck } from '../src/codeck-client.js';
+
+const TINY_PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+  'base64',
+);
+
+test('Project Blackboard supports zero-copy mounting, strict containment, Markdown/TSV rendering, llms.txt, sidecar notes, and cold-start adversarial review', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'codeck-bb-test-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+
+  const projectDir = path.join(root, 'demo-proj');
+  const outsideDir = path.join(root, 'outside-secret');
+  await fs.mkdir(path.join(projectDir, 'docs', 'img'), { recursive: true });
+  await fs.mkdir(path.join(projectDir, 'journal'), { recursive: true });
+  await fs.mkdir(outsideDir, { recursive: true });
+
+  await fs.writeFile(path.join(outsideDir, 'secret.txt'), 'TOP_SECRET_OUTSIDE');
+  await fs.writeFile(path.join(projectDir, 'AGENTS.md'), '# Demo Constitution\n\nRule 1: Always verify before merging.\n');
+  await fs.writeFile(path.join(projectDir, 'docs', 'img', 'diagram.png'), TINY_PNG);
+  await fs.writeFile(
+    path.join(projectDir, 'docs', 'adr-001.md'),
+    '# ADR-001: Blackboard Pattern\n\n## 背景\n外置文档黑板。\n\n## 图示\n![架构图](img/diagram.png)\n\n## 结论\n零拷贝直读。\n',
+  );
+  await fs.writeFile(
+    path.join(projectDir, 'journal', 'metrics.tsv'),
+    'date\tmetric\tstatus\n2026-12-25\t+12.3%\tPASS\n',
+  );
+  // Malicious symlink pointing outside project root
+  await fs.symlink(path.join(outsideDir, 'secret.txt'), path.join(projectDir, 'docs', 'escape.txt'));
+
+  const reviewPrompts = [];
+  const store = createBlackboardStore(path.join(root, 'blackboards.json'), {
+    execFn: async (cmd, args) => {
+      if (cmd === 'git') return { stdout: '+new line in diff\n', stderr: '' };
+      reviewPrompts.push({ cmd, args });
+      return {
+        stdout: '### 总体裁决：需修订\n- **P1**: 缺少回滚触发条件与压测上限。\n',
+        stderr: '',
+      };
+    },
+  });
+  const pageStore = createPageStore(path.join(root, 'pages'));
+
+  const app = express();
+  app.use(express.json());
+  const ownerOnly = (req, res, next) => (req.headers.authorization === 'Bearer owner' ? next() : res.status(403).json({ error: 'forbidden' }));
+  mountBlackboardRoutes(app, { store, ownerOnly, pageAuth: ownerOnly, pageStore });
+
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const api = (url, method = 'GET', body, owner = true) => fetch(base + url, {
+    method,
+    headers: {
+      Authorization: owner ? 'Bearer owner' : 'Bearer share',
+      ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+    },
+    ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+  });
+
+  // Owner-only enforcement
+  assert.equal((await api('/api/blackboards', 'GET', undefined, false)).status, 403);
+  assert.equal((await api('/api/blackboards', 'POST', { rootPath: projectDir }, false)).status, 403);
+
+  // Mount project with auto-discovered docPaths (AGENTS.md, docs, journal)
+  const createRes = await api('/api/blackboards', 'POST', {
+    name: 'Demo Project',
+    rootPath: projectDir,
+    description: '架构与实验黑板',
+  });
+  assert.equal(createRes.status, 201);
+  const created = await createRes.json();
+  assert.equal(created.id, 'bb-demo-project');
+  assert.ok(created.docPaths.includes('AGENTS.md'));
+  assert.ok(created.docPaths.includes('docs'));
+  assert.ok(created.docPaths.includes('journal'));
+
+  // Tree scan categorizes constitution + groups and skips outside symlink
+  const treeRes = await (await api(`/api/blackboards/${created.id}`)).json();
+  assert.equal(treeRes.constitution.length, 1);
+  assert.equal(treeRes.constitution[0].path, 'AGENTS.md');
+  assert.equal(treeRes.constitution[0].title, 'Demo Constitution');
+  const allPaths = treeRes.files.map((f) => f.path);
+  assert.ok(allPaths.includes('docs/adr-001.md'));
+  assert.ok(allPaths.includes('journal/metrics.tsv'));
+  assert.equal(allPaths.includes('docs/escape.txt'), false, 'symlink escaping rootPath must never appear');
+
+  // Direct traversal & symlink read are strictly blocked
+  assert.equal((await api(`/api/blackboards/${created.id}/file?path=../outside-secret/secret.txt`)).status, 400);
+  assert.equal((await api(`/api/blackboards/${created.id}/file?path=docs/escape.txt`)).status, 403);
+
+  // Markdown rendering inlines local image & full view applies strict opaque-origin sandbox CSP
+  const mdFile = await (await api(`/api/blackboards/${created.id}/file?path=docs/adr-001.md`)).json();
+  assert.equal(mdFile.title, 'ADR-001: Blackboard Pattern');
+  assert.match(mdFile.html, /data:image\/png;base64,/);
+
+  const viewRes = await api(`/blackboards/${created.id}/view?path=docs/adr-001.md`);
+  assert.equal(viewRes.status, 200);
+  assert.match(viewRes.headers.get('content-security-policy') || '', /sandbox allow-scripts/);
+
+  // TSV table rendering works cleanly
+  const tsvFile = await (await api(`/api/blackboards/${created.id}/file?path=journal/metrics.tsv`)).json();
+  assert.match(tsvFile.html, /<table>/);
+  assert.match(tsvFile.html, /\+12\.3%/);
+
+  // Sidecar note stored outside user's repo (zero git pollution)
+  const noteRes = await api(`/api/blackboards/${created.id}/notes`, 'POST', {
+    docPath: 'docs/adr-001.md',
+    text: '下一步补齐超时重试约束',
+  });
+  assert.equal(noteRes.status, 201);
+  const savedNote = await noteRes.json();
+  const projRootEntries = await fs.readdir(projectDir);
+  assert.equal(projRootEntries.includes('.codeck'), false, 'project directory must remain untouched');
+
+  // llms.txt & anchor prompt include constitution, docs, and recent human note
+  const llmsRes = await api(`/api/blackboards/${created.id}/llms.txt`);
+  assert.equal(llmsRes.status, 200);
+  const llmsText = await llmsRes.text();
+  assert.match(llmsText, /Demo Constitution/);
+  assert.match(llmsText, /ADR-001: Blackboard Pattern/);
+  assert.match(llmsText, /下一步补齐超时重试约束/);
+
+  const anchorRes = await (await api(`/api/blackboards/${created.id}/anchor?path=docs/adr-001.md&goal=补齐测试`)).json();
+  assert.match(anchorRes.prompt, /项目公共黑板锚点/);
+  assert.match(anchorRes.prompt, /AGENTS\.md/);
+  assert.match(anchorRes.prompt, /adr-001\.md/);
+
+  // Cold-start adversarial review records review note & optionally publishes a Page
+  const reviewRes = await api(`/api/blackboards/${created.id}/review`, 'POST', {
+    docPath: 'docs/adr-001.md',
+    provider: 'codex',
+    focus: '检查边界与过度设计',
+    includeDiff: true,
+    publishPage: true,
+  });
+  assert.equal(reviewRes.status, 201);
+  const reviewed = await reviewRes.json();
+  assert.equal(reviewed.note.kind, 'review');
+  assert.match(reviewed.reviewMarkdown, /缺少回滚触发条件/);
+  assert.ok(reviewed.page?.id);
+  assert.equal(reviewPrompts.length, 1);
+
+  // Delete note
+  assert.equal((await api(`/api/blackboards/${created.id}/notes/${savedNote.id}`, 'DELETE')).status, 204);
+
+  // CLI commands work end-to-end
+  const reqShim = async (_c, endpoint, method, body) => {
+    const res = await api(endpoint, method || 'GET', body);
+    if (res.status === 204) return {};
+    const json = await res.json();
+    if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
+    return json;
+  };
+  const cliList = await runCodeck(['blackboard', 'list'], { url: base }, { request: reqShim });
+  assert.match(formatClientResult(cliList), /bb-demo-project\tDemo Project/);
+  const cliLlms = await runCodeck(['blackboard', 'llms', created.id], { url: base }, { request: reqShim });
+  assert.match(formatClientResult(cliLlms), /Project Blackboard \(llms\.txt\)/);
+  const cliTree = await runCodeck(['blackboard', 'tree', created.id], { url: base }, { request: reqShim });
+  assert.match(formatClientResult(cliTree), /\[宪法\] AGENTS\.md/);
+  const cliDel = await runCodeck(['blackboard', 'remove', created.id], { url: base }, { request: reqShim });
+  assert.match(formatClientResult(cliDel), /已移除项目黑板 bb-demo-project/);
+});
+
+test('Blackboard-Anchored Handoff injects project blackboard anchor automatically by CWD or explicitly by --blackboard', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'codeck-bb-handoff-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+
+  const repoDir = path.join(root, 'mimus');
+  await fs.mkdir(path.join(repoDir, 'spec'), { recursive: true });
+  await fs.writeFile(path.join(repoDir, 'AGENTS.md'), '# Mimus Constitution\n');
+  await fs.writeFile(path.join(repoDir, 'spec', 'issue-42.md'), '# Issue 42: Wire Protocol\n');
+
+  const blackboards = createBlackboardStore(path.join(root, 'blackboards.json'));
+  const bb = await blackboards.create({ name: 'Mimus', rootPath: repoDir });
+  await blackboards.addNote(bb.id, { docPath: 'spec/issue-42.md', text: '优先保障协议兼容性' });
+
+  const submitted = [];
+  const sessions = [{ name: 'dev', createdAt: 1000, agent: { kind: 'codex', id: 'th-1', cwd: repoDir } }];
+  const res = await handoffSession({
+    sourceName: 'dev',
+    targetName: 'dev-h2',
+    client: 'agy',
+    blackboardDoc: 'spec/issue-42.md',
+  }, {
+    listSessions: async () => sessions,
+    createSession: async ({ name, client, cwd }) => {
+      sessions.push({ name, createdAt: 2000, agent: { kind: client, id: 'th-2', cwd } });
+    },
+    blackboards,
+    submitBrief: async (name, text) => { submitted.push({ name, text }); },
+  });
+
+  assert.equal(res.blackboardId, bb.id);
+  assert.equal(submitted.length, 1);
+  assert.match(submitted[0].text, /项目公共黑板锚点（Mimus/);
+  assert.match(submitted[0].text, /AGENTS\.md/);
+  assert.match(submitted[0].text, /issue-42\.md/);
+  assert.match(submitted[0].text, /优先保障协议兼容性/);
+});
+
+test('Pages UI bundles Project Blackboard tab and stylesheet cleanly', async () => {
+  const [wsJs, wsCss, indexHtml, remoteHtml] = await Promise.all([
+    fs.readFile(path.resolve('public/workstation.js'), 'utf8'),
+    fs.readFile(path.resolve('public/workstation.css'), 'utf8'),
+    fs.readFile(path.resolve('public/index.html'), 'utf8'),
+    fs.readFile(path.resolve('public/remote.html'), 'utf8'),
+  ]);
+  assert.match(wsJs, /项目黑板（/);
+  assert.match(wsJs, /\/api\/blackboards/);
+  assert.match(wsJs, /复制 llms\.txt/);
+  assert.match(wsJs, /复制交接锚点/);
+  assert.match(wsJs, /对抗 Review/);
+  assert.match(wsCss, /\.ws-bb-workspace/);
+  assert.match(indexHtml, /workstation\.css\?v=19/);
+  assert.match(remoteHtml, /workstation\.css\?v=19/);
+});

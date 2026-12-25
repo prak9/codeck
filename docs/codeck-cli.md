@@ -49,8 +49,13 @@ codeck bot soul-backups codeckbot
 ### 跨引擎交接、节点健康与多引擎决策会诊
 
 ```sh
-# 跨引擎热交接（支持显式 --fallback，绝不静默降级）
-codeck session handoff research --provider codex --fallback claude,qodercli --note "切到 Codex 跑回归"
+# 跨引擎热交接（支持显式 --fallback 与项目黑板锚定，绝不静默降级）
+codeck session handoff research --provider codex --fallback claude,qodercli --blackboard bb-py --doc RESEARCH.md --note "切到 Codex 跑回归"
+
+# 项目公共黑板（零拷贝挂载本地文档、llms.txt 索引、侧栏批注与冷启动异构对抗 Review）
+codeck blackboard add Codeck --root /data/code/codeck --desc "Codeck 架构与文档黑板"
+codeck blackboard llms bb-codeck
+codeck blackboard review bb-codeck --path docs/blackboards.md --provider codex --diff --publish
 
 # 查看本机健康状态（CPU/内存/僵尸 pane/孤立 worktree/CLI 可用性）
 codeck health --refresh

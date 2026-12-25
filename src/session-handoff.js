@@ -49,6 +49,7 @@ export function buildHandoffBrief({
   checkpoint = null,
   workfiles = [],
   recentTurns = [],
+  blackboardAnchor = '',
   extraNote = '',
 } = {}) {
   const from = sourceProvider || sourceSession?.agent?.kind || '';
@@ -56,6 +57,10 @@ export function buildHandoffBrief({
   const lines = [`## 会话交接（来自 ${sourceSession?.name || '原会话'}${switchSuffix}）`, ''];
   if (from && targetClient && from !== targetClient) {
     lines.push(`- **跨引擎交接**：从 \`${from}\` 切换至 \`${targetClient}\`，请直接继承下方已验证上下文。`, '');
+  }
+  const anchorText = String(blackboardAnchor || '').trim();
+  if (anchorText) {
+    lines.push(anchorText.slice(0, 1200), '');
   }
   const progress = checkpoint?.progress || null;
   if (progress) {
@@ -120,6 +125,8 @@ export async function handoffSession({
   client,
   cwd,
   note = '',
+  blackboard = '',
+  blackboardDoc = '',
   fallbackProviders = [],
   rebind = true,
 }, {
@@ -128,6 +135,7 @@ export async function handoffSession({
   killSession,
   checkpoints,
   workfiles,
+  blackboards = null,
   workstation = null,
   openThread,
   invalidateSessions,
@@ -177,6 +185,28 @@ export async function handoffSession({
     }
   }
 
+  let blackboardId = null;
+  let blackboardAnchor = '';
+  if (blackboards) {
+    try {
+      let matched = null;
+      if (typeof blackboard === 'string' && blackboard.trim()) {
+        matched = await blackboards.get(blackboard.trim());
+      } else if (resolvedCwd && typeof blackboards.findByCwd === 'function') {
+        matched = await blackboards.findByCwd(resolvedCwd);
+      }
+      if (matched && typeof blackboards.buildAnchorPrompt === 'function') {
+        blackboardId = matched.id;
+        blackboardAnchor = await blackboards.buildAnchorPrompt(matched.id, {
+          docPath: typeof blackboardDoc === 'string' ? blackboardDoc.trim() : '',
+        });
+      }
+    } catch (error) {
+      // Explicit blackboard ID errors should surface; auto-match failures remain non-fatal.
+      if (typeof blackboard === 'string' && blackboard.trim()) throw error;
+    }
+  }
+
   if (inPlace) {
     await killSession(source.name);
   }
@@ -199,6 +229,7 @@ export async function handoffSession({
     checkpoint: sourceCheckpoint,
     workfiles: sourceWorkfiles,
     recentTurns,
+    blackboardAnchor,
     extraNote: note,
   });
 
@@ -262,6 +293,7 @@ export async function handoffSession({
     fallbackUsed: launch.fallbackUsed,
     fallbackAttempts: launch.fallbackAttempts,
     cwd: resolvedCwd || '',
+    blackboardId,
     copiedWorkfiles,
     reboundTasks: rebindSummary.reboundTasks,
     reboundBots: rebindSummary.reboundBots,
