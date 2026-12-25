@@ -482,46 +482,29 @@ export function createBlackboardStore(filePath, {
       ? bb.docPaths
       : await discoverDefaultDocPaths(realRoot);
 
+    const MAX_RAW_PER_DIR = 2500;
     const seen = new Set();
-    const collected = [];
     const notesByDoc = new Map();
     for (const note of (bb.notes || [])) {
       const key = note.docPath || '';
       notesByDoc.set(key, (notesByDoc.get(key) || 0) + 1);
     }
 
-    async function recordFile(absReal, stat) {
-      if (collected.length >= MAX_TREE_FILES) return;
+    const directCandidates = [];
+    const dirBuckets = [];
+
+    function pushCandidate(bucket, absReal, stat) {
       if (!isContained(realRoot, absReal)) return;
       const rel = toPosixRel(path.relative(realRoot, absReal));
       if (!rel || seen.has(rel)) return;
       const ext = path.extname(rel).toLowerCase();
       if (!READABLE_EXTS.has(ext)) return;
       seen.add(rel);
-      const base = path.basename(rel);
-      const isConstitution = !rel.includes('/') && CONSTITUTION_FILES.has(base);
-      const title = (ext === '.md' || ext === '.markdown')
-        ? await extractMarkdownTitle(absReal, base)
-        : base;
-      const group = isConstitution
-        ? '项目宪法'
-        : (rel.includes('/') ? rel.split('/')[0] : '根目录');
-      collected.push({
-        path: rel,
-        absPath: absReal,
-        name: base,
-        title,
-        ext,
-        group,
-        isConstitution,
-        bytes: stat.size,
-        updatedAt: stat.mtime.toISOString(),
-        noteCount: notesByDoc.get(rel) || 0,
-      });
+      bucket.push({ absReal, rel, ext, stat });
     }
 
-    async function walkDir(dirReal, depth, maxDepth) {
-      if (depth > maxDepth || collected.length >= MAX_TREE_FILES) return;
+    async function walkDir(dirReal, depth, maxDepth, bucket) {
+      if (depth > maxDepth || bucket.length >= MAX_RAW_PER_DIR) return;
       let entries;
       try {
         entries = await fs.readdir(dirReal, { withFileTypes: true });
@@ -530,7 +513,7 @@ export function createBlackboardStore(filePath, {
       }
       entries.sort((a, b) => a.name.localeCompare(b.name));
       for (const entry of entries) {
-        if (collected.length >= MAX_TREE_FILES) break;
+        if (bucket.length >= MAX_RAW_PER_DIR) break;
         if (IGNORED_DIRS.has(entry.name)) continue;
         if (entry.name.startsWith('.') && entry.name !== '.plan') continue;
         const child = path.join(dirReal, entry.name);
@@ -544,15 +527,14 @@ export function createBlackboardStore(filePath, {
           continue;
         }
         if (stat.isDirectory()) {
-          await walkDir(realChild, depth + 1, maxDepth);
+          await walkDir(realChild, depth + 1, maxDepth, bucket);
         } else if (stat.isFile()) {
-          await recordFile(realChild, stat);
+          pushCandidate(bucket, realChild, stat);
         }
       }
     }
 
     for (const relEntry of roots) {
-      if (collected.length >= MAX_TREE_FILES) break;
       const target = relEntry === '.' ? realRoot : path.resolve(realRoot, relEntry);
       let realTarget;
       let stat;
@@ -564,11 +546,54 @@ export function createBlackboardStore(filePath, {
         continue;
       }
       if (stat.isFile()) {
-        await recordFile(realTarget, stat);
+        pushCandidate(directCandidates, realTarget, stat);
       } else if (stat.isDirectory()) {
-        // When falling back to '.', only scan depth 1 so we don't crawl giant source trees.
-        await walkDir(realTarget, 0, relEntry === '.' ? 0 : MAX_TREE_DEPTH);
+        const bucket = [];
+        await walkDir(realTarget, 0, relEntry === '.' ? 0 : MAX_TREE_DEPTH, bucket);
+        // Keep freshest files first inside large directories so active docs are never crowded out.
+        bucket.sort((a, b) => (b.stat.mtimeMs - a.stat.mtimeMs) || a.rel.localeCompare(b.rel));
+        if (bucket.length) dirBuckets.push(bucket);
       }
+    }
+
+    // Fair round-robin allocation across directory roots so one huge archive dir never starves siblings (e.g. journal/).
+    const selected = directCandidates.slice(0, MAX_TREE_FILES);
+    const totalAvailable = directCandidates.length + dirBuckets.reduce((acc, b) => acc + b.length, 0);
+    const cursors = dirBuckets.map(() => 0);
+    let progressed = true;
+    while (selected.length < MAX_TREE_FILES && progressed) {
+      progressed = false;
+      for (let i = 0; i < dirBuckets.length && selected.length < MAX_TREE_FILES; i += 1) {
+        if (cursors[i] < dirBuckets[i].length) {
+          selected.push(dirBuckets[i][cursors[i]]);
+          cursors[i] += 1;
+          progressed = true;
+        }
+      }
+    }
+
+    const collected = [];
+    for (const item of selected) {
+      const base = path.basename(item.rel);
+      const isConstitution = !item.rel.includes('/') && CONSTITUTION_FILES.has(base);
+      const title = (item.ext === '.md' || item.ext === '.markdown')
+        ? await extractMarkdownTitle(item.absReal, base)
+        : base;
+      const group = isConstitution
+        ? '项目宪法'
+        : (item.rel.includes('/') ? item.rel.split('/')[0] : '根目录');
+      collected.push({
+        path: item.rel,
+        absPath: item.absReal,
+        name: base,
+        title,
+        ext: item.ext,
+        group,
+        isConstitution,
+        bytes: item.stat.size,
+        updatedAt: item.stat.mtime.toISOString(),
+        noteCount: notesByDoc.get(item.rel) || 0,
+      });
     }
 
     const constitution = collected.filter((f) => f.isConstitution);
@@ -580,7 +605,7 @@ export function createBlackboardStore(filePath, {
     }
     const groups = [...groupMap.entries()].map(([group, files]) => ({
       group,
-      files: files.sort((a, b) => a.path.localeCompare(b.path)),
+      files: files.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.path.localeCompare(b.path)),
     }));
 
     return {
@@ -588,7 +613,7 @@ export function createBlackboardStore(filePath, {
       files: [...constitution, ...rest],
       constitution,
       groups,
-      truncated: collected.length >= MAX_TREE_FILES,
+      truncated: totalAvailable > MAX_TREE_FILES,
     };
   }
 

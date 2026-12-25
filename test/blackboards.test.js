@@ -227,3 +227,26 @@ test('Pages UI bundles Project Blackboard tab and stylesheet cleanly', async () 
   assert.match(indexHtml, /workstation\.css\?v=19/);
   assert.match(remoteHtml, /workstation\.css\?v=19/);
 });
+
+test('Project Blackboard fair quota prevents a huge docs directory from starving sibling journal/plan directories', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'codeck-bb-quota-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+
+  const repoDir = path.join(root, 'big-repo');
+  await fs.mkdir(path.join(repoDir, 'docs'), { recursive: true });
+  await fs.mkdir(path.join(repoDir, 'journal'), { recursive: true });
+  await fs.writeFile(path.join(repoDir, 'RESEARCH.md'), '# Research Constitution\n');
+  await fs.writeFile(path.join(repoDir, 'journal', 'research_log.tsv'), 'ts\tstrategy\n2026\tsota\n');
+  // Create 620 docs files (exceeds 600 cap)
+  await Promise.all(Array.from({ length: 620 }, (_, i) => (
+    fs.writeFile(path.join(repoDir, 'docs', `doc-${String(i).padStart(4, '0')}.md`), `# Doc ${i}\n`)
+  )));
+
+  const store = createBlackboardStore(path.join(root, 'blackboards.json'));
+  const bb = await store.create({ name: 'Big Repo', rootPath: repoDir });
+  const tree = await store.tree(bb.id);
+
+  assert.equal(tree.stats.truncated, true);
+  assert.ok(tree.constitution.some((f) => f.path === 'RESEARCH.md'));
+  assert.ok(tree.files.some((f) => f.path === 'journal/research_log.tsv'), 'sibling journal/ must never be starved by huge docs/');
+});
