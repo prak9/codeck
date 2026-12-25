@@ -32,9 +32,12 @@ codeck blackboard anchor bb-codeck --path docs/mission-packs.md --goal "评审�
 codeck blackboard note bb-codeck --path docs/mission-packs.md --text "补齐超时退避边界测试"
 
 # 发起冷启动异构对抗 Review（可附带 --diff 与 --publish 发布 Page）
-codeck blackboard review bb-codeck --path docs/mission-packs.md --provider codex --diff --publish
+codeck blackboard review bb-codeck --path docs/blackboards.md --provider codex --diff --publish
 
-# 黑板锚定跨引擎交接
+# 一键将黑板文档或某条对抗 Review / 批注派发到指定活会话
+codeck blackboard dispatch bb-codeck --session codeck --path docs/blackboards.md --note-id note-xxx --text "按审稿意见补齐边界"
+
+# 黑板锚定跨引擎交接（--blackboard none 可显式关闭按目录自动匹配）
 codeck session handoff research --provider codex --blackboard bb-py --doc RESEARCH.md --note "复核新实验脚本"
 
 # 仅移除挂载配置（不会删除本地任何文件）

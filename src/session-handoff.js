@@ -187,11 +187,12 @@ export async function handoffSession({
 
   let blackboardId = null;
   let blackboardAnchor = '';
-  if (blackboards) {
+  const bbArg = typeof blackboard === 'string' ? blackboard.trim() : '';
+  if (blackboards && bbArg !== 'none') {
     try {
       let matched = null;
-      if (typeof blackboard === 'string' && blackboard.trim()) {
-        matched = await blackboards.get(blackboard.trim());
+      if (bbArg) {
+        matched = await blackboards.get(bbArg);
       } else if (resolvedCwd && typeof blackboards.findByCwd === 'function') {
         matched = await blackboards.findByCwd(resolvedCwd);
       }
@@ -203,7 +204,7 @@ export async function handoffSession({
       }
     } catch (error) {
       // Explicit blackboard ID errors should surface; auto-match failures remain non-fatal.
-      if (typeof blackboard === 'string' && blackboard.trim()) throw error;
+      if (bbArg) throw error;
     }
   }
 

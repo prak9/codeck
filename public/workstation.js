@@ -647,8 +647,10 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
     const bbHeaderHost = el('div', null, 'ws-bb-header-host');
     const bbReviewHost = el('div', null, 'ws-clip-editor-host');
     bbReviewHost.hidden = true;
+    const bbDispatchHost = el('div', null, 'ws-clip-editor-host');
+    bbDispatchHost.hidden = true;
     const bbWorkspace = el('div', null, 'ws-bb-workspace');
-    bbPane.append(bbToolbar, bbMountHost, bbPickerBar, bbHeaderHost, bbReviewHost, bbWorkspace);
+    bbPane.append(bbToolbar, bbMountHost, bbPickerBar, bbHeaderHost, bbReviewHost, bbDispatchHost, bbWorkspace);
 
     view.append(modeTabs, pagesPane, bbPane, clipPane);
     hostNode.replaceChildren(view);
@@ -665,6 +667,7 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
     let editingClip = null; // null | { mode: 'create' | 'edit', item?: object }
     let showBbMount = false;
     let showBbReview = false;
+    let bbDispatchTarget = null; // null | { docPath?: string, noteId?: string, label?: string }
     let selectedBbId = '';
     let activeBbTree = null;
     let activeBbDocPath = '';
@@ -1355,6 +1358,102 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
       bbReviewHost.replaceChildren(form);
     }
 
+    async function paintBbDispatchPanel() {
+      bbDispatchHost.hidden = !bbDispatchTarget || !selectedBbId;
+      if (!bbDispatchTarget || !selectedBbId) {
+        bbDispatchHost.replaceChildren();
+        return;
+      }
+      const ctx = bbDispatchTarget;
+      const currentBb = allBlackboards.find(b => b.id === selectedBbId);
+      const form = el('form', null, 'station-card ws-clip-editor');
+      form.append(el('h3', `派发黑板任务到活会话（${ctx.label || ctx.docPath || currentBb?.name || selectedBbId}）`));
+
+      const row = el('div', null, 'ws-pages-cleanup-row');
+      const sessionSelect = document.createElement('select');
+      sessionSelect.setAttribute('aria-label', '选择目标活会话');
+      const loadingOpt = document.createElement('option');
+      loadingOpt.value = '';
+      loadingOpt.textContent = '正在加载活会话…';
+      sessionSelect.append(loadingOpt);
+      row.append(sessionSelect);
+
+      const instrInput = document.createElement('input');
+      instrInput.type = 'text';
+      instrInput.placeholder = '可选：补充一句具体指示（如「按这条 Review 意见补齐边界测试」）';
+
+      const statusLine = el('p', '', 'station-meta');
+      const btns = el('div', null, 'station-actions');
+      const sendBtn = el('button', '立即派发', 'station-primary');
+      sendBtn.type = 'submit';
+      sendBtn.disabled = true;
+      btns.append(sendBtn, button('取消', () => {
+        bbDispatchTarget = null;
+        void paintBbDispatchPanel();
+      }));
+
+      form.onsubmit = async (event) => {
+        event.preventDefault();
+        const session = sessionSelect.value;
+        if (!session) return;
+        sendBtn.disabled = true;
+        sendBtn.textContent = '派发中…';
+        statusLine.textContent = '';
+        try {
+          const res = await request('/api/blackboards/' + encodeURIComponent(selectedBbId) + '/dispatch', 'POST', {
+            session,
+            docPath: ctx.docPath || '',
+            noteId: ctx.noteId || '',
+            instruction: instrInput.value.trim(),
+          });
+          statusLine.textContent = `已派发到会话「${res.session}」（commandId: ${res.commandId}）。`;
+          sendBtn.textContent = '已派发';
+          setTimeout(() => {
+            if (bbDispatchTarget === ctx) {
+              bbDispatchTarget = null;
+              void paintBbDispatchPanel();
+            }
+          }, 1600);
+        } catch (err) {
+          statusLine.textContent = err.message || '派发失败';
+          sendBtn.disabled = false;
+          sendBtn.textContent = '立即派发';
+        }
+      };
+
+      form.append(row, instrInput, statusLine, btns);
+      bbDispatchHost.replaceChildren(form);
+
+      try {
+        const res = await request('/api/sessions');
+        if (bbDispatchTarget !== ctx || !sessionSelect.isConnected) return;
+        const liveAgents = (res.sessions || []).filter(s => s.agent?.id && s.agent?.kind);
+        sessionSelect.replaceChildren();
+        if (!liveAgents.length) {
+          const emptyOpt = document.createElement('option');
+          emptyOpt.value = '';
+          emptyOpt.textContent = '暂无可用 Agent 活会话';
+          sessionSelect.append(emptyOpt);
+          return;
+        }
+        let defaultName = liveAgents[0].name;
+        const root = currentBb?.rootPath || '';
+        for (const s of liveAgents) {
+          const cwd = s.agent?.cwd || s.cwd || '';
+          const match = Boolean(root && cwd && (cwd === root || cwd.startsWith(`${root}/`)));
+          if (match) defaultName = s.name;
+          const opt = document.createElement('option');
+          opt.value = s.name;
+          opt.textContent = `${s.name} (${s.agent.kind})${match ? ' · 同目录' : ''}`;
+          sessionSelect.append(opt);
+        }
+        sessionSelect.value = defaultName;
+        sendBtn.disabled = false;
+      } catch (err) {
+        statusLine.textContent = err.message || '读取会话列表失败';
+      }
+    }
+
     function paintBbToolbar() {
       const addBtn = el('button', '＋ 挂载黑板', 'station-primary');
       addBtn.type = 'button';
@@ -1512,7 +1611,11 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
           copyRawBtn.textContent = ok ? '已复制' : '失败';
           setTimeout(() => { copyRawBtn.textContent = '复制原文'; }, 1500);
         });
-        docBtns.append(fullLink, copyPathBtn, copyRawBtn);
+        const dispatchDocBtn = button('派发到会话', () => {
+          bbDispatchTarget = { docPath: activeBbFile.path, label: activeBbFile.path };
+          void paintBbDispatchPanel();
+        });
+        docBtns.append(fullLink, dispatchDocBtn, copyPathBtn, copyRawBtn);
         docHead.append(docTitleBox, docBtns);
 
         const frame = document.createElement('iframe');
@@ -1574,6 +1677,15 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
           }
           const nt = formatPageTime(n.createdAt);
           if (nt) badges.append(el('span', nt, 'station-meta'));
+          const noteActs = el('div', null, 'station-actions');
+          const dispatchNoteBtn = button('派发到会话', () => {
+            bbDispatchTarget = {
+              docPath: n.docPath || activeBbDocPath || '',
+              noteId: n.id,
+              label: `${n.kind === 'review' ? '对抗Review' : '批注'} · ${n.docPath || '全局'}`,
+            };
+            void paintBbDispatchPanel();
+          });
           const delNote = el('button', '删除', 'ws-page-delete-btn');
           delNote.type = 'button';
           delNote.onclick = async () => {
@@ -1581,7 +1693,8 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
             await request(`/api/blackboards/${encodeURIComponent(selectedBbId)}/notes/${encodeURIComponent(n.id)}`, 'DELETE');
             await loadBlackboardTree(selectedBbId, { keepDoc: true });
           };
-          head.append(badges, delNote);
+          noteActs.append(dispatchNoteBtn, delNote);
+          head.append(badges, noteActs);
           const body = el('pre', n.text || '', 'ws-clip-preview');
           body.title = '点击展开/收起';
           body.onclick = () => body.classList.toggle('expanded');
@@ -1613,7 +1726,9 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
           activeBbFile = null;
           bbFileQuery = '';
           showBbReview = false;
+          bbDispatchTarget = null;
           paintBbReviewPanel();
+          void paintBbDispatchPanel();
           void loadBlackboardTree(bb.id);
         };
         bbPickerBar.append(btn);

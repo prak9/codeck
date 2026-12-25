@@ -2,7 +2,7 @@ import { bindWorkfiles, uploadWorkContext } from './workfiles.js?v=3';
 import { renderSessionProgress } from './session-progress.js?v=1';
 import { bindHistorySearch } from './history-search.js?v=1';
 import { bindAlwaysOnPanel } from './always-on-panel.js?v=4';
-import { bindWorkstation, sameWorkstationTarget, workstationTarget } from './workstation.js?v=26';
+import { bindWorkstation, sameWorkstationTarget, workstationTarget } from './workstation.js?v=27';
 import { turnStatusLabel, executionLabel, checkpointLabel } from './execution-status.js?v=3';
 import { filterSessionNames } from './session-search.js?v=1';
 import { CONTINUE_PROMPT } from './continue-prompt.js?v=3';
@@ -89,7 +89,7 @@ import {
   normalizeHandoffRequest,
   providerDetails as sharedProviderDetails,
   websocketProtocolToken,
-} from './session-client-core.js?v=2';
+} from './session-client-core.js?v=3';
 
 const $ = (selector) => document.querySelector(selector);
 const SESSION_LIST_FALLBACK_MS = 30_000;
@@ -3245,11 +3245,47 @@ function openSettings() {
   const handoffButton = $('#handoffSessionButton');
   const handoffSelect = $('#handoffProviderSelect');
   const handoffLabel = $('#handoffProviderLabel');
+  const handoffBbSelect = $('#handoffBlackboardSelect');
+  const handoffBbLabel = $('#handoffBlackboardLabel');
   if (handoffSelect) {
     handoffSelect.hidden = !sessionName;
     handoffSelect.value = '';
   }
   if (handoffLabel) handoffLabel.hidden = !sessionName;
+  if (handoffBbSelect) {
+    handoffBbSelect.hidden = !sessionName;
+    handoffBbSelect.value = '';
+    if (sessionName && state.token) {
+      const currentCwd = state.thread?.cwd || state.thread?.tmux?.agent?.cwd || '';
+      void (async () => {
+        try {
+          const res = await fetch('/api/blackboards', { headers: { Authorization: `Bearer ${state.token}` } });
+          if (!res.ok) return;
+          const data = await res.json();
+          const list = data?.blackboards || [];
+          handoffBbSelect.replaceChildren();
+          const autoOpt = document.createElement('option');
+          autoOpt.value = '';
+          autoOpt.textContent = '自动按工作目录匹配（推荐）';
+          const noneOpt = document.createElement('option');
+          noneOpt.value = 'none';
+          noneOpt.textContent = '不锚定项目黑板';
+          handoffBbSelect.append(autoOpt, noneOpt);
+          let matchedName = '';
+          for (const bb of list) {
+            const opt = document.createElement('option');
+            opt.value = bb.id;
+            const hit = Boolean(currentCwd && bb.rootPath && (currentCwd === bb.rootPath || currentCwd.startsWith(`${bb.rootPath}/`)));
+            if (hit && !matchedName) matchedName = `${bb.name} (${bb.id})`;
+            opt.textContent = `${bb.name} (${bb.id})${hit ? ' · 当前目录' : ''}`;
+            handoffBbSelect.append(opt);
+          }
+          if (matchedName) autoOpt.textContent = `自动匹配：${matchedName}`;
+        } catch {}
+      })();
+    }
+  }
+  if (handoffBbLabel) handoffBbLabel.hidden = !sessionName;
   if (handoffButton) {
     handoffButton.hidden = !sessionName;
     handoffButton.disabled = !sessionName || state.sessionCreationPending || state.sessionClosePending || Boolean(state.threadOpening);
@@ -3267,6 +3303,7 @@ async function handoffCurrentSession() {
   const sessionName = state.thread?.tmux?.name;
   if (!sessionName || state.sessionCreationPending || state.sessionClosePending || state.threadOpening) return;
   const targetProvider = $('#handoffProviderSelect')?.value || '';
+  const blackboard = $('#handoffBlackboardSelect')?.value || '';
   const sourceProvider = state.thread?.provider || '';
   const switchHint = targetProvider && targetProvider !== sourceProvider ? `并切换引擎至 ${providerDetails(targetProvider).name}` : '并原地重置该会话';
   if (!confirm(`将提炼“${sessionName}”的交接单${switchHint}（保留工作文件与进度，清空旧上下文），确定继续吗？`)) return;
@@ -3275,7 +3312,7 @@ async function handoffCurrentSession() {
   if (button) button.disabled = true;
   $('#settingsError').textContent = '';
   try {
-    const payload = normalizeHandoffRequest({ sourceProvider, targetProvider });
+    const payload = normalizeHandoffRequest({ sourceProvider, targetProvider, blackboard });
     const response = await fetch(`/api/sessions/${encodeURIComponent(sessionName)}/handoff`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${state.token}`, 'Content-Type': 'application/json' },

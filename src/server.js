@@ -241,7 +241,17 @@ const pageAuth = (req, res, next) => {
     : res.status(401).json({ error: '请使用主 Token 访问；浏览器登录需启用 CODECK_WEB_AUTH' });
 };
 mountClipboardRoutes(app, { store: clipboardStore, ownerOnly });
-mountBlackboardRoutes(app, { store: blackboardStore, ownerOnly, pageAuth, pageStore });
+mountBlackboardRoutes(app, {
+  store: blackboardStore,
+  ownerOnly,
+  pageAuth,
+  pageStore,
+  resolveTarget: async (name) => sessionTarget(await sessionSnapshots.get(), name, { allowAgy: true }),
+  sendToSession: (target, text, commandId) => sessionRpc(
+    { url: `https://127.0.0.1:${port}`, token: accessToken, ca: String(tls.cert) },
+    { type: 'sendSessionMessage', ...target, text, commandId },
+  ),
+});
 mountPublishedPages(app, {
   store: pageStore,
   resolveTarget: async name => sessionTarget(await sessionSnapshots.get(), name),
@@ -925,6 +935,7 @@ const controlPlane = createControlPlane({
   conditionalTasks,
   alwaysOnStore,
   pageStore,
+  blackboardStore,
   botSoulStore,
   healthMonitor,
   missionLoop,
@@ -942,6 +953,19 @@ server.listen(port, host, () => {
   startConfiguredTelegram();
   alwaysOnRuntime.recoverOnStartup();
   workstationInbox.recoverInterruptedProposals();
+  const runDbPrune = () => {
+    try {
+      const pruned = alwaysOnStore.pruneHistory({ maxAgeDays: 14, keepLatest: 1000 });
+      if (pruned.deletedEvents || pruned.deletedTimerChecks) {
+        console.log(`AlwaysOn history pruned: events=${pruned.deletedEvents}, timerChecks=${pruned.deletedTimerChecks}`);
+      }
+    } catch (error) {
+      console.error('AlwaysOn prune:', error.message);
+    }
+  };
+  runDbPrune();
+  const dbPruneTimer = setInterval(runDbPrune, 24 * 60 * 60 * 1000);
+  dbPruneTimer.unref();
   taskTimer = setInterval(() => conditionalTasks.tick().catch(error => console.error('Conditional tasks:', error.message)), 30_000);
   taskTimer.unref();
   alwaysOnTimer = setInterval(() => {

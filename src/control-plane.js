@@ -11,17 +11,19 @@ export function createControlPlane({
   conditionalTasks = null,
   alwaysOnStore = null,
   pageStore = null,
+  blackboardStore = null,
   botSoulStore = null,
   healthMonitor = null,
   missionLoop = null,
   now = () => new Date(),
 } = {}) {
   async function snapshot() {
-    const [sessions, inboxSnap, conditional, pages, health, missionRuns] = await Promise.all([
+    const [sessions, inboxSnap, conditional, pages, blackboards, health, missionRuns] = await Promise.all([
       Promise.resolve().then(() => listSessions()).catch(() => []),
       workstationInbox ? workstationInbox.snapshot().catch(() => null) : Promise.resolve(null),
       conditionalTasks ? conditionalTasks.list().catch(() => []) : Promise.resolve([]),
       pageStore ? pageStore.list().catch(() => []) : Promise.resolve([]),
+      blackboardStore ? blackboardStore.list().catch(() => []) : Promise.resolve([]),
       healthMonitor ? healthMonitor.snapshot().catch(() => null) : Promise.resolve(null),
       missionLoop ? missionLoop.list({ limit: 20 }).catch(() => []) : Promise.resolve([]),
     ]);
@@ -137,6 +139,15 @@ export function createControlPlane({
           url: page.url || `/pages/${encodeURIComponent(page.id)}`,
         })),
       },
+      ...(blackboardStore
+        ? {
+          blackboards: {
+            total: blackboards.length,
+            totalNotes: blackboards.reduce((acc, b) => acc + (b.noteCount || 0), 0),
+            items: blackboards.slice(0, 20),
+          },
+        }
+        : {}),
       legacyBridge: {
         automationRules: rules.length,
         conditionalTasks: conditional.length,

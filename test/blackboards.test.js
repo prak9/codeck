@@ -7,8 +7,11 @@ import path from 'node:path';
 import express from 'express';
 import { createBlackboardStore, mountBlackboardRoutes } from '../src/blackboards.js';
 import { createPageStore } from '../src/published-pages.js';
+import { createControlPlane } from '../src/control-plane.js';
+import { AlwaysOnStore } from '../src/always-on-store.js';
 import { handoffSession } from '../src/session-handoff.js';
 import { formatClientResult, runCodeck } from '../src/codeck-client.js';
+import { formatHandoffStatusMessage, normalizeHandoffRequest } from '../public/session-client-core.js';
 
 const TINY_PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
@@ -249,4 +252,157 @@ test('Project Blackboard fair quota prevents a huge docs directory from starving
   assert.equal(tree.stats.truncated, true);
   assert.ok(tree.constitution.some((f) => f.path === 'RESEARCH.md'));
   assert.ok(tree.files.some((f) => f.path === 'journal/research_log.tsv'), 'sibling journal/ must never be starved by huge docs/');
+});
+
+test('Blackboard dispatch-to-session, handoff opt-out (none), control-plane summary, Handoff UI helpers, and DB history pruner', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'codeck-bb-dispatch-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+
+  const repoDir = path.join(root, 'repo');
+  await fs.mkdir(path.join(repoDir, 'docs'), { recursive: true });
+  await fs.writeFile(path.join(repoDir, 'AGENTS.md'), '# Repo Constitution\n');
+  await fs.writeFile(path.join(repoDir, 'docs', 'spec.md'), '# Feature Spec\n');
+
+  const store = createBlackboardStore(path.join(root, 'blackboards.json'));
+  const bb = await store.create({ name: 'Repo', rootPath: repoDir });
+  const reviewNote = await store.addNote(bb.id, {
+    docPath: 'docs/spec.md',
+    kind: 'review',
+    provider: 'codex',
+    text: 'P1: 缺少异常重试上限定义',
+  });
+
+  const sent = [];
+  const app = express();
+  app.use(express.json());
+  const ownerOnly = (req, res, next) => (req.headers.authorization === 'Bearer owner' ? next() : res.status(403).json({ error: 'forbidden' }));
+  mountBlackboardRoutes(app, {
+    store,
+    ownerOnly,
+    resolveTarget: async (name) => ({ tmuxSession: name, provider: 'agy', threadId: 'th-live' }),
+    sendToSession: async (target, text, commandId) => {
+      sent.push({ target, text, commandId });
+      return { submissionStatus: 'submitted' };
+    },
+  });
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const reqShim = async (_c, endpoint, method = 'GET', body) => {
+    const res = await fetch(base + endpoint, {
+      method,
+      headers: {
+        Authorization: 'Bearer owner',
+        ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+      },
+      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+    });
+    const json = res.status === 204 ? {} : await res.json();
+    if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
+    return json;
+  };
+
+  // CLI blackboard dispatch delivers anchored prompt + review note to target live session
+  const dispatched = await runCodeck(
+    ['blackboard', 'dispatch', bb.id, '--session', 'codeck', '--note-id', reviewNote.id, '--text', '请按审稿意见补齐重试上限'],
+    { url: base },
+    { request: reqShim },
+  );
+  assert.equal(dispatched.dispatched, true);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].target.tmuxSession, 'codeck');
+  assert.match(sent[0].text, /AGENTS\.md/);
+  assert.match(sent[0].text, /缺少异常重试上限定义/);
+  assert.match(sent[0].text, /请按审稿意见补齐重试上限/);
+  assert.match(formatClientResult(dispatched), /已派发黑板 bb-repo \(docs\/spec\.md\) → 会话 codeck/);
+
+  // Control plane exposes blackboards summary
+  const cp = createControlPlane({ blackboardStore: store });
+  const snap = await cp.snapshot();
+  assert.equal(snap.blackboards.total, 1);
+  assert.equal(snap.blackboards.totalNotes, 1);
+
+  // Handoff explicit opt-out ("none") skips auto CWD blackboard anchoring
+  const handoffBriefs = [];
+  const sessions = [{ name: 'dev', createdAt: 1000, agent: { kind: 'codex', id: 'th-1', cwd: repoDir } }];
+  const optedOut = await handoffSession({
+    sourceName: 'dev',
+    targetName: 'dev-clean',
+    client: 'agy',
+    blackboard: 'none',
+  }, {
+    listSessions: async () => sessions,
+    createSession: async ({ name, client, cwd }) => {
+      sessions.push({ name, createdAt: 2000, agent: { kind: client, id: 'th-2', cwd } });
+    },
+    blackboards: store,
+    submitBrief: async (_n, text) => { handoffBriefs.push(text); },
+  });
+  assert.equal(optedOut.blackboardId, null);
+  assert.doesNotMatch(handoffBriefs[0], /项目公共黑板锚点/);
+
+  // Client handoff payload & message helpers include blackboard fields cleanly
+  assert.deepEqual(
+    normalizeHandoffRequest({ sourceProvider: 'agy', targetProvider: 'codex', blackboard: 'bb-py', blackboardDoc: 'RESEARCH.md' }),
+    { client: 'codex', blackboard: 'bb-py', blackboardDoc: 'RESEARCH.md', crossProvider: true },
+  );
+  assert.deepEqual(
+    normalizeHandoffRequest({ blackboard: 'none', blackboardDoc: 'ignored.md' }),
+    { blackboard: 'none' },
+  );
+  assert.match(
+    formatHandoffStatusMessage({ session: 'dev', sourceProvider: 'agy', realizedProvider: 'codex', copiedWorkfiles: 2, blackboardId: 'bb-py', briefSent: true }, 'dev'),
+    /锚定黑板 bb-py/,
+  );
+
+  // AlwaysOnStore.pruneHistory deletes old terminal events/timer_checks while preserving active/recent/pending rows
+  const alwaysOn = new AlwaysOnStore(path.join(root, 'super-agent.db'));
+  t.after(() => alwaysOn.close());
+  const now = Date.parse('2026-12-25T12:00:00Z');
+  const oldTs = now - 30 * 86_400_000;
+  const freshTs = now - 2 * 86_400_000;
+
+  // Insert 60 old skipped timer_checks + done events (must be pruned down to keepLatest=50)
+  for (let i = 0; i < 60; i += 1) {
+    const evId = `ev-old-${i}`;
+    alwaysOn.db.prepare(
+      "INSERT INTO events (id, scope_key, source, payload_json, status, created_at, updated_at) VALUES (?, 's', 'timer', '{}', 'done', ?, ?)",
+    ).run(evId, oldTs + i, oldTs + i);
+    alwaysOn.db.prepare(
+      "INSERT INTO timer_checks (timer_id, occurrence, due_at, checked_at, status, event_id, dispatch_status) VALUES ('t1', ?, ?, ?, 'enqueued', ?, 'skipped')",
+    ).run(`occ-old-${i}`, oldTs + i, oldTs + i, evId);
+  }
+  // Insert 1 old pending event + 1 old launched timer_check + 1 fresh skipped check (ALL MUST SURVIVE!)
+  alwaysOn.db.prepare(
+    "INSERT INTO events (id, scope_key, source, payload_json, status, created_at, updated_at) VALUES ('ev-pending', 's', 'timer', '{}', 'pending', ?, ?)",
+  ).run(oldTs, oldTs);
+  alwaysOn.db.prepare(
+    "INSERT INTO events (id, scope_key, source, payload_json, status, created_at, updated_at) VALUES ('ev-launched', 's', 'timer', '{}', 'done', ?, ?)",
+  ).run(oldTs, oldTs);
+  alwaysOn.db.prepare(
+    "INSERT INTO timer_checks (timer_id, occurrence, due_at, checked_at, status, event_id, dispatch_status) VALUES ('t1', 'occ-launched', ?, ?, 'enqueued', 'ev-launched', 'launched')",
+  ).run(oldTs, oldTs);
+  alwaysOn.db.prepare(
+    "INSERT INTO timer_checks (timer_id, occurrence, due_at, checked_at, status, event_id, dispatch_status) VALUES ('t1', 'occ-fresh', ?, ?, 'enqueued', NULL, 'skipped')",
+  ).run(freshTs, freshTs);
+
+  const pruned = alwaysOn.pruneHistory({ maxAgeDays: 14, keepLatest: 50, now });
+  assert.ok(pruned.deletedTimerChecks >= 10);
+  assert.ok(pruned.deletedEvents >= 10);
+  assert.ok(alwaysOn.db.prepare("SELECT 1 FROM events WHERE id = 'ev-pending'").get(), 'pending event must survive');
+  assert.ok(alwaysOn.db.prepare("SELECT 1 FROM events WHERE id = 'ev-launched'").get(), 'event referenced by remaining timer_check must survive');
+  assert.ok(alwaysOn.db.prepare("SELECT 1 FROM timer_checks WHERE occurrence = 'occ-launched'").get(), 'launched timer_check must survive');
+  assert.ok(alwaysOn.db.prepare("SELECT 1 FROM timer_checks WHERE occurrence = 'occ-fresh'").get(), 'fresh timer_check must survive');
+
+  // UI wiring sanity for Handoff blackboard selector & Blackboard dispatch button
+  const [indexHtml, remoteHtml, wsJs] = await Promise.all([
+    fs.readFile(path.resolve('public/index.html'), 'utf8'),
+    fs.readFile(path.resolve('public/remote.html'), 'utf8'),
+    fs.readFile(path.resolve('public/workstation.js'), 'utf8'),
+  ]);
+  assert.match(indexHtml, /id="handoffBlackboardSelect"/);
+  assert.match(remoteHtml, /id="handoffBlackboardSelect"/);
+  assert.match(wsJs, /派发到会话/);
+  assert.match(wsJs, /\/dispatch/);
 });

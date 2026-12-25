@@ -137,15 +137,21 @@ export function normalizeHandoffRequest({
   targetProvider = '',
   targetName = '',
   note = '',
+  blackboard = '',
+  blackboardDoc = '',
   rebind = true,
 } = {}) {
   const client = String(targetProvider || '').trim();
   const target = String(targetName || '').trim();
   const cleanNote = String(note || '').trim();
+  const cleanBb = String(blackboard || '').trim();
+  const cleanDoc = String(blackboardDoc || '').trim();
   return {
     ...(client ? { client } : {}),
     ...(target ? { targetName: target } : {}),
     ...(cleanNote ? { note: cleanNote } : {}),
+    ...(cleanBb ? { blackboard: cleanBb } : {}),
+    ...(cleanDoc && cleanBb !== 'none' ? { blackboardDoc: cleanDoc } : {}),
     ...(rebind === false ? { rebind: false } : {}),
     ...(sourceProvider && client && client !== sourceProvider ? { crossProvider: true } : {}),
   };
@@ -159,13 +165,14 @@ export function formatHandoffStatusMessage(result, sourceName) {
     ? `（${providerDetails(from).short} → ${providerDetails(to).short}）`
     : (to ? `（${providerDetails(to).short}）` : '');
   const workfileTag = `继承 ${result?.copiedWorkfiles || 0} 份工作文件`;
+  const bbTag = result?.blackboardId ? `，锚定黑板 ${result.blackboardId}` : '';
   const rebindParts = [];
   if (result?.reboundTasks) rebindParts.push(`${result.reboundTasks} 项任务`);
   if (result?.reboundBots) rebindParts.push(`${result.reboundBots} 个 Bot`);
   const rebindTag = rebindParts.length ? `，同步关联 ${rebindParts.join('、')}` : '';
   const modeLabel = result?.reset === false ? '交接新建' : '交接重置';
   if (!result?.briefSent && result?.brief) {
-    return `已${modeLabel} ${target}${switchTag}（${workfileTag}${rebindTag}），新会话启动超时，交接单已准备就绪。`;
+    return `已${modeLabel} ${target}${switchTag}（${workfileTag}${bbTag}${rebindTag}），新会话启动超时，交接单已准备就绪。`;
   }
-  return `已${modeLabel} ${target}${switchTag}（${workfileTag}${rebindTag}），交接单已自动发送。`;
+  return `已${modeLabel} ${target}${switchTag}（${workfileTag}${bbTag}${rebindTag}），交接单已自动发送。`;
 }

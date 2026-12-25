@@ -252,6 +252,11 @@
         <option value="qodercli">QoderCLI</option>
         <option value="shell">Shell</option>
       </select>
+      <label for="handoffBlackboardSelect" id="handoffBlackboardLabel" hidden>项目公共黑板锚点（可选）</label>
+      <select id="handoffBlackboardSelect" hidden>
+        <option value="">自动按工作目录匹配（推荐）</option>
+        <option value="none">不锚定项目黑板</option>
+      </select>
       <button class="secondary-button" id="handoffSessionButton" type="button" hidden>交接重置当前会话（Handoff）</button>
       <button class="settings-danger-button" id="closeSessionButton" type="button" hidden>关闭当前会话</button>
       <div class="sheet-actions"><button class="secondary-button" value="cancel" formnovalidate>取消</button><button class="primary-button" id="saveSettingsButton" value="default">保存</button></div>
@@ -269,6 +274,6 @@
     </form>
   </dialog>
 
-  <script type="module" src="/remote.js?v=213"></script>
+  <script type="module" src="/remote.js?v=214"></script>
 </body>
 </html>

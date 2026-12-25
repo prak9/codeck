@@ -806,6 +806,46 @@ export class AlwaysOnStore {
     return hydrateProposal(this.db.prepare('SELECT * FROM proposals WHERE id = ?').get(id));
   }
 
+  pruneHistory({ maxAgeDays = 14, keepLatest = 1000, now = Date.now() } = {}) {
+    const safeDays = Math.max(1, Number(maxAgeDays) || 14);
+    const safeKeep = Math.max(50, Number(keepLatest) || 1000);
+    const cutoff = now - safeDays * 86_400_000;
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const checksRes = this.db.prepare(`
+        DELETE FROM timer_checks
+        WHERE checked_at < ?
+          AND due_at < ?
+          AND dispatch_status IN ('skipped', 'done', 'failed', 'cancelled')
+          AND rowid NOT IN (
+            SELECT rowid FROM timer_checks ORDER BY checked_at DESC LIMIT ?
+          )
+      `).run(cutoff, cutoff, safeKeep);
+
+      const eventsRes = this.db.prepare(`
+        DELETE FROM events
+        WHERE updated_at < ?
+          AND status IN ('done', 'failed')
+          AND id NOT IN (
+            SELECT event_id FROM timer_checks WHERE event_id IS NOT NULL
+          )
+          AND rowid NOT IN (
+            SELECT rowid FROM events ORDER BY updated_at DESC LIMIT ?
+          )
+      `).run(cutoff, safeKeep);
+
+      this.db.exec('COMMIT');
+      return {
+        deletedTimerChecks: Number(checksRes?.changes || 0),
+        deletedEvents: Number(eventsRes?.changes || 0),
+        cutoff,
+      };
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
   stats() {
     const count = (sql, ...p) => this.db.prepare(sql).get(...p)?.c || 0;
     return {

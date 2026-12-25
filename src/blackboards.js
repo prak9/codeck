@@ -944,6 +944,42 @@ export function createBlackboardStore(filePath, {
     };
   }
 
+  async function buildDispatchPrompt(id, { docPath = '', noteId = '', instruction = '' } = {}) {
+    const bb = await get(id);
+    let selectedNote = null;
+    if (noteId) {
+      if (!VALID_NOTE_ID.test(noteId)) throw bbError(400, '批注 ID 格式无效');
+      selectedNote = (bb.notes || []).find((n) => n.id === noteId) || null;
+      if (!selectedNote) throw bbError(404, '指定的黑板批注不存在');
+    }
+    const effectiveDocPath = String(docPath || selectedNote?.docPath || '').trim();
+    const anchor = await buildAnchorPrompt(id, {
+      docPath: effectiveDocPath,
+      goal: String(instruction || '').trim(),
+    });
+    const lines = [anchor];
+    if (selectedNote) {
+      const label = selectedNote.kind === 'review'
+        ? `冷启动对抗 Review（${selectedNote.provider || 'critic'}）`
+        : '人工黑板批注';
+      lines.push(
+        '',
+        `### 待处理的${label}${selectedNote.docPath ? ` · ${selectedNote.docPath}` : ''}`,
+        String(selectedNote.text || '').trim().slice(0, 6_000),
+      );
+    }
+    lines.push(
+      '',
+      '请先阅读上述黑板宪法与相关文档，逐项核实并处理；完成后把关键结论或更新写回黑板对应文档。',
+    );
+    return {
+      blackboardId: bb.id,
+      docPath: effectiveDocPath || null,
+      noteId: selectedNote?.id || null,
+      prompt: lines.join('\n').trim(),
+    };
+  }
+
   return {
     list,
     get,
@@ -955,13 +991,21 @@ export function createBlackboardStore(filePath, {
     readFile,
     renderLlmsTxt,
     buildAnchorPrompt,
+    buildDispatchPrompt,
     addNote,
     removeNote,
     runAdversarialReview,
   };
 }
 
-export function mountBlackboardRoutes(app, { store, ownerOnly, pageAuth, pageStore = null }) {
+export function mountBlackboardRoutes(app, {
+  store,
+  ownerOnly,
+  pageAuth,
+  pageStore = null,
+  resolveTarget = null,
+  sendToSession = null,
+}) {
   const run = (fn) => (req, res, next) => Promise.resolve().then(() => fn(req, res)).catch((error) => {
     if (error.status >= 400 && error.status < 500) return res.status(error.status).json({ error: error.message });
     if (error.status === 502) return res.status(502).json({ error: error.message });
@@ -1050,6 +1094,39 @@ export function mountBlackboardRoutes(app, { store, ownerOnly, pageAuth, pageSto
       pageStore,
     });
     res.status(201).json(result);
+  }));
+
+  app.post('/api/blackboards/:id/dispatch', ownerOnly, noCache, run(async (req, res) => {
+    if (typeof resolveTarget !== 'function' || typeof sendToSession !== 'function') {
+      throw bbError(501, '当前服务未启用会话派发通道');
+    }
+    const body = req.body || {};
+    const sessionName = String(body.session || '').trim();
+    if (!sessionName) throw bbError(400, '请指定目标会话名（session）');
+    const built = await store.buildDispatchPrompt(req.params.id, {
+      docPath: body.docPath || '',
+      noteId: body.noteId || '',
+      instruction: body.instruction || '',
+    });
+    let target;
+    try {
+      target = await resolveTarget(sessionName);
+    } catch (error) {
+      throw bbError(400, error.message || `无法解析会话：${sessionName}`);
+    }
+    const commandId = `bb-${crypto.randomUUID().slice(0, 12)}`;
+    const delivery = await sendToSession(target, built.prompt, commandId);
+    res.status(201).json({
+      dispatched: true,
+      blackboardId: built.blackboardId,
+      docPath: built.docPath,
+      noteId: built.noteId,
+      session: target.tmuxSession || sessionName,
+      provider: target.provider || null,
+      commandId,
+      delivery: delivery || null,
+      promptPreview: built.prompt.slice(0, 400),
+    });
   }));
 
   if (pageAuth) {

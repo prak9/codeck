@@ -109,6 +109,7 @@ export const CLI_HELP = `Codeck：复用现有服务、授权和会话
   codeck blackboard anchor ID [--path REL_PATH] [--goal TEXT]
   codeck blackboard note ID (--text TEXT | --file FILE) [--path REL_PATH]
   codeck blackboard review ID [--path REL_PATH] [--provider codex|claude|agy] [--model MODEL] [--focus TEXT] [--diff] [--publish] [--folder NAME] [--timeout SECONDS]
+  codeck blackboard dispatch ID --session NAME [--path REL_PATH] [--note-id NOTE_ID] [--text INSTRUCTION]
 配置：~/.config/codeck/client.json（url、tokenFile、caFile），或 CODECK_URL / CODECK_TOKEN / CODECK_CA_FILE。
 可加 --json。发送不自动重试；返回 accepted 仅代表提交路径完成，不代表 Agent 收到或任务完成。`;
 
@@ -155,7 +156,7 @@ export async function runCodeck(argv, connection, { request = clientRequest, rpc
     action = 'show';
   }
   const positional = [], options = {};
-  const allowed = new Set(['layout', 'folder', 'file', 'record', 'repo', 'commit', 'evidence', 'provider', 'providers', 'fallback', 'worktree', 'cwd', 'title', 'id', 'source-key', 'session', 'purpose', 'role', 'parent', 'mission-file', 'lead', 'worker', 'critic', 'max-rounds', 'escalation', 'escalated-only', 'dry-run', 'older-than-days', 'keep-latest', 'text', 'pinned', 'telegram', 'revision', 'in', 'at', 'reason', 'to', 'note', 'ttl', 'out', 'kind', 'summary', 'prompt', 'bot', 'dedupe-key', 'url', 'source', 'source-session', 'allow-agy', 'refresh', 'publish', 'timeout', 'apply-soul', 'root', 'docs', 'desc', 'path', 'goal', 'focus', 'model', 'diff', 'blackboard', 'doc']);
+  const allowed = new Set(['layout', 'folder', 'file', 'record', 'repo', 'commit', 'evidence', 'provider', 'providers', 'fallback', 'worktree', 'cwd', 'title', 'id', 'source-key', 'session', 'purpose', 'role', 'parent', 'mission-file', 'lead', 'worker', 'critic', 'max-rounds', 'escalation', 'escalated-only', 'dry-run', 'older-than-days', 'keep-latest', 'text', 'pinned', 'telegram', 'revision', 'in', 'at', 'reason', 'to', 'note', 'ttl', 'out', 'kind', 'summary', 'prompt', 'bot', 'dedupe-key', 'url', 'source', 'source-session', 'allow-agy', 'refresh', 'publish', 'timeout', 'apply-soul', 'root', 'docs', 'desc', 'path', 'goal', 'focus', 'model', 'diff', 'blackboard', 'doc', 'note-id']);
   const booleanFlags = new Set(['allow-agy', 'refresh', 'publish', 'apply-soul', 'escalated-only', 'dry-run', 'pinned', 'diff']);
   for (let i = 0; i < args.length; i++) {
     if (!args[i].startsWith('--')) { positional.push(args[i]); continue; }
@@ -188,7 +189,7 @@ export async function runCodeck(argv, connection, { request = clientRequest, rpc
     'review:list': [], 'review:run': [], 'review:show': [], 'review:approve': ['id', 'apply-soul', 'note'], 'review:reject': ['id', 'note'],
     'page:list': ['folder'], 'page:read': [], 'page:export': ['out'], 'page:publish': ['layout', 'folder', 'title', 'id', 'source-key', 'session', 'revision', 'evidence'], 'page:share': ['ttl'], 'page:revoke': [], 'page:delete': [], 'page:cleanup': ['folder', 'older-than-days', 'keep-latest', 'dry-run'],
     'clipboard:list': [], 'clipboard:get': [], 'clipboard:add': ['title', 'text', 'file', 'pinned'], 'clipboard:update': ['title', 'text', 'file', 'pinned'], 'clipboard:delete': [],
-    'blackboard:list': [], 'blackboard:add': ['root', 'id', 'docs', 'desc'], 'blackboard:remove': [], 'blackboard:tree': [], 'blackboard:read': ['path'], 'blackboard:llms': [], 'blackboard:anchor': ['path', 'goal'], 'blackboard:note': ['text', 'file', 'path'], 'blackboard:review': ['path', 'provider', 'model', 'focus', 'diff', 'publish', 'folder', 'timeout'],
+    'blackboard:list': [], 'blackboard:add': ['root', 'id', 'docs', 'desc'], 'blackboard:remove': [], 'blackboard:tree': [], 'blackboard:read': ['path'], 'blackboard:llms': [], 'blackboard:anchor': ['path', 'goal'], 'blackboard:note': ['text', 'file', 'path'], 'blackboard:review': ['path', 'provider', 'model', 'focus', 'diff', 'publish', 'folder', 'timeout'], 'blackboard:dispatch': ['session', 'path', 'note-id', 'text'],
   }[area + ':' + action];
   if (!commandOptions || Object.keys(options).some(key => !commandOptions.includes(key))) throw new Error('未知命令或该命令不支持此参数');
   const name = positional[0];
@@ -584,6 +585,15 @@ export async function runCodeck(argv, connection, { request = clientRequest, rpc
       }, { timeoutMs: timeoutMs + 15_000 });
       return result.page?.url ? { ...result, page: { ...result.page, url: new URL(result.page.url, connection.url).href } } : result;
     }
+    if (action === 'dispatch') {
+      if (!options.session) throw new Error('派发黑板任务需指定 --session 目标会话名');
+      return call(`/api/blackboards/${encodeURIComponent(name)}/dispatch`, 'POST', {
+        session: options.session,
+        ...(options.path ? { docPath: options.path } : {}),
+        ...(options['note-id'] ? { noteId: options['note-id'] } : {}),
+        ...(options.text ? { instruction: options.text } : {}),
+      });
+    }
     throw new Error('未知 blackboard 命令');
   }
   throw new Error(CLI_HELP);
@@ -712,6 +722,9 @@ export function formatClientResult(value) {
       value.reviewMarkdown,
     ];
     return lines.join('\n');
+  }
+  if (value.dispatched && value.blackboardId && value.session) {
+    return `已派发黑板 ${value.blackboardId}${value.docPath ? ` (${value.docPath})` : ''} → 会话 ${value.session}（commandId: ${value.commandId}）`;
   }
   if (value.deleted && value.id) return `已删除页面 ${value.id}`;
   if (Object.hasOwn(value, 'deletedCount') && Object.hasOwn(value, 'matchedCount')) {

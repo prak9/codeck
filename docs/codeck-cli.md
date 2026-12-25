@@ -56,6 +56,7 @@ codeck session handoff research --provider codex --fallback claude,qodercli --bl
 codeck blackboard add Codeck --root /data/code/codeck --desc "Codeck 架构与文档黑板"
 codeck blackboard llms bb-codeck
 codeck blackboard review bb-codeck --path docs/blackboards.md --provider codex --diff --publish
+codeck blackboard dispatch bb-codeck --session codeck --path docs/blackboards.md --text "核实并补齐单测"
 
 # 查看本机健康状态（CPU/内存/僵尸 pane/孤立 worktree/CLI 可用性）
 codeck health --refresh

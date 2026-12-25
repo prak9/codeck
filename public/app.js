@@ -2,7 +2,7 @@ import { bindWorkfiles, uploadWorkContext } from './workfiles.js?v=3';
 import { renderSessionProgress } from './session-progress.js?v=1';
 import { bindHistorySearch } from './history-search.js?v=1';
 import { bindAlwaysOnPanel } from './always-on-panel.js?v=4';
-import { bindWorkstation, workstationTarget } from './workstation.js?v=26';
+import { bindWorkstation, workstationTarget } from './workstation.js?v=27';
 import { sessionExecutionState, executionLabel, checkpointLabel } from './execution-status.js?v=3';
 import { createTerminalStream } from './terminal-stream.js?v=1';
 import { bindMobileScroll } from './mobile-scroll.js?v=1';
@@ -70,7 +70,7 @@ import {
   migrateOwnerToken,
   normalizeHandoffRequest,
   websocketProtocolToken,
-} from './session-client-core.js?v=2';
+} from './session-client-core.js?v=3';
 
 let outputHistory;
 let workfilesPanel;
@@ -2050,6 +2050,36 @@ $('#newForm').addEventListener('submit', async (event) => {
   }
 });
 
+async function populateHandoffBlackboards(selectEl, sessionCwd = '') {
+  if (!selectEl) return;
+  const keepVal = selectEl.value;
+  selectEl.replaceChildren();
+  const autoOpt = document.createElement('option');
+  autoOpt.value = '';
+  autoOpt.textContent = '自动按工作目录匹配（推荐）';
+  const noneOpt = document.createElement('option');
+  noneOpt.value = 'none';
+  noneOpt.textContent = '不锚定项目黑板';
+  selectEl.append(autoOpt, noneOpt);
+  try {
+    const data = await api('/api/blackboards');
+    const list = data?.blackboards || [];
+    let matchedName = '';
+    for (const bb of list) {
+      const opt = document.createElement('option');
+      opt.value = bb.id;
+      const hit = Boolean(sessionCwd && bb.rootPath && (sessionCwd === bb.rootPath || sessionCwd.startsWith(`${bb.rootPath}/`)));
+      if (hit && !matchedName) matchedName = `${bb.name} (${bb.id})`;
+      opt.textContent = `${bb.name} (${bb.id})${hit ? ' · 当前目录' : ''}`;
+      selectEl.append(opt);
+    }
+    if (matchedName) autoOpt.textContent = `自动匹配：${matchedName}`;
+    if (keepVal && [...selectEl.options].some((o) => o.value === keepVal)) selectEl.value = keepVal;
+  } catch {
+    // Non-fatal: keep auto/none options.
+  }
+}
+
 $('#handoffButton')?.addEventListener('click', () => {
   const source = state.active;
   const button = $('#handoffButton');
@@ -2057,11 +2087,17 @@ $('#handoffButton')?.addEventListener('click', () => {
   const dialog = $('#handoffDialog');
   const currentSession = state.sessions.find((s) => s.name === source);
   const currentProvider = currentSession?.agent?.kind || 'shell';
+  const currentCwd = currentSession?.agent?.cwd || currentSession?.cwd || '';
   if (dialog && typeof dialog.showModal === 'function') {
     $('#handoffSourceHint').textContent = `来源会话：${source}（当前 ${currentProvider}）。留空新会话名将原地重置并保留工作文件与进度。`;
     $('#handoffProviderSelect').value = '';
     $('#handoffTargetInput').value = '';
     $('#handoffNoteInput').value = '';
+    const bbSelect = $('#handoffBlackboardSelect');
+    const bbDocInput = $('#handoffBlackboardDocInput');
+    if (bbSelect) bbSelect.value = '';
+    if (bbDocInput) bbDocInput.value = '';
+    void populateHandoffBlackboards(bbSelect, currentCwd);
     dialog.showModal();
     return;
   }
@@ -2077,6 +2113,8 @@ $('#handoffForm')?.addEventListener('submit', async (event) => {
     targetProvider: $('#handoffProviderSelect')?.value || '',
     targetName: $('#handoffTargetInput')?.value || '',
     note: $('#handoffNoteInput')?.value || '',
+    blackboard: $('#handoffBlackboardSelect')?.value || '',
+    blackboardDoc: $('#handoffBlackboardDocInput')?.value || '',
   });
   $('#handoffDialog')?.close();
   await executeTerminalHandoff(payload);
