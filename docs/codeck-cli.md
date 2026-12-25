@@ -61,11 +61,13 @@ codeck council list
 codeck council show council-ID
 
 # Bot 组织层级与通用自主任务闭环（Lead -> Worker <-> 异构 Critic -> 分级升级 Inbox）
-codeck bot create quant-lead --session research --role lead --purpose "每日量化策略探索"
-codeck bot org quant-lead
-codeck mission run --title "每日量化探索" --bot quant-lead --lead agy --worker agy --critic codex --dry-run
+codeck bot create team-lead --session team-lead --role lead --purpose "每日自主研究与巡检"
+codeck bot org team-lead
+codeck mission run --title "日常巡检" --bot team-lead --lead agy --worker agy --critic codex --dry-run
 codeck mission list --escalated-only
 codeck mission show mission-ID
+node /data/code/codeck/scripts/mission-runner.mjs --list
+node /data/code/codeck/scripts/mission-runner.mjs --pack <pack-id> --dry-run
 
 # 批准夜间复盘提案并原子写入 Bot SOUL.md（写入前自动备份）
 codeck review approve 2026-12-20 --id P1 --apply-soul

@@ -69,13 +69,14 @@ export function buildDirectorTurnPrompt({
 }
 
 /**
- * Run a Lead turn inside a persistent live Codeck tmux Agent session (e.g. `quant-lead`),
+ * Run a Lead turn inside a persistent live Codeck tmux Agent session (e.g. a dedicated lead session),
  * keeping the chat strictly natural & director-like while exchanging machine-readable
  * orchestration receipts via a sidecar JSON file (zero raw JSON in the conversation!).
  */
 export function createSessionLeadRunner({
   connection,
   sessionName,
+  directorTitle = '项目主管',
   request = clientRequest,
   rpc = sessionRpc,
   sleep = defaultSleep,
@@ -86,6 +87,7 @@ export function createSessionLeadRunner({
 } = {}) {
   const cleanName = String(sessionName || '').trim();
   if (!cleanName) throw new Error('sessionName 不能为空');
+  const cleanDirectorTitle = String(directorTitle || '项目主管').trim() || '项目主管';
 
   async function findLiveSession() {
     const res = await request(connection, '/api/sessions');
@@ -221,7 +223,7 @@ export function createSessionLeadRunner({
       '## 后台回执与对话要求（仅供你执行，勿复述到对话中）',
       `1. 请将结构化决策 JSON 静默写入文件：\`${decisionFile}\``,
       '   字段：action("explore"|"escalate"|"skip"), topic, hypothesis, falsifier, editableSurface, workerBrief, criticChecklist(string[]), escalationOutcome("MAJOR_DISCONFIRMATION"|"HARD_BLOCKER"|""), reason',
-      '2. 对话回复完全面向老板，像真实量化研究总监那样自然、简洁地汇报（结论先行、说人话、讲判断与下一步），严禁在对话里输出任何 JSON 代码块、字段名或长日志堆砌。',
+      `2. 对话回复完全面向老板，像真实${cleanDirectorTitle}那样自然、简洁地汇报（结论先行、说人话、讲判断与下一步），严禁在对话里输出任何 JSON 代码块、字段名或长日志堆砌。`,
       '',
     ].join('\n');
     await fs.writeFile(briefFile, briefContent, { mode: 0o600, encoding: 'utf8' });
@@ -267,7 +269,7 @@ export function createSessionLeadRunner({
       `- 终态判定：${record.outcome}（共 ${record.rounds.length} 轮互审，${record.escalation?.escalated ? '已推老板 Inbox 拍板' : '已静默入账'}）`,
       ...(record.page?.url ? [`- 完整实验报告：${record.page.url}`] : []),
       '',
-      '请以量化研究主管的口吻，给老板写一段简短复盘（3～5 句、不要贴 JSON）：这次假设为什么成立或被证伪、审稿人抓到了什么关键点、以及你对下一轮研究方向的调整。',
+      `请以${cleanDirectorTitle}的口吻，给老板写一段简短复盘（3～5 句、不要贴 JSON）：这次假设为什么成立或被证伪、审稿人抓到了什么关键点、以及你对下一轮方向的调整。`,
     ];
     try {
       return await runTurn({

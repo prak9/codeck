@@ -232,7 +232,7 @@ export function buildWorkerPrompt({
     '{',
     '  "status": "completed | dies | blocked",',
     '  "claimedVerdict": "SURVIVES | DIES | MAJOR_DISCONFIRMATION | HARD_BLOCKER",',
-    '  "summary": "客观量化结论摘要（不超过 300 字）",',
+    '  "summary": "客观可核验结论摘要（不超过 300 字）",',
     '  "metrics": { "key": "value" },',
     '  "artifacts": ["/absolute/path/to/evidence"],',
     '  "touchedFiles": ["relative/path"],',
@@ -263,7 +263,7 @@ export function buildColdStartCriticPrompt({
   const lines = [
     '你正在担任【冷启动异构审稿人（Cold-Start Critic）】。',
     '你没有看到任何 Builder 的推理过程；你的唯一职责是严格按客观红线与机器证据尝试证伪该候选结论。',
-    '绝对不要做礼貌性背书：缺少一手量化产物、存在过拟合/缩量幻觉/越界修改/未通过硬门禁时，必须判 REVISE 或 REJECT。',
+    '绝对不要做礼貌性背书：缺少一手真实产物、存在过拟合/伪提升/越界修改/未通过硬门禁时，必须判 REVISE 或 REJECT。',
     '',
     `主题：${title}`,
     `总目标：${objective}`,

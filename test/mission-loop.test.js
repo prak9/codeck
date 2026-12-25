@@ -31,9 +31,9 @@ test('Bot org hierarchy supports lead/worker/critic roles, parent reporting, cyc
   const botSoulStore = createBotSoulStore({ directory: path.join(root, 'bots'), workstation });
 
   const sessions = [
-    { name: 'quant-lead', createdAt: 1000, agent: { kind: 'agy', id: 'th-lead', cwd: root } },
-    { name: 'quant-worker', createdAt: 1001, agent: { kind: 'codex', id: 'th-worker', cwd: root } },
-    { name: 'quant-critic', createdAt: 1002, agent: { kind: 'claude', id: 'th-critic', cwd: root } },
+    { name: 'team-lead', createdAt: 1000, agent: { kind: 'agy', id: 'th-lead', cwd: root } },
+    { name: 'team-worker', createdAt: 1001, agent: { kind: 'codex', id: 'th-worker', cwd: root } },
+    { name: 'team-critic', createdAt: 1002, agent: { kind: 'claude', id: 'th-critic', cwd: root } },
   ];
 
   const app = express();
@@ -63,11 +63,11 @@ test('Bot org hierarchy supports lead/worker/critic roles, parent reporting, cyc
 
   // Create Lead Bot with missionConfig
   const leadRes = await api('/api/workstation/bots', 'POST', {
-    name: '量化主管',
-    purpose: '每日自动探索策略',
+    name: '研发主管',
+    purpose: '每日自动推进研究与巡检',
     role: 'lead',
     missionConfig: { enabled: true, leadProvider: 'agy', workerProvider: 'agy', criticProvider: 'codex', escalationPolicy: 'major_only' },
-    target: { session: 'quant-lead', createdAt: 1000, provider: 'agy', threadId: 'th-lead' },
+    target: { session: 'team-lead', createdAt: 1000, provider: 'agy', threadId: 'th-lead' },
   });
   assert.equal(leadRes.status, 201);
   const lead = await leadRes.json();
@@ -77,11 +77,11 @@ test('Bot org hierarchy supports lead/worker/critic roles, parent reporting, cyc
 
   // Create Worker & Critic reporting to Lead
   const workerRes = await api('/api/workstation/bots', 'POST', {
-    name: '策略实验员',
-    purpose: '沙盒执行回测',
+    name: '沙盒实验员',
+    purpose: '沙盒执行验证',
     role: 'worker',
     parentBotId: lead.id,
-    target: { session: 'quant-worker', createdAt: 1001, provider: 'codex', threadId: 'th-worker' },
+    target: { session: 'team-worker', createdAt: 1001, provider: 'codex', threadId: 'th-worker' },
   });
   assert.equal(workerRes.status, 201);
   const worker = await workerRes.json();
@@ -92,7 +92,7 @@ test('Bot org hierarchy supports lead/worker/critic roles, parent reporting, cyc
     purpose: '独立证伪复核',
     role: 'critic',
     parentBotId: lead.id,
-    target: { session: 'quant-critic', createdAt: 1002, provider: 'claude', threadId: 'th-critic' },
+    target: { session: 'team-critic', createdAt: 1002, provider: 'claude', threadId: 'th-critic' },
   });
   assert.equal(criticRes.status, 201);
 
@@ -116,7 +116,7 @@ test('Bot org hierarchy supports lead/worker/critic roles, parent reporting, cyc
   assert.equal(leadItem.mission.criticProvider, 'codex');
 
   // CLI bot org & update work cleanly
-  const cliOrg = await runCodeck(['bot', 'org', '量化主管'], {}, {
+  const cliOrg = await runCodeck(['bot', 'org', '研发主管'], {}, {
     request: async (_c, endpoint, method, body) => (await api(endpoint, method || 'GET', body)).json(),
   });
   assert.match(formatClientResult(cliOrg), /角色 lead/);
@@ -141,10 +141,10 @@ test('MissionLoop runs Lead -> Worker <-> Cold-Start Heterogeneous Critic intern
   });
 
   const leadBot = workstation.createBot({
-    name: '量化总监',
-    purpose: '每日探索 Core-6 策略',
+    name: '研究总监',
+    purpose: '每日推进策略与性能探索',
     role: 'lead',
-    target: { session: 'quant-lead', createdAt: 1000, provider: 'agy', threadId: 'th-1' },
+    target: { session: 'team-lead', createdAt: 1000, provider: 'agy', threadId: 'th-1' },
   });
   await botSoulStore.syncFromBot(leadBot);
 
@@ -249,14 +249,14 @@ test('MissionLoop runs Lead -> Worker <-> Cold-Start Heterogeneous Critic intern
   // Full run: Lead=agy, Worker=agy, Critic=codex -> Round 1 REVISE -> Round 2 AGREE -> SURVIVES
   const record = await missionLoop.run({
     title: '尾盘权重探索',
-    objective: '探索 Core-6 尾盘优化',
+    objective: '探索尾盘参数优化',
     botId: leadBot.id,
     leadProvider: 'agy',
     workerProvider: 'agy',
     criticProvider: 'codex',
     maxReviewRounds: 2,
     escalationPolicy: 'major_only',
-    folder: 'quant-research',
+    folder: 'mission-reports',
   });
 
   assert.equal(record.outcome, 'SURVIVES');
@@ -269,7 +269,7 @@ test('MissionLoop runs Lead -> Worker <-> Cold-Start Heterogeneous Critic intern
 
   // Page & Inbox actually created and linked
   const page = await pageStore.get(record.page.id);
-  assert.equal(page.folder, 'quant-research');
+  assert.equal(page.folder, 'mission-reports');
   assert.match(page.title, /\[SURVIVES\]/);
   const snap = await inbox.snapshot();
   assert.equal(snap.todos.proposals.length, 1);
@@ -450,16 +450,16 @@ test('SessionLeadRunner runs Lead inside a persistent session, defers cleanly wh
 
   // Bot target rebind preserves ID while switching to a new live session
   const bot = workstation.createBot({
-    name: 'quant-lead',
-    purpose: '量化主管',
+    name: 'team-lead',
+    purpose: '项目主管',
     role: 'lead',
     target: { session: 'research', createdAt: 1000, provider: 'agy', threadId: 'th-old' },
   });
   const rebound = workstation.updateBot(bot.id, {
-    target: { session: 'quant-lead', createdAt: 2000, provider: 'agy', threadId: 'th-new' },
+    target: { session: 'team-lead', createdAt: 2000, provider: 'agy', threadId: 'th-new' },
   });
   assert.equal(rebound.id, bot.id);
-  assert.equal(rebound.target.session, 'quant-lead');
+  assert.equal(rebound.target.session, 'team-lead');
   assert.equal(rebound.target.threadId, 'th-new');
 
   // 1) Busy session -> defer error -> MissionLoop records DEFERRED without Inbox escalation
@@ -470,7 +470,7 @@ test('SessionLeadRunner runs Lead inside a persistent session, defers cleanly wh
 
   const sessionLead = createSessionLeadRunner({
     connection: { url: 'https://127.0.0.1:4310', token: 'tok' },
-    sessionName: 'quant-lead',
+    sessionName: 'team-lead',
     pollIntervalMs: 5,
     initialWaitMs: 5,
     sleep: async () => {},
@@ -478,7 +478,7 @@ test('SessionLeadRunner runs Lead inside a persistent session, defers cleanly wh
       if (endpoint === '/api/sessions') {
         return {
           sessions: [{
-            name: 'quant-lead',
+            name: 'team-lead',
             createdAt: 2000,
             executionState: busyState,
             hasRunningProcess: busyState === 'working',
@@ -546,7 +546,7 @@ test('SessionLeadRunner runs Lead inside a persistent session, defers cleanly wh
   assert.equal(deferred.outcome, 'DEFERRED');
   assert.equal(sentMessages.length, 0);
 
-  // When idle, Lead runs inside quant-lead, Worker+Critic run isolated, then debrief & checkpoint write back!
+  // When idle, Lead runs inside team-lead, Worker+Critic run isolated, then debrief & checkpoint write back!
   busyState = 'idle';
   const done = await loop.run({
     title: '常驻主管测试',
@@ -562,7 +562,7 @@ test('SessionLeadRunner runs Lead inside a persistent session, defers cleanly wh
   });
   assert.equal(done.outcome, 'DIES');
   assert.equal(done.rounds.length, 1);
-  assert.equal(sentMessages.length, 2, 'Lead planning + Worker/Critic debrief both visible in quant-lead session');
+  assert.equal(sentMessages.length, 2, 'Lead planning + Worker/Critic debrief both visible in team-lead session');
   assert.match(sentMessages[1], /团队实验交卷/);
   assert.equal(checkpoints.length, 1);
   assert.match(checkpoints[0].text, /\[DIES\] session_test/);
@@ -571,7 +571,7 @@ test('SessionLeadRunner runs Lead inside a persistent session, defers cleanly wh
   let decisionTurns = [{ id: 'd0', status: 'completed', items: [{ type: 'agentMessage', text: 'ready' }] }];
   const directorLead = createSessionLeadRunner({
     connection: { url: 'https://127.0.0.1:4310', token: 'tok' },
-    sessionName: 'quant-lead',
+    sessionName: 'team-lead',
     pollIntervalMs: 5,
     initialWaitMs: 5,
     tempDir: path.join(root, 'exchange'),
@@ -580,7 +580,7 @@ test('SessionLeadRunner runs Lead inside a persistent session, defers cleanly wh
       if (endpoint === '/api/sessions') {
         return {
           sessions: [{
-            name: 'quant-lead',
+            name: 'team-lead',
             createdAt: 2000,
             executionState: 'idle',
             hasRunningProcess: false,
