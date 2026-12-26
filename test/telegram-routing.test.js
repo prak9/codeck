@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { routerProxyEnv, validateRoute } from '../src/telegram-routing.js';
+import { EventEmitter } from 'node:events';
+import { PassThrough } from 'node:stream';
+import { routerProxyEnv, understandTelegram, validateRoute } from '../src/telegram-routing.js';
 const sessions = [{ name: 'research', cwd: '/work/research', agent: { kind: 'codex', id: 'one' } },
   { name: 'report', cwd: '/work/report', agent: { kind: 'qodercli', id: 'two' } }];
 const context = { text: '让 research 继续，看看 report 进展', sessions, selected: null };
@@ -38,4 +40,55 @@ test('routerProxyEnv forwards Telegram proxy into CodexAppServer env while prese
   assert.equal(proxied.HTTP_PROXY, 'http://127.0.0.1:7890');
   assert.equal(proxied.HTTPS_PROXY, 'http://127.0.0.1:7890');
   assert.equal(proxied.NO_PROXY, '127.0.0.1,localhost');
+});
+
+test('understandTelegram supports explicit routerProvider=agy with proxy env and structured JSON schema', async () => {
+  const agyContext = {
+    text: '看看 quant-lead 和 invest-lead 进展',
+    sessions: [
+      { name: 'quant-lead', cwd: '/home/x/py', status: 'done', agent: { kind: 'agy', id: 'agy-uuid-q' } },
+      { name: 'invest-lead', cwd: '/home/x/invest', status: 'done', agent: { kind: 'agy', id: 'agy-uuid-i' } },
+    ],
+    selected: null,
+  };
+  let seen;
+  const route = await understandTelegram(agyContext, {
+    routerProvider: 'agy',
+    proxy: 'http://127.0.0.1:7890',
+    spawnProcess: (command, args, options) => {
+      seen = { command, args, options };
+      const child = new EventEmitter();
+      child.stdout = new PassThrough();
+      queueMicrotask(() => {
+        child.stdout.end(JSON.stringify({
+          status: 'SUCCESS',
+          structured_output: {
+            clarification: null,
+            actions: [
+              action('status', 'quant-lead'),
+              action('status', 'invest-lead'),
+            ],
+          },
+        }));
+        child.emit('close', 0);
+      });
+      return child;
+    },
+  });
+  assert.equal(seen.command, 'agy');
+  assert.deepEqual(seen.args.slice(0, 6), ['--disable-slash-commands', '--effort', 'low', '--output-format', 'json', '--json-schema']);
+  assert.equal(seen.args[7], '-p');
+  assert.match(seen.args[8], /quant-lead/);
+  assert.deepEqual(seen.options.stdio, ['ignore', 'pipe', 'ignore']);
+  assert.equal(seen.options.env.HTTP_PROXY, 'http://127.0.0.1:7890');
+  assert.equal(seen.options.env.HTTPS_PROXY, 'http://127.0.0.1:7890');
+  assert.equal(route.clarification, null);
+  assert.deepEqual(route.actions, [
+    { kind: 'status', target: { provider: 'agy', threadId: 'agy-uuid-q', tmuxSession: 'quant-lead' } },
+    { kind: 'status', target: { provider: 'agy', threadId: 'agy-uuid-i', tmuxSession: 'invest-lead' } },
+  ]);
+  await assert.rejects(
+    understandTelegram(agyContext, { routerProvider: 'invalid' }),
+    /不支持的 Telegram 路由 Provider/,
+  );
 });

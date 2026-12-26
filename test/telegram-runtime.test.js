@@ -35,10 +35,16 @@ test('credentials stay out of process arguments and message JSON survives curl c
   assert.match(input, /proxy = "http:\/\/127.0.0.1:7890"/);
 });
 
-test('config validates private credentials, owner ID, and credential-free web links', async t => {
+test('config validates private credentials, owner ID, routerProvider, and credential-free web links', async t => {
   const f = await fixture(t);
   const config = await readTelegramConfig(f.configFile);
   assert.equal(config.webUrl, 'https://codeck.example/remote.html');
+  assert.equal(config.routerProvider, 'codex');
+  await fs.writeFile(f.configFile, JSON.stringify({ tokenFile: f.tokenFile, ownerId: 42, routerProvider: 'agy' }));
+  assert.equal((await readTelegramConfig(f.configFile)).routerProvider, 'agy');
+  await fs.writeFile(f.configFile, JSON.stringify({ tokenFile: f.tokenFile, ownerId: 42, routerProvider: 'shell' }));
+  await assert.rejects(readTelegramConfig(f.configFile), /routerProvider/);
+  await fs.writeFile(f.configFile, JSON.stringify({ tokenFile: f.tokenFile, ownerId: 42, webUrl: 'https://codeck.example' }));
   await fs.chmod(f.tokenFile, 0o644);
   await assert.rejects(readTelegramConfig(f.configFile), /权限/);
   await fs.chmod(f.tokenFile, 0o600);
@@ -164,4 +170,38 @@ test('unbinding the primary Telegram bot restores cross-session mode while addit
   await Promise.all([donePrimary.promise, doneExtra.promise]);
   assert.match(replies.get(12345), /quant-lead/, 'unbound primary returns to cross-session mode and lists AGY sessions');
   assert.match(replies.get(8), /尚未绑定/, 'unbound additional bot stays detached');
+});
+
+test('startTelegramService forwards configured proxy and routerProvider to understand()', { timeout: 6000 }, async t => {
+  const f = await fixture(t);
+  const settings = JSON.parse(await fs.readFile(f.configFile, 'utf8'));
+  await fs.writeFile(f.configFile, JSON.stringify({ ...settings, routerProvider: 'agy' }));
+  let capturedOptions = null;
+  const done = Promise.withResolvers();
+  const service = startTelegramService({
+    ...f,
+    logger: { info() {}, warn() {} },
+    sessions: {
+      list: async () => [{ name: 'quant-lead', createdAt: 22, status: 'done', agent: { kind: 'agy', id: 'uuid-q' } }],
+      read: async () => ({ thread: { turns: [] } }),
+      act: async () => ({ submissionStatus: 'submitted' }),
+    },
+    understand: async (context, options) => {
+      capturedOptions = options;
+      return { clarification: '请确认具体操作', actions: [] };
+    },
+    apiFactory: (_cfg, { signal }) => async (method, payload) => {
+      if (method === 'getMe') return { id: 12345, username: 'primary_bot' };
+      if (method === 'getWebhookInfo') return {};
+      if (method === 'sendMessage') { done.resolve(); return { message_id: 40 }; }
+      if (!payload.offset) {
+        return [{ update_id: 9, message: { date: 5, message_id: 9, text: '看看进展', from: { id: 42 }, chat: { type: 'private', id: 42 } } }];
+      }
+      return new Promise((_, reject) => signal.addEventListener('abort', () => reject(Error('stopped')), { once: true }));
+    },
+  });
+  t.after(async () => { service.stop(); await service.done; });
+  await done.promise;
+  assert.equal(capturedOptions.proxy, 'http://127.0.0.1:7890');
+  assert.equal(capturedOptions.routerProvider, 'agy');
 });

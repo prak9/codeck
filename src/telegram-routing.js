@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import { CodexAppServer } from './codex-app-server.js';
@@ -64,13 +65,80 @@ export function routerProxyEnv(proxy, baseEnv = process.env) {
   };
 }
 
+function buildRouterInput(context) {
+  return {
+    text: context.text,
+    clarification: context.clarification || null,
+    selectedSession: context.selected?.tmuxSession || null,
+    replySession: context.replyTarget?.tmuxSession || null,
+    sessions: context.sessions.map(s => ({
+      name: s.name,
+      title: s.agent?.name || s.title,
+      cwd: s.cwd,
+      provider: s.agent?.kind,
+      status: s.status,
+      needsInput: Boolean(s.agent?.question),
+    })),
+  };
+}
+
+function understandWithAgy(context, { signal, proxy, spawnProcess = spawn }) {
+  const prompt = `${INSTRUCTIONS}\n\n输入数据（JSON）：\n${JSON.stringify(buildRouterInput(context))}`;
+  return new Promise((resolve, reject) => {
+    const child = spawnProcess('agy', [
+      '--disable-slash-commands',
+      '--effort', 'low',
+      '--output-format', 'json',
+      '--json-schema', JSON.stringify(ROUTE_SCHEMA),
+      '-p', prompt,
+    ], {
+      cwd: os.tmpdir(),
+      stdio: ['ignore', 'pipe', 'ignore'],
+      env: routerProxyEnv(proxy),
+      signal,
+    });
+    let output = '';
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', (chunk) => { output += chunk; });
+    child.on('error', (error) => {
+      if (signal?.aborted) reject(new Error('任务理解超时或已取消，没有执行操作。'));
+      else reject(new Error(`AGY 路由器不可用：${error.message}`));
+    });
+    child.on('close', (code) => {
+      if (signal?.aborted) { reject(new Error('任务理解超时或已取消，没有执行操作。')); return; }
+      if (code !== 0) { reject(new Error('任务理解失败，未执行。')); return; }
+      try {
+        const envelope = JSON.parse(output.trim());
+        if (envelope.status && envelope.status !== 'SUCCESS') {
+          reject(new Error('任务理解失败，未执行。'));
+          return;
+        }
+        const rawPlan = envelope.structured_output
+          ?? (typeof envelope.response === 'string' ? JSON.parse(envelope.response.trim()) : envelope);
+        resolve(validateRoute(rawPlan, context));
+      } catch (error) {
+        reject(error instanceof Error ? error : new Error('任务理解返回格式无效，未执行。'));
+      }
+    });
+  });
+}
+
 export async function understandTelegram(context, {
   signal,
   proxy,
-  appServer = new CodexAppServer({ env: routerProxyEnv(proxy) }),
+  routerProvider = 'codex',
+  spawnProcess = spawn,
+  appServer,
 } = {}) {
   const timeout = AbortSignal.timeout(60_000);
   const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
+  if (routerProvider === 'agy') {
+    return understandWithAgy(context, { signal: combined, proxy, spawnProcess });
+  }
+  if (routerProvider !== 'codex') {
+    throw new Error(`不支持的 Telegram 路由 Provider：${routerProvider}`);
+  }
+  const server = appServer || new CodexAppServer({ env: routerProxyEnv(proxy) });
   let threadId, final = '', failure;
   let finish, reject;
   const completed = new Promise((resolve, no) => { finish = resolve; reject = no; });
@@ -78,9 +146,9 @@ export async function understandTelegram(context, {
   completed.catch(() => {});
   const abort = () => reject(new Error('任务理解超时或已取消，没有执行操作。'));
   combined.addEventListener('abort', abort, { once: true });
-  appServer.on('serverRequest', request => { appServer.respondError(request.id, -32601, 'Routing does not allow tools or approvals').catch(() => {}); reject(new Error('任务理解触发交互请求，未执行。')); });
-  appServer.on('exit', error => reject(error));
-  appServer.on('notification', ({ method, params }) => {
+  server.on('serverRequest', request => { server.respondError(request.id, -32601, 'Routing does not allow tools or approvals').catch(() => {}); reject(new Error('任务理解触发交互请求，未执行。')); });
+  server.on('exit', error => reject(error));
+  server.on('notification', ({ method, params }) => {
     if (params?.threadId !== threadId) return;
     if (method === 'item/completed' && params.item?.type === 'agentMessage') final = params.item.text;
     if (method === 'turn/completed') {
@@ -89,19 +157,16 @@ export async function understandTelegram(context, {
     }
   });
   try {
-    const result = await appServer.request('thread/start', { ephemeral: true, cwd: os.tmpdir(), serviceName: 'codeck-router',
+    const result = await server.request('thread/start', { ephemeral: true, cwd: os.tmpdir(), serviceName: 'codeck-router',
       approvalPolicy: 'never', sandbox: 'read-only', baseInstructions: INSTRUCTIONS,
       config: { 'features.shell_tool': false, web_search: 'disabled', mcp_servers: {} },
     }, { signal: combined });
     threadId = result.thread.id;
-    const data = { text: context.text, clarification: context.clarification || null,
-      selectedSession: context.selected?.tmuxSession || null, replySession: context.replyTarget?.tmuxSession || null,
-      sessions: context.sessions.map(s => ({ name: s.name, title: s.agent?.name || s.title, cwd: s.cwd, provider: s.agent?.kind,
-        status: s.status, needsInput: Boolean(s.agent?.question) })) };
-    await appServer.request('turn/start', { threadId, effort: 'low', outputSchema: ROUTE_SCHEMA,
+    const data = buildRouterInput(context);
+    await server.request('turn/start', { threadId, effort: 'low', outputSchema: ROUTE_SCHEMA,
       input: [{ type: 'text', text: JSON.stringify(data) }] }, { signal: combined });
     await completed;
     if (failure) throw failure;
     return validateRoute(JSON.parse(final), context);
-  } finally { combined.removeEventListener('abort', abort); appServer.close(); }
+  } finally { combined.removeEventListener('abort', abort); server.close(); }
 }

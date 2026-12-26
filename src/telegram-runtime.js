@@ -28,7 +28,9 @@ async function readSettings(filename) {
     webUrl = new URL('/remote.html', url).href;
   }
   if (config.proxy && (typeof config.proxy !== 'string' || !/^https?:\/\//.test(config.proxy))) throw safeError('Telegram proxy 应为 HTTP(S) 代理地址', 'CONFIG');
-  return { tokenFile: config.tokenFile, ownerId: config.ownerId, proxy: config.proxy, webUrl, additionalTokenFiles, localInboxBotIds, enabled: config.enabled !== false };
+  const routerProvider = config.routerProvider ?? 'codex';
+  if (!['codex', 'agy'].includes(routerProvider)) throw safeError('routerProvider 仅支持 codex 或 agy', 'CONFIG');
+  return { tokenFile: config.tokenFile, ownerId: config.ownerId, proxy: config.proxy, webUrl, additionalTokenFiles, localInboxBotIds, routerProvider, enabled: config.enabled !== false };
 }
 
 async function readTelegramToken(tokenFile) {
@@ -123,7 +125,11 @@ export function startTelegramService({ configFile, directory, sessions, understa
               if (webhook.url) throw safeError('Telegram Bot 已配置 webhook；未修改其现有接入', 409);
             }
             const understandWithProxy = understand
-              ? (context, options = {}) => understand(context, { ...options, ...(config.proxy ? { proxy: config.proxy } : {}) })
+              ? (context, options = {}) => understand(context, {
+                ...options,
+                ...(config.proxy ? { proxy: config.proxy } : {}),
+                ...(config.routerProvider ? { routerProvider: config.routerProvider } : {}),
+              })
               : understand;
             const candidate = new TelegramSessions({ ...config, botId: identity.id,
               api: local ? (method, args) => method === 'getUpdates' ? readLocalUpdates(incoming, args, controller.signal) : api(method, args) : api, sessions, understand: understandWithProxy, signal: controller.signal,

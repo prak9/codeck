@@ -24,7 +24,7 @@ Codeck 以执行 session 为中心，没有常驻总控 Agent、总控入口或�
 }
 ```
 
-只接受 `ownerId` 指定用户的私聊。`proxy` 和 `webUrl` 可省略；填写 webUrl 后通知带对应 session 的网页链接，仍需正常登录。Token 不进入进程参数或日志。已有 webhook 或其他客户端轮询时报告冲突，不接管 Bot。
+只接受 `ownerId` 指定用户的私聊。`proxy`、`webUrl` 和 `routerProvider`（默认 `codex`，可显式设为 `agy`）均可省略；填写 webUrl 后通知带对应 session 的网页链接，仍需正常登录。Token 不进入进程参数或日志。已有 webhook 或其他客户端轮询时报告冲突，不接管 Bot。
 
 ## 绑定工作台 Bot
 
