@@ -1231,3 +1231,41 @@ test('fast switch-client reuses the live PTY, drops stale bytes mid-switch, and 
   assert.equal(created[1].session, 'third');
   ws.close();
 });
+
+test('switching away from a backpressure-paused PTY replaces it instead of reusing a paused client', async () => {
+  const ws = new FakeSocket();
+  const created = [];
+  let fastSwitches = 0;
+  await handleTerminalConnection(ws, 'busy', { width: 80, height: 24 }, dependencies({
+    canSwitchSession: true,
+    outputFlowControl: true,
+    outputFlowId: '1',
+    outputProtocol: 2,
+    outputHighWaterMark: 5,
+    switchTerminalClient: async () => { fastSwitches += 1; return true; },
+    refreshTerminalClient: async () => true,
+    createTerminal: (session) => {
+      const t = {
+        ...fakeTerminal(),
+        _pty: `/dev/pts/${50 + created.length}`,
+        paused: false,
+        pause() { this.paused = true; },
+        resume() { this.paused = false; },
+      };
+      created.push({ session, terminal: t });
+      return t;
+    },
+  }));
+  created[0].terminal.dataCallback('1234567890');
+  await waitForTerminalOutput();
+  assert.equal(created[0].terminal.paused, true);
+
+  sendFrame(ws, { type: 'switch', session: 'clean', cols: 80, rows: 24, flowId: '2' });
+  await nextTurn();
+  assert.equal(fastSwitches, 0, 'paused PTY must not be reused via switch-client');
+  assert.equal(created[0].terminal.killed, true);
+  assert.equal(created.length, 2);
+  assert.equal(created[1].session, 'clean');
+  assert.equal(created[1].terminal.paused, false);
+  ws.close();
+});

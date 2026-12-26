@@ -44,7 +44,7 @@ import {
   restoreTranscriptAnchor,
   transcriptNearLatest,
   transcriptNeedsLatestButton,
-} from './remote-scroll.js?v=2';
+} from './remote-scroll.js?v=3';
 import { resolveViewportGeometry } from './remote-viewport.js?v=1';
 import { bindMobileDrawerGestures, bindBottomSheetGestures } from './mobile-gestures.js?v=1';
 import { sanitizeOfflineActionUrl } from './sw-policy.js?v=1';
@@ -79,8 +79,8 @@ import {
   saveHiddenSessionPrefixes,
   saveSessionFolderPrefixes,
   setSessionFolderExpanded,
-  sortSessionsByInteraction,
-} from './session-visibility.js?v=3';
+  sortSessionsStable,
+} from './session-visibility.js?v=4';
 import {
   SIDEBAR_HIDDEN_STORAGE_KEY,
   applySidebarHidden,
@@ -114,15 +114,12 @@ let viewportFrame = 0;
 let transcriptScrollFrame = 0;
 let transcriptScrollRevision = 0;
 const transcriptFollow = createTranscriptFollowController();
-let transcriptProgrammaticScroll = false;
-let transcriptTouchStartY = null;
+let transcriptTouchLastY = null;
 
 function setTranscriptScrollTop(transcript, nextTop) {
   if (!transcript) return;
-  transcriptProgrammaticScroll = true;
   transcript.scrollTop = nextTop;
   transcriptFollow.onProgrammaticScroll(transcript);
-  queueMicrotask(() => { transcriptProgrammaticScroll = false; });
 }
 
 let workfilesPanel;
@@ -1563,7 +1560,7 @@ function renderThreadList() {
   const focusedProgress = Boolean(document.activeElement?.closest?.('.thread-progress-button'));
   const focusedFolder = document.activeElement?.closest?.('[data-session-folder]')?.dataset.sessionFolder;
   const { visible: rawVisible, hidden } = sessionVisibilityPartition();
-  const visible = sortSessionsByInteraction(rawVisible);
+  const visible = sortSessionsStable(rawVisible, (thread) => thread.tmux?.name || thread.name || thread.id);
   syncSessionVisibilityButton(hidden.length);
   if ($('#sessionVisibilityDialog').open) updateSessionVisibilitySummary();
   if (!visible.length) {
@@ -2639,15 +2636,16 @@ async function loadEarlierTurns() {
     // Reconnect gaps may be below the viewport. renderThread() compensates the anchor
     // synchronously before paint; keep this rAF fallback idempotent if renderThread ran.
     requestAnimationFrame(() => {
-      if (!currentRequest()) return;
+      if (!currentRequest() || state.historyScrollPending !== generation) return;
+      state.historyScrollPending = 0;
       const retained = visibleTurn && [...$('#turns').children].find(node => node.dataset.turnId === visibleTurn.dataset.turnId);
-      if (retained) {
-        const delta = retained.getBoundingClientRect().top - visibleTop;
-        if (Math.abs(delta) >= 0.5) transcript.scrollTop += delta;
-      } else if (state.historyScrollPending === generation) {
-        transcript.scrollTop += transcript.scrollHeight - heightBefore;
+      const delta = retained
+        ? retained.getBoundingClientRect().top - visibleTop
+        : transcript.scrollHeight - heightBefore;
+      if (Math.abs(delta) >= 0.5) {
+        if (typeof setTranscriptScrollTop === 'function') setTranscriptScrollTop(transcript, transcript.scrollTop + delta);
+        else transcript.scrollTop += delta;
       }
-      if (state.historyScrollPending === generation) state.historyScrollPending = 0;
     });
   } catch (error) {
     if (currentRequest()) setLiveMessage(error.message || '加载更早的对话失败');
@@ -2726,10 +2724,9 @@ function renderThread() {
     syncTranscriptLatestButton();
   } else {
     if (scrollAnchor) {
-      transcriptProgrammaticScroll = true;
-      restoreTranscriptAnchor(transcript, turnContainer, scrollAnchor);
-      transcriptFollow.onProgrammaticScroll(transcript);
-      queueMicrotask(() => { transcriptProgrammaticScroll = false; });
+      if (restoreTranscriptAnchor(transcript, turnContainer, scrollAnchor)) {
+        transcriptFollow.onProgrammaticScroll(transcript);
+      }
     }
     scheduleTranscriptLatestButtonSync();
   }
@@ -3555,19 +3552,21 @@ $('#transcript').addEventListener('wheel', (event) => {
   if (event.deltaY < 0) transcriptFollow.onUserScrollUp();
 }, { passive: true });
 $('#transcript').addEventListener('touchstart', (event) => {
-  transcriptTouchStartY = event.touches.length === 1 ? event.touches[0].clientY : null;
+  transcriptTouchLastY = event.touches.length === 1 ? event.touches[0].clientY : null;
 }, { passive: true });
 $('#transcript').addEventListener('touchmove', (event) => {
-  if (transcriptTouchStartY !== null && event.touches.length === 1) {
-    if (event.touches[0].clientY - transcriptTouchStartY > 4) transcriptFollow.onUserScrollUp();
+  if (transcriptTouchLastY !== null && event.touches.length === 1) {
+    const currentY = event.touches[0].clientY;
+    if (currentY - transcriptTouchLastY > 2) transcriptFollow.onUserScrollUp();
+    transcriptTouchLastY = currentY;
   }
 }, { passive: true });
-$('#transcript').addEventListener('touchend', () => { transcriptTouchStartY = null; }, { passive: true });
-$('#transcript').addEventListener('touchcancel', () => { transcriptTouchStartY = null; }, { passive: true });
+$('#transcript').addEventListener('touchend', () => { transcriptTouchLastY = null; }, { passive: true });
+$('#transcript').addEventListener('touchcancel', () => { transcriptTouchLastY = null; }, { passive: true });
 $('#transcript').addEventListener('scroll', () => {
   transcriptScrollRevision += 1;
   scheduleTranscriptLatestButtonSync();
-  if (!transcriptProgrammaticScroll) transcriptFollow.onScroll($('#transcript'));
+  transcriptFollow.onScroll($('#transcript'));
 }, { passive: true });
 $('#scrollLatestButton').addEventListener('click', scrollTranscriptToLatest);
 $('#drawerButton').addEventListener('click', toggleSidebar);

@@ -38,11 +38,37 @@ export function partitionSessionsByPrefix(items, hiddenPrefixes, getName = (item
   return { visible, hidden };
 }
 
+export function defaultSessionCreatedTime(item) {
+  return Number(item?.createdAt ?? item?.tmux?.createdAt ?? 0) || 0;
+}
+
 export function defaultSessionInteractionTime(item) {
   const interactionAt = Number(item?.interactionAt ?? item?.tmux?.interactionAt ?? 0);
   const activityAt = Number(item?.activityAt ?? item?.tmux?.activityAt ?? 0);
   if (interactionAt > 0 || activityAt > 0) return Math.max(interactionAt, activityAt);
-  return Number(item?.createdAt ?? item?.tmux?.createdAt ?? 0) || 0;
+  return defaultSessionCreatedTime(item);
+}
+
+// Keep sidebar ordering deterministic by creation time + name so background session
+// activity never reshuffles rows or folders underneath the user's pointer.
+export function sortSessionsStable(
+  items,
+  getName = (item) => item?.name ?? item?.tmux?.name,
+  getCreatedAt = defaultSessionCreatedTime,
+) {
+  return [...(items || [])]
+    .map((item, index) => ({
+      item,
+      index,
+      createdAt: Number(getCreatedAt(item)) || 0,
+      name: String(getName(item) || ''),
+    }))
+    .sort((left, right) => (
+      right.createdAt - left.createdAt
+      || left.name.localeCompare(right.name)
+      || left.index - right.index
+    ))
+    .map((entry) => entry.item);
 }
 
 export function sortSessionsByInteraction(items, getTime = defaultSessionInteractionTime) {
@@ -56,16 +82,17 @@ export function groupSessionsByPrefix(
   items,
   folderPrefixes,
   getName = (item) => item?.name,
-  getTime = defaultSessionInteractionTime,
+  getTime = null,
 ) {
   const prefixes = normalizeSessionPrefixes(folderPrefixes)
     .sort((left, right) => right.length - left.length);
+  const dynamicSort = typeof getTime === 'function';
   const folders = new Map();
   const sessions = [];
   for (const [index, item] of (items || []).entries()) {
     const name = String(getName(item) || '');
     const prefix = prefixes.find((candidate) => name.startsWith(candidate));
-    const time = Number(getTime(item)) || 0;
+    const time = dynamicSort ? (Number(getTime(item)) || 0) : 0;
     if (!prefix) {
       sessions.push({ type: 'session', item, time, index });
       continue;
@@ -74,24 +101,26 @@ export function groupSessionsByPrefix(
     if (!folder) {
       folder = { type: 'folder', prefix, items: [], latestTime: time, firstIndex: index };
       folders.set(prefix, folder);
-    } else if (time > folder.latestTime) {
+    } else if (dynamicSort && time > folder.latestTime) {
       folder.latestTime = time;
     }
     folder.items.push({ item, time, index });
   }
-  const sortedFolders = [...folders.values()]
-    .sort((left, right) => right.latestTime - left.latestTime || left.firstIndex - right.firstIndex)
+  const orderedFolders = [...folders.values()]
+    .sort((left, right) => (dynamicSort ? right.latestTime - left.latestTime : 0) || left.firstIndex - right.firstIndex)
     .map(({ type, prefix, items: entries }) => ({
       type,
       prefix,
-      items: entries
-        .sort((left, right) => right.time - left.time || left.index - right.index)
-        .map((entry) => entry.item),
+      items: (dynamicSort
+        ? entries.sort((left, right) => right.time - left.time || left.index - right.index)
+        : entries
+      ).map((entry) => entry.item),
     }));
-  const sortedSessions = sessions
-    .sort((left, right) => right.time - left.time || left.index - right.index)
-    .map(({ type, item }) => ({ type, item }));
-  return [...sortedFolders, ...sortedSessions];
+  const orderedSessions = (dynamicSort
+    ? sessions.sort((left, right) => right.time - left.time || left.index - right.index)
+    : sessions
+  ).map(({ type, item }) => ({ type, item }));
+  return [...orderedFolders, ...orderedSessions];
 }
 
 export function setSessionFolderExpanded(expandedPrefixes, prefix, expanded) {

@@ -464,12 +464,13 @@ export async function handleTerminalConnection(ws, session, viewport, overrides 
         }
         pending.length = 0;
         awaitingSessionActivity = false;
+        const hadBackpressure = ptyPaused || resyncPending;
         unacknowledgedOutput = 0;
         ptyPaused = false;
         resyncPending = false;
         if (flowControlEnabled) activeFlowId = message.flowId;
         const [width, height] = dependencies.clampViewport(message.cols, message.rows);
-        attachTerminal(message.session, { width, height }, true).catch((error) => {
+        attachTerminal(message.session, { width, height }, true, { forceReattach: hadBackpressure }).catch((error) => {
           if (isOpen()) ws.close(1011, error.message || 'tmux session switch failed');
         });
         return;
@@ -547,7 +548,7 @@ export async function handleTerminalConnection(ws, session, viewport, overrides 
     catch { /* Ignore malformed terminal frames. */ }
   });
 
-  async function attachTerminal(nextSession, nextViewport, resetScreen = false) {
+  async function attachTerminal(nextSession, nextViewport, resetScreen = false, { forceReattach = false } = {}) {
     terminalDiagnostics.record(nextSession, 'attach-request', { cols: nextViewport?.width, rows: nextViewport?.height, resetScreen });
     const sequence = ++attachSequence;
     inputMode = 'unknown';
@@ -558,6 +559,7 @@ export async function handleTerminalConnection(ws, session, viewport, overrides 
       : null;
     const canFastSwitch = Boolean(
       resetScreen
+      && !forceReattach
       && existingTerminal
       && existingTty
       && !resyncPending

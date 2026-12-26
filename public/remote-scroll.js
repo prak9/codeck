@@ -76,27 +76,54 @@ export function createTranscriptFollowController({
 } = {}) {
   let paused = false;
   let lastScrollTop = null;
+  let lastScrollHeight = null;
+  let expectedProgrammaticTop = null;
 
   return {
     isPaused: () => paused,
     onUserScrollUp() {
       paused = true;
+      expectedProgrammaticTop = null;
     },
     onForceBottom() {
       paused = false;
       lastScrollTop = null;
+      lastScrollHeight = null;
+      expectedProgrammaticTop = null;
     },
     onProgrammaticScroll(metrics) {
-      if (metrics) lastScrollTop = scrollMetric(metrics.scrollTop);
+      if (!metrics) return;
+      const top = scrollMetric(metrics.scrollTop);
+      lastScrollTop = top;
+      lastScrollHeight = scrollMetric(metrics.scrollHeight);
+      expectedProgrammaticTop = top;
     },
     onScroll(metrics) {
       const currentTop = scrollMetric(metrics?.scrollTop);
-      if (lastScrollTop !== null && currentTop < lastScrollTop - 2) {
-        paused = true;
-      } else if (paused && transcriptNearLatest(metrics, resumeThreshold)) {
+      const currentHeight = scrollMetric(metrics?.scrollHeight);
+      if (expectedProgrammaticTop !== null && Math.abs(currentTop - expectedProgrammaticTop) <= 1.5) {
+        expectedProgrammaticTop = null;
+        lastScrollTop = currentTop;
+        lastScrollHeight = currentHeight;
+        return;
+      }
+      expectedProgrammaticTop = null;
+      if (transcriptNearLatest(metrics, resumeThreshold)) {
         paused = false;
+        lastScrollTop = currentTop;
+        lastScrollHeight = currentHeight;
+        return;
+      }
+      const heightShrank = lastScrollHeight !== null && currentHeight < lastScrollHeight
+        ? lastScrollHeight - currentHeight
+        : 0;
+      const topDropped = lastScrollTop !== null ? lastScrollTop - currentTop : 0;
+      // Only treat upward movement as user intent when it exceeds any layout-shrink clamp.
+      if (topDropped > 2 && topDropped > heightShrank + 2) {
+        paused = true;
       }
       lastScrollTop = currentTop;
+      lastScrollHeight = currentHeight;
     },
     shouldFollow(metrics) {
       if (paused) return false;

@@ -158,4 +158,17 @@ test('transcript follow controller prevents rubber-band snap-back when scrolling
   // Clicking latest button or sending a message resumes auto-follow
   follow.onForceBottom();
   assert.equal(follow.isPaused(), false);
+
+  // Shrinking bottom content (e.g. closing terminal-activity card) clamps scrollTop down
+  // while remaining stays 0: must NOT falsely pause auto-follow!
+  follow.onProgrammaticScroll({ scrollHeight: 2000, scrollTop: 1500, clientHeight: 500 });
+  follow.onScroll({ scrollHeight: 1800, scrollTop: 1300, clientHeight: 500 });
+  assert.equal(follow.isPaused(), false);
+  assert.equal(follow.shouldFollow({ scrollHeight: 1800, scrollTop: 1300, clientHeight: 500 }), true);
+
+  // Programmatic anchor shift followed by delayed async scroll event preserves paused state
+  follow.onUserScrollUp();
+  follow.onProgrammaticScroll({ scrollHeight: 3500, scrollTop: 1900, clientHeight: 500 });
+  follow.onScroll({ scrollHeight: 3500, scrollTop: 1900, clientHeight: 500 });
+  assert.equal(follow.isPaused(), true);
 });

@@ -180,3 +180,19 @@ test('every explicit view replacement invalidates pending history, including sam
   }
   assert.doesNotMatch(functionSource('refreshActiveThread'), /resetThreadHistory\(\)/);
 });
+
+test('fallback history rAF does not override scroll once renderThread already compensated synchronously', async () => {
+  const f = fixture();
+  f.state.thread.turns = [turn('recent')];
+  f.turnContainer.children = [{ dataset: { turnId: 'recent' }, getBoundingClientRect: () => ({ top: 100, bottom: 200 }) }];
+  const pending = f.context.loadEarlierTurns();
+  f.requests[0].resolve({ turns: [turn('older')], truncated: false, oldestTurnId: 'older' });
+  await pending;
+  // Simulate synchronous renderThread compensation clearing historyScrollPending,
+  // followed by user manually scrolling 40px before the fallback rAF fires.
+  f.state.historyScrollPending = 0;
+  f.transcript.scrollTop = 250;
+  f.turnContainer.children = [{ dataset: { turnId: 'recent' }, getBoundingClientRect: () => ({ top: 60, bottom: 160 }) }];
+  f.flushFrames();
+  assert.equal(f.transcript.scrollTop, 250, 'already-compensated history load must not undo user scroll');
+});

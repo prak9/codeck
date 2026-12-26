@@ -4,10 +4,12 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { resolveAgentSessionMtime } from '../src/agents.js';
-import { sessionInteractionTime, sortSessionsByInteraction as sortBackendSessions } from '../src/tmux.js';
+import { sessionInteractionTime, sortSessionsByCreated, sortSessionsByInteraction as sortBackendSessions } from '../src/tmux.js';
 import {
+  defaultSessionInteractionTime,
   groupSessionsByPrefix,
   sortSessionsByInteraction as sortFrontendSessions,
+  sortSessionsStable,
 } from '../public/session-visibility.js';
 
 test('resolveAgentSessionMtime reads mtime across AGY, Codex, Claude, and Qoder while ignoring empty WAL and shm files', async (t) => {
@@ -97,26 +99,43 @@ test('backend sortSessionsByInteraction orders by most recent interaction time w
   assert.equal(sessionInteractionTime({ createdAt: 6_000 }), 6_000);
 });
 
-test('Plan A keeps folders on top and sorts folders, folder children, and ungrouped sessions by most recent interaction time', () => {
+test('default sidebar ordering stays stable by creation time and ignores interaction spikes', () => {
   const sessions = [
-    { name: 'alpha-old', interactionAt: 1_000 },
-    { name: 'misc-old', interactionAt: 2_000 },
-    { name: 'beta-older', interactionAt: 3_000 },
-    { name: 'misc-newest', interactionAt: 9_000 },
-    { name: 'alpha-mid', interactionAt: 4_000 },
-    { name: 'beta-hot', interactionAt: 8_000 },
+    { name: 'alpha-old', createdAt: 4_000, interactionAt: 1_000 },
+    { name: 'misc-old', createdAt: 3_000, interactionAt: 2_000 },
+    { name: 'beta-older', createdAt: 2_000, interactionAt: 3_000 },
+    { name: 'misc-newest', createdAt: 1_000, interactionAt: 9_000 },
+    { name: 'alpha-mid', createdAt: 5_000, interactionAt: 4_000 },
+    { name: 'beta-hot', createdAt: 1_500, interactionAt: 8_000 },
   ];
 
-  // Top-level flat sort puts misc-newest first
+  // Backend & frontend default sort: createdAt descending, then name ascending — never jumps on interactionAt.
+  const backendStable = sortSessionsByCreated(sessions);
+  const frontendStable = sortSessionsStable(sessions);
+  assert.deepEqual(
+    backendStable.map((s) => s.name),
+    ['alpha-mid', 'alpha-old', 'misc-old', 'beta-older', 'beta-hot', 'misc-newest'],
+  );
+  assert.deepEqual(frontendStable.map((s) => s.name), backendStable.map((s) => s.name));
+
+  // Default groupSessionsByPrefix keeps stable folder & child order even when interactionAt changes.
+  const stableGrouped = groupSessionsByPrefix(frontendStable, ['alpha-', 'beta-']);
+  assert.deepEqual(stableGrouped.map((entry) => entry.type === 'folder'
+    ? `${entry.prefix}[${entry.items.map((i) => i.name).join(',')}]`
+    : entry.item.name), [
+    'alpha-[alpha-mid,alpha-old]',
+    'beta-[beta-older,beta-hot]',
+    'misc-old',
+    'misc-newest',
+  ]);
+
+  // Explicit opt-in interaction sort remains available via defaultSessionInteractionTime.
   assert.deepEqual(
     sortFrontendSessions(sessions).map((s) => s.name),
     ['misc-newest', 'beta-hot', 'alpha-mid', 'beta-older', 'misc-old', 'alpha-old'],
   );
-
-  // Plan A folder grouping: folders stay on top sorted by folder max(interactionAt) (beta- 8000 > alpha- 4000),
-  // children inside each folder sorted descending, ungrouped sessions below sorted descending.
-  const grouped = groupSessionsByPrefix(sessions, ['alpha-', 'beta-']);
-  assert.deepEqual(grouped.map((entry) => entry.type === 'folder'
+  const dynamicGrouped = groupSessionsByPrefix(sessions, ['alpha-', 'beta-'], (s) => s.name, defaultSessionInteractionTime);
+  assert.deepEqual(dynamicGrouped.map((entry) => entry.type === 'folder'
     ? `${entry.prefix}[${entry.items.map((i) => i.name).join(',')}]`
     : entry.item.name), [
     'beta-[beta-hot,beta-older]',
@@ -125,22 +144,23 @@ test('Plan A keeps folders on top and sorts folders, folder children, and ungrou
     'misc-old',
   ]);
 
-  // Same behavior for Remote thread objects using tmux.interactionAt / tmux.activityAt
+  // Same stable default for Remote thread objects using tmux.createdAt / tmux.name
   const threads = [
-    { id: '1', tmux: { name: 'invest-uber', activityAt: 1_000, interactionAt: 1_000 } },
-    { id: '2', tmux: { name: 'invest-ceg', activityAt: 7_000, interactionAt: 7_000 } },
-    { id: '3', tmux: { name: 'dev-old', activityAt: 2_000, interactionAt: 2_000 } },
-    { id: '4', tmux: { name: 'dev-hot', activityAt: 9_000, interactionAt: 9_000 } },
-    { id: '5', tmux: { name: 'standalone-1', activityAt: 500 } },
-    { id: '6', tmux: { name: 'standalone-2', activityAt: 6_000 } },
+    { id: '1', tmux: { name: 'invest-uber', createdAt: 4_000, activityAt: 1_000, interactionAt: 1_000 } },
+    { id: '2', tmux: { name: 'invest-ceg', createdAt: 3_000, activityAt: 7_000, interactionAt: 9_900 } },
+    { id: '3', tmux: { name: 'dev-old', createdAt: 2_000, activityAt: 2_000, interactionAt: 2_000 } },
+    { id: '4', tmux: { name: 'dev-hot', createdAt: 1_000, activityAt: 9_000, interactionAt: 9_800 } },
+    { id: '5', tmux: { name: 'standalone-1', createdAt: 5_000, activityAt: 500 } },
+    { id: '6', tmux: { name: 'standalone-2', createdAt: 500, activityAt: 6_000 } },
   ];
-  const remoteGrouped = groupSessionsByPrefix(threads, ['invest-', 'dev-'], (t) => t.tmux?.name);
+  const remoteStable = sortSessionsStable(threads, (t) => t.tmux?.name);
+  const remoteGrouped = groupSessionsByPrefix(remoteStable, ['invest-', 'dev-'], (t) => t.tmux?.name);
   assert.deepEqual(remoteGrouped.map((entry) => entry.type === 'folder'
     ? `${entry.prefix}[${entry.items.map((i) => i.tmux.name).join(',')}]`
     : entry.item.tmux.name), [
-    'dev-[dev-hot,dev-old]',
-    'invest-[invest-ceg,invest-uber]',
-    'standalone-2',
+    'invest-[invest-uber,invest-ceg]',
+    'dev-[dev-old,dev-hot]',
     'standalone-1',
+    'standalone-2',
   ]);
 });

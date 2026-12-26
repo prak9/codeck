@@ -836,6 +836,13 @@ export function sessionInteractionTime(session) {
   return Number(session?.interactionAt) || Number(session?.activityAt) || Number(session?.createdAt) || 0;
 }
 
+export function sortSessionsByCreated(sessions) {
+  return [...(sessions || [])].sort((a, b) => (
+    Number(b?.createdAt || 0) - Number(a?.createdAt || 0)
+    || String(a?.name || '').localeCompare(String(b?.name || ''))
+  ));
+}
+
 export function sortSessionsByInteraction(sessions) {
   return [...(sessions || [])].sort((a, b) => (
     sessionInteractionTime(b) - sessionInteractionTime(a)
@@ -952,7 +959,7 @@ export async function listSessions({ refreshAgentIdentities = false, refreshPane
           hasRunningProcess,
         };
       });
-    return sortSessionsByInteraction(entries);
+    return sortSessionsByCreated(entries);
   } catch (error) {
     if (error.code === 1) return [];
     throw error;
