@@ -105,7 +105,8 @@ test('remote PWA wires gestures, Service Worker, reconnect strip, content-visibi
   assert.match(remoteJs, /window\.addEventListener\('pageshow'/);
 
   assert.match(remoteCss, /@media \(display-mode: standalone\)/);
-  assert.match(remoteCss, /\.turns > \.turn:not\(:last-child\)\s*\{[^}]*content-visibility:\s*auto/s);
+  assert.doesNotMatch(remoteCss, /\.turns\s*>\s*\.turn[^{]*\{[^}]*content-visibility:\s*auto/s,
+    'turns must not use content-visibility: auto because deferred heights jump when scrolling up');
   assert.match(remoteCss, /@keyframes sheetSlideUp/);
   assert.match(remoteCss, /\.reconnect-strip\s*\{/);
   assert.match(wsCss, /@keyframes stationPanelIn/);

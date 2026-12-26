@@ -162,7 +162,9 @@ a.header-button { text-decoration: none; }
 
 .turns { padding: 30px var(--workspace-gutter) 12px; color: var(--terminal-ink); font-family: "Courier New", Courier, "Noto Sans SC Variable", monospace; }
 .turn { display: flow-root; margin-bottom: 31px; }
-.turns > .turn:not(:last-child) { content-visibility: auto; contain-intrinsic-size: auto 220px; }
+/* Do NOT apply content-visibility: auto on .turn nodes: conversations already paginate via
+   loadEarlierTurns, and deferred layout above the viewport combined with overflow-anchor: none
+   expands unseen turns from placeholder height to real height while scrolling up, causing severe jumps. */
 .message { min-width: 0; overflow-wrap: anywhere; word-break: break-word; }
 .user-message { max-width: min(76%, 620px); margin: 0 0 22px auto; padding: 12px 15px; border: 1px solid #ff8c6340; border-radius: 18px 18px 5px 18px; background: linear-gradient(145deg, #ff6b3529, #ff6b3518); color: #fff7f3; box-shadow: 0 8px 24px #00000016; font-size: 14px; line-height: 1.6; white-space: pre-wrap; }
 .message-delivery-status { display: block; margin-top: 7px; color: #f0c9b9; font: 12px/1.55 "Inter Variable", "Noto Sans SC Variable", sans-serif; white-space: normal; }

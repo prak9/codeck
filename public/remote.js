@@ -38,7 +38,13 @@ import { attachmentMessage, validateAttachmentSelection } from './remote-attachm
 import { deliveryAttemptKey, prepareDeliveryAttempt, shouldKeepDeliveryAttempt, dismissedDeliveryIds, rememberDismissedDeliveries, withoutDismissedDeliveries } from './remote-delivery.js?v=6';
 import { agentOutputText, visibleOutput, writeAgentOutputToClipboard } from './remote-copy.js?v=5';
 import { currentCommandOutput, setCommandOutput, normalizeSessionCommandOutput, parseModelCommandOutput, parseSkillsCommandOutput } from './remote-command-output.js?v=7';
-import { transcriptNearLatest, transcriptNeedsLatestButton } from './remote-scroll.js?v=1';
+import {
+  captureTranscriptAnchor,
+  createTranscriptFollowController,
+  restoreTranscriptAnchor,
+  transcriptNearLatest,
+  transcriptNeedsLatestButton,
+} from './remote-scroll.js?v=2';
 import { resolveViewportGeometry } from './remote-viewport.js?v=1';
 import { bindMobileDrawerGestures, bindBottomSheetGestures } from './mobile-gestures.js?v=1';
 import { sanitizeOfflineActionUrl } from './sw-policy.js?v=1';
@@ -107,6 +113,17 @@ const PROGRESS_PROMPT = AUTONOMY_PROGRESS_PROMPT;
 let viewportFrame = 0;
 let transcriptScrollFrame = 0;
 let transcriptScrollRevision = 0;
+const transcriptFollow = createTranscriptFollowController();
+let transcriptProgrammaticScroll = false;
+let transcriptTouchStartY = null;
+
+function setTranscriptScrollTop(transcript, nextTop) {
+  if (!transcript) return;
+  transcriptProgrammaticScroll = true;
+  transcript.scrollTop = nextTop;
+  transcriptFollow.onProgrammaticScroll(transcript);
+  queueMicrotask(() => { transcriptProgrammaticScroll = false; });
+}
 
 let workfilesPanel;
 let alwaysOnPanel;
@@ -2042,8 +2059,8 @@ function changeReplyFormat(format) {
     if (node._replyItem) displayReply(node, node._replyItem);
   }
   remoteImages?.prune();
-  if (bottom) transcript.scrollTop = transcript.scrollHeight;
-  else if (anchor) transcript.scrollTop += anchor.getBoundingClientRect().top - top;
+  if (bottom) setTranscriptScrollTop(transcript, transcript.scrollHeight);
+  else if (anchor) setTranscriptScrollTop(transcript, transcript.scrollTop + (anchor.getBoundingClientRect().top - top));
   syncTranscriptLatestButton();
 }
 
@@ -2309,7 +2326,7 @@ function updateTerminalActivity() {
     return;
   }
   const transcript = $('#transcript');
-  const nearBottom = transcriptNearLatest(transcript);
+  const nearBottom = transcriptFollow.shouldFollow(transcript);
   const scrollRevision = transcriptScrollRevision;
   const outputNearBottom = transcriptNearLatest(output, 40);
   const changed = current.textContent !== content.label
@@ -2322,12 +2339,12 @@ function updateTerminalActivity() {
   if (copy) copy.hidden = !content.output;
   output.setAttribute('aria-label', content.ariaLabel);
   section._codeckActivityKey = terminalActivityKey(content);
-  if (changed) requestAnimationFrame(() => {
+  if (changed) {
     if (content.presentation === 'terminal' && outputNearBottom) output.scrollTop = output.scrollHeight;
-    if (nearBottom && transcriptScrollRevision === scrollRevision) {
-      transcript.scrollTop = transcript.scrollHeight;
+    if (nearBottom && transcriptScrollRevision === scrollRevision && transcriptFollow.shouldFollow(transcript)) {
+      setTranscriptScrollTop(transcript, transcript.scrollHeight);
     }
-  });
+  }
 }
 
 function approvalNode(key, entry) {
@@ -2541,7 +2558,9 @@ function scheduleTranscriptLatestButtonSync() {
 
 function scrollTranscriptToLatest() {
   const transcript = $('#transcript');
-  transcript.scrollTop = transcript.scrollHeight;
+  if (typeof transcriptFollow !== 'undefined') transcriptFollow.onForceBottom();
+  if (typeof setTranscriptScrollTop === 'function') setTranscriptScrollTop(transcript, transcript.scrollHeight);
+  else transcript.scrollTop = transcript.scrollHeight;
   transcript.focus({ preventScroll: true });
   syncTranscriptLatestButton();
 }
@@ -2584,6 +2603,7 @@ async function loadEarlierTurns() {
     && state.provider === provider && state.thread?.id === thread.id
     && (state.thread?.tmux?.name || '') === sessionName;
   state.loadingEarlier = true;
+  if (typeof transcriptFollow !== 'undefined') transcriptFollow.onUserScrollUp();
   scheduleThreadRender(false);
   const transcript = $('#transcript');
   try {
@@ -2614,14 +2634,20 @@ async function loadEarlierTurns() {
     current.truncated = Boolean(result?.truncated);
     current.oldestTurnId = result?.oldestTurnId || null;
     current.historyCursor = result?.nextCursor || null;
+    state.historyScrollPending = generation;
     scheduleThreadRender(false);
-    // Reconnect gaps may be below the viewport. Preserve the visible turn, not
-    // the total height added anywhere in the transcript.
+    // Reconnect gaps may be below the viewport. renderThread() compensates the anchor
+    // synchronously before paint; keep this rAF fallback idempotent if renderThread ran.
     requestAnimationFrame(() => {
       if (!currentRequest()) return;
       const retained = visibleTurn && [...$('#turns').children].find(node => node.dataset.turnId === visibleTurn.dataset.turnId);
-      transcript.scrollTop += retained ? retained.getBoundingClientRect().top - visibleTop
-        : transcript.scrollHeight - heightBefore;
+      if (retained) {
+        const delta = retained.getBoundingClientRect().top - visibleTop;
+        if (Math.abs(delta) >= 0.5) transcript.scrollTop += delta;
+      } else if (state.historyScrollPending === generation) {
+        transcript.scrollTop += transcript.scrollHeight - heightBefore;
+      }
+      if (state.historyScrollPending === generation) state.historyScrollPending = 0;
     });
   } catch (error) {
     if (currentRequest()) setLiveMessage(error.message || '加载更早的对话失败');
@@ -2635,12 +2661,14 @@ async function loadEarlierTurns() {
 
 function renderThread() {
   const transcript = $('#transcript');
-  const nearBottom = transcriptNearLatest(transcript);
-  const forceBottom = state.forceScroll;
-  const scrollRevision = transcriptScrollRevision;
-  const openItems = new Set([...$('#turns').querySelectorAll('details[open]')].map((item) => item.dataset.itemId));
-  $('#welcome').hidden = Boolean(state.thread);
   const turnContainer = $('#turns');
+  const forceBottom = state.forceScroll;
+  if (forceBottom) transcriptFollow.onForceBottom();
+  const followBottom = forceBottom || (!state.historyScrollPending && transcriptFollow.shouldFollow(transcript));
+  const scrollRevision = transcriptScrollRevision;
+  const scrollAnchor = !followBottom ? captureTranscriptAnchor(transcript, turnContainer) : null;
+  const openItems = new Set([...turnContainer.querySelectorAll('details[open]')].map((item) => item.dataset.itemId));
+  $('#welcome').hidden = Boolean(state.thread);
   const existingTurnNodes = new Map([...turnContainer.children]
     .filter((node) => node.dataset.turnId)
     .map((node) => [node.dataset.turnId, node]));
@@ -2688,15 +2716,23 @@ function renderThread() {
   syncCommandDialog(terminalContent.kind === 'command' ? terminalContent.commandOutput : null);
   syncNativeQuestionDialog(nativeQuestion);
   renderHeader();
-  if (forceBottom || nearBottom) requestAnimationFrame(() => {
-    if (!forceBottom && transcriptScrollRevision !== scrollRevision) {
-      scheduleTranscriptLatestButtonSync();
-      return;
+  state.historyScrollPending = 0;
+  // Adjust scroll synchronously inside this rAF before paint to prevent 1-frame jumps
+  // when paging history, hydrating turns above the viewport, or streaming at the bottom.
+  if (followBottom) {
+    if (forceBottom || (transcriptScrollRevision === scrollRevision && transcriptFollow.shouldFollow(transcript))) {
+      setTranscriptScrollTop(transcript, transcript.scrollHeight);
     }
-    transcript.scrollTop = transcript.scrollHeight;
     syncTranscriptLatestButton();
-  });
-  else scheduleTranscriptLatestButtonSync();
+  } else {
+    if (scrollAnchor) {
+      transcriptProgrammaticScroll = true;
+      restoreTranscriptAnchor(transcript, turnContainer, scrollAnchor);
+      transcriptFollow.onProgrammaticScroll(transcript);
+      queueMicrotask(() => { transcriptProgrammaticScroll = false; });
+    }
+    scheduleTranscriptLatestButtonSync();
+  }
   state.forceScroll = false;
 }
 
@@ -3497,7 +3533,7 @@ function syncViewportHeight() {
   viewportFrame = requestAnimationFrame(() => {
     viewportFrame = 0;
     const transcript = $('#transcript');
-    const nearBottom = transcript && transcriptNearLatest(transcript);
+    const nearBottom = transcript && transcriptFollow.shouldFollow(transcript);
     const scrollRevision = transcriptScrollRevision;
     const { height, top } = resolveViewportGeometry(window.visualViewport, window.innerHeight);
     const root = document.documentElement;
@@ -3508,21 +3544,30 @@ function syncViewportHeight() {
     if (!changed) return;
     root.style.setProperty('--app-height', nextHeight);
     root.style.setProperty('--app-top', nextTop);
-    if (nearBottom) requestAnimationFrame(() => {
-      if (transcriptScrollRevision !== scrollRevision) {
-        scheduleTranscriptLatestButtonSync();
-        return;
-      }
-      transcript.scrollTop = transcript.scrollHeight;
+    if (nearBottom && transcriptScrollRevision === scrollRevision && transcriptFollow.shouldFollow(transcript)) {
+      setTranscriptScrollTop(transcript, transcript.scrollHeight);
       syncTranscriptLatestButton();
-    });
-    else scheduleTranscriptLatestButtonSync();
+    } else scheduleTranscriptLatestButtonSync();
   });
 }
 
+$('#transcript').addEventListener('wheel', (event) => {
+  if (event.deltaY < 0) transcriptFollow.onUserScrollUp();
+}, { passive: true });
+$('#transcript').addEventListener('touchstart', (event) => {
+  transcriptTouchStartY = event.touches.length === 1 ? event.touches[0].clientY : null;
+}, { passive: true });
+$('#transcript').addEventListener('touchmove', (event) => {
+  if (transcriptTouchStartY !== null && event.touches.length === 1) {
+    if (event.touches[0].clientY - transcriptTouchStartY > 4) transcriptFollow.onUserScrollUp();
+  }
+}, { passive: true });
+$('#transcript').addEventListener('touchend', () => { transcriptTouchStartY = null; }, { passive: true });
+$('#transcript').addEventListener('touchcancel', () => { transcriptTouchStartY = null; }, { passive: true });
 $('#transcript').addEventListener('scroll', () => {
   transcriptScrollRevision += 1;
   scheduleTranscriptLatestButtonSync();
+  if (!transcriptProgrammaticScroll) transcriptFollow.onScroll($('#transcript'));
 }, { passive: true });
 $('#scrollLatestButton').addEventListener('click', scrollTranscriptToLatest);
 $('#drawerButton').addEventListener('click', toggleSidebar);
