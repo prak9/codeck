@@ -17,6 +17,7 @@ import {
   isTelegramProvider,
   isValidClient,
   listProviderAdapters,
+  resolveAgyProxyUrl,
 } from '../src/provider-registry.js';
 import { CORE_CONTROL_PLANE_CONCEPTS, createControlPlane, mountControlPlaneRoutes } from '../src/control-plane.js';
 import { AlwaysOnStore } from '../src/always-on-store.js';
@@ -63,6 +64,18 @@ test('provider registry is the single source of truth for capabilities, launch c
   assert.deepEqual(dispatchAdapters.map((a) => a.id), ['codex', 'claude', 'qodercli']);
   assert.ok(getProviderAdapter('codex').councilExecSpec('hello', '/tmp'));
   assert.equal(getProviderAdapter('shell').councilExecSpec('hello'), null);
+
+  assert.equal(resolveAgyProxyUrl({ CODECK_AGY_PROXY: 'http://10.0.0.1:8080' }), 'http://10.0.0.1:8080');
+  assert.equal(resolveAgyProxyUrl({ CODECK_AGY_PROXY: '' }), '');
+  const prevProxy = process.env.CODECK_AGY_PROXY;
+  try {
+    process.env.CODECK_AGY_PROXY = '';
+    assert.equal(buildClientLaunchCommand('agy', 'new'), 'agy --dangerously-skip-permissions');
+    assert.deepEqual(getProviderAdapter('agy').councilExecSpec('hi').env, {});
+  } finally {
+    if (prevProxy === undefined) delete process.env.CODECK_AGY_PROXY;
+    else process.env.CODECK_AGY_PROXY = prevProxy;
+  }
 });
 
 test('control-plane facade unifies sessions, bots, inbox, pages and enforces ownerOnly isolation', async (t) => {

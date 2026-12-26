@@ -17,11 +17,11 @@ function responseError(error) {
 }
 
 export class CodexAppServer extends EventEmitter {
-  constructor({ spawnProcess } = {}) {
+  constructor({ spawnProcess, env } = {}) {
     super();
     this.spawnProcess = spawnProcess || (() => spawn('codex', ['app-server'], {
       stdio: ['pipe', 'pipe', 'pipe'],
-      env: codexAppServerEnvironment(),
+      env: codexAppServerEnvironment(env || process.env),
     }));
     this.process = null;
     this.ready = null;

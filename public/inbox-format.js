@@ -21,7 +21,7 @@ const SIGNAL_TYPE_BADGES = {
 };
 
 const SOURCE_META = {
-  daily_report: { label: '期货日报', tone: 'info', category: 'digest' },
+  daily_report: { label: '每日简报', tone: 'info', category: 'digest' },
   quant_weekly_reflection: { label: '周度复盘', tone: 'info', category: 'digest' },
   quant_researcher: { label: '量化研究', tone: 'accent', category: 'alert' },
   invest_lead: { label: '投研主管', tone: 'accent', category: 'alert' },

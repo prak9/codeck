@@ -1,5 +1,18 @@
-const AGY_PROXY_URL = 'http://127.0.0.1:7890';
+const DEFAULT_AGY_PROXY_URL = 'http://127.0.0.1:7890';
 const AGY_PROXY_ENV_KEYS = ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy'];
+
+export function resolveAgyProxyUrl(env = process.env) {
+  if (env && Object.hasOwn(env, 'CODECK_AGY_PROXY')) {
+    return String(env.CODECK_AGY_PROXY || '').trim();
+  }
+  return DEFAULT_AGY_PROXY_URL;
+}
+
+function agyProxyEnv(env = process.env) {
+  const url = resolveAgyProxyUrl(env);
+  if (!url) return {};
+  return Object.fromEntries(AGY_PROXY_ENV_KEYS.map((key) => [key, url]));
+}
 
 const PROVIDER_ADAPTERS = Object.freeze({
   shell: Object.freeze({
@@ -181,8 +194,11 @@ const PROVIDER_ADAPTERS = Object.freeze({
     defaultFailoverOrder: Object.freeze(['codex', 'claude', 'qodercli']),
     launchCommand(mode = 'new') {
       if (mode !== 'new' && mode !== 'resume') throw new Error('未知的会话启动方式');
-      const environment = AGY_PROXY_ENV_KEYS.map((key) => `${key}=${AGY_PROXY_URL}`).join(' ');
-      return `env ${environment} agy --dangerously-skip-permissions${mode === 'resume' ? ' --continue' : ''}`;
+      const proxyUrl = resolveAgyProxyUrl();
+      const prefix = proxyUrl
+        ? `env ${AGY_PROXY_ENV_KEYS.map((key) => `${key}=${proxyUrl}`).join(' ')} `
+        : '';
+      return `${prefix}agy --dangerously-skip-permissions${mode === 'resume' ? ' --continue' : ''}`;
     },
     matchProcessCommand(command) {
       return /(?:^|[ /])agy(?:\s|$)/i.test(command)
@@ -192,15 +208,13 @@ const PROVIDER_ADAPTERS = Object.freeze({
       return /^>\s*$/mu.test(text) && /(?:─{4,}|\? for shortcuts)/u.test(text);
     },
     councilExecSpec(prompt) {
-      const env = Object.fromEntries(AGY_PROXY_ENV_KEYS.map((key) => [key, AGY_PROXY_URL]));
       return {
         command: 'agy',
         args: ['-p', prompt],
-        env,
+        env: agyProxyEnv(),
       };
     },
     missionExecSpec(prompt, { mode = 'readonly', addDirs = [], model = '' } = {}) {
-      const env = Object.fromEntries(AGY_PROXY_ENV_KEYS.map((key) => [key, AGY_PROXY_URL]));
       const extraDirArgs = Array.isArray(addDirs) ? addDirs.filter(Boolean).flatMap((d) => ['--add-dir', String(d)]) : [];
       const cleanModel = String(model || '').trim();
       return {
@@ -212,7 +226,7 @@ const PROVIDER_ADAPTERS = Object.freeze({
           '-p',
           prompt,
         ],
-        env,
+        env: agyProxyEnv(),
       };
     },
   }),

@@ -12,7 +12,7 @@ import {
   parseMessageSummary,
   parseProposalDisplay,
   safeInboxUrl,
-} from './inbox-format.js?v=2';
+} from './inbox-format.js?v=3';
 import { createSpeechInput, mergeSpeechDraft } from './remote-speech.js?v=7';
 
 const relativeTime = new Intl.RelativeTimeFormat('zh-CN', { numeric: 'auto' });
@@ -1114,7 +1114,7 @@ export async function renderInbox(host, { token, jump, jumpByName, openTask, onC
       ['all', `全部（${total}）`],
       ['invest', `投研监控（${(readData.proposals || []).filter(p => p.source === 'invest_monitor').length}）`],
       ['signal', `会话信号（${(readData.proposals || []).filter(p => p.source === 'session_signal').length}）`],
-      ['daily', `期货日报（${(readData.proposals || []).filter(p => p.source === 'daily_report').length}）`],
+      ['daily', `每日简报（${(readData.proposals || []).filter(p => p.source === 'daily_report').length}）`],
       ['accepted', `已读 / 已批准（${(readData.proposals || []).filter(p => p.status === 'accepted').length}）`],
       ['dismissed', `已忽略（${(readData.proposals || []).filter(p => p.status === 'dismissed').length}）`],
       ['other', `复盘 / 审批（${(readData.nightlyReviews?.length || 0) + (readData.approvals?.length || 0)}）`],

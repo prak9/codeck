@@ -122,8 +122,11 @@ export function startTelegramService({ configFile, directory, sessions, understa
               const webhook = await api('getWebhookInfo');
               if (webhook.url) throw safeError('Telegram Bot 已配置 webhook；未修改其现有接入', 409);
             }
+            const understandWithProxy = understand
+              ? (context, options = {}) => understand(context, { ...options, ...(config.proxy ? { proxy: config.proxy } : {}) })
+              : understand;
             const candidate = new TelegramSessions({ ...config, botId: identity.id,
-              api: local ? (method, args) => method === 'getUpdates' ? readLocalUpdates(incoming, args, controller.signal) : api(method, args) : api, sessions, understand, signal: controller.signal,
+              api: local ? (method, args) => method === 'getUpdates' ? readLocalUpdates(incoming, args, controller.signal) : api(method, args) : api, sessions, understand: understandWithProxy, signal: controller.signal,
               binding: () => {
                 const resolved = binding?.(identity.id);
                 if (resolved?.target) return resolved;

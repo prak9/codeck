@@ -51,7 +51,24 @@ export function validateRoute(plan, context) {
   return { clarification: null, actions };
 }
 
-export async function understandTelegram(context, { signal, appServer = new CodexAppServer() } = {}) {
+export function routerProxyEnv(proxy, baseEnv = process.env) {
+  if (!proxy) return baseEnv;
+  return {
+    ...baseEnv,
+    HTTP_PROXY: proxy,
+    HTTPS_PROXY: proxy,
+    ALL_PROXY: proxy,
+    http_proxy: proxy,
+    https_proxy: proxy,
+    all_proxy: proxy,
+  };
+}
+
+export async function understandTelegram(context, {
+  signal,
+  proxy,
+  appServer = new CodexAppServer({ env: routerProxyEnv(proxy) }),
+} = {}) {
   const timeout = AbortSignal.timeout(60_000);
   const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
   let threadId, final = '', failure;

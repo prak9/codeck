@@ -2,14 +2,15 @@ import { bindWorkfiles, uploadWorkContext } from './workfiles.js?v=4';
 import { renderSessionProgress } from './session-progress.js?v=2';
 import { bindHistorySearch } from './history-search.js?v=2';
 import { bindAlwaysOnPanel } from './always-on-panel.js?v=4';
-import { bindWorkstation, sameWorkstationTarget, workstationTarget } from './workstation.js?v=34';
+import { bindWorkstation, sameWorkstationTarget, workstationTarget } from './workstation.js?v=35';
 import { turnStatusLabel, executionLabel, checkpointLabel } from './execution-status.js?v=3';
 import { filterSessionNames } from './session-search.js?v=1';
+import { filterQuickSwitchSessions } from './terminal-ux.js?v=1';
 import { CONTINUE_PROMPT } from './continue-prompt.js?v=3';
 import { bindTerminalHeartbeat } from './terminal-heartbeat.js?v=3';
 import { clipboardFiles } from './clipboard-files.js?v=1';
 import { createRemoteImages } from './remote-images.js?v=2';
-import { renderReplyMarkdown } from './remote-markdown.js?v=3';
+import { renderReplyMarkdown } from './remote-markdown.js?v=4';
 import {
   agentActivityText,
   applyAcceptedUserMessage,
@@ -150,6 +151,8 @@ const state = {
   threadStreamResyncing: false,
   threadStreamHealthy: false,
   threadViewCache: new Map(),
+  threadScrollMemory: new Map(),
+  pendingScrollRestore: null,
   socket: null,
   socketGeneration: 0,
   reconnectTimer: null,
@@ -308,7 +311,33 @@ function streamTargetKey({ provider, threadId, tmuxSession = '' } = {}) {
   return provider && threadId ? `${provider}:${threadId}:${tmuxSession || ''}` : '';
 }
 
+const THREAD_SCROLL_MEMORY_LIMIT = 24;
+
+function saveCurrentThreadScroll() {
+  const key = streamTargetKey({
+    provider: state.thread?.provider,
+    threadId: state.thread?.id,
+    tmuxSession: state.thread?.tmux?.name || '',
+  });
+  if (!key || !(state.thread?.turns?.length > 0)) return;
+  const transcript = $('#transcript');
+  const turnContainer = $('#turns');
+  if (!transcript || !turnContainer) return;
+  const followBottom = transcriptFollow.shouldFollow(transcript);
+  const anchor = !followBottom ? captureTranscriptAnchor(transcript, turnContainer) : null;
+  state.threadScrollMemory.delete(key);
+  state.threadScrollMemory.set(key, {
+    followBottom,
+    scrollTop: transcript.scrollTop,
+    anchor: anchor ? { turnId: anchor.turnId, top: anchor.top, scrollHeight: anchor.scrollHeight } : null,
+  });
+  while (state.threadScrollMemory.size > THREAD_SCROLL_MEMORY_LIMIT) {
+    state.threadScrollMemory.delete(state.threadScrollMemory.keys().next().value);
+  }
+}
+
 function cacheCurrentThreadView() {
+  if (typeof saveCurrentThreadScroll === 'function') saveCurrentThreadScroll();
   const key = streamTargetKey({
     provider: state.thread?.provider,
     threadId: state.thread?.id,
@@ -1177,12 +1206,17 @@ async function openThread(threadId, {
   };
   const sameTarget = state.thread?.provider === provider && state.thread.id === threadId
     && (state.thread.tmux?.name || '') === streamTarget.tmuxSession;
+  if (!sameTarget && typeof saveCurrentThreadScroll === 'function') saveCurrentThreadScroll();
   resetThreadStream(streamTarget);
-  const cachedView = sameTarget ? null : state.threadViewCache?.get(streamTargetKey(streamTarget));
+  const targetKey = typeof streamTargetKey === 'function' ? streamTargetKey(streamTarget) : '';
+  const cachedView = sameTarget ? null : state.threadViewCache?.get(targetKey);
+  const savedScroll = sameTarget ? null : state.threadScrollMemory?.get(targetKey);
+  const restoreScroll = Boolean(savedScroll && !savedScroll.followBottom);
   // Selecting a session is local UI state; do not leave the old busy conversation on
   // screen while its replacement history is read from the Agent backend. Moving the
   // identity first also makes late stream frames from the previous session harmless.
   if (!sameTarget) {
+    state.pendingScrollRestore = restoreScroll ? { key: targetKey, ...savedScroll } : null;
     state.activeThreadId = threadId;
     state.thread = cachedView?.thread
       ? { ...cachedView.thread }
@@ -1194,7 +1228,7 @@ async function openThread(threadId, {
       });
     if (listedThread?.tmux) state.thread.tmux = { ...state.thread.tmux, ...listedThread.tmux };
     renderThreadList();
-    scheduleThreadRender(true);
+    scheduleThreadRender(!restoreScroll);
   }
   closeDrawer();
   try {
@@ -1222,7 +1256,7 @@ async function openThread(threadId, {
     state.threadRefreshUntil = directSession ? Date.now() + 2_500 : 0;
     setLiveMessage(state.thread.historyError || (state.thread.historyLoading ? '正在后台读取对话记录…' : directSession ? '已连接当前终端会话，可直接参与。' : state.thread.readOnly ? '当前以只读方式查看。' : ''));
     renderThreadList();
-    scheduleThreadRender(!quiet || !sameTarget);
+    scheduleThreadRender(!restoreScroll && (!quiet || !sameTarget));
   } finally {
     if (state.threadOpening === opening) {
       state.threadOpening = null;
@@ -2957,7 +2991,25 @@ function renderThread() {
   state.historyScrollPending = 0;
   // Adjust scroll synchronously inside this rAF before paint to prevent 1-frame jumps
   // when paging history, hydrating turns above the viewport, or streaming at the bottom.
-  if (followBottom) {
+  const currentKey = streamTargetKey({
+    provider: state.thread?.provider,
+    threadId: state.thread?.id,
+    tmuxSession: state.thread?.tmux?.name || '',
+  });
+  const pendingRestore = state.pendingScrollRestore?.key === currentKey ? state.pendingScrollRestore : null;
+  if (pendingRestore && (state.thread?.turns?.length || 0) > 0) {
+    state.pendingScrollRestore = null;
+    transcriptFollow.onUserScrollUp();
+    const anchorNode = pendingRestore.anchor?.turnId
+      && [...turnContainer.children].find((node) => node.dataset?.turnId === pendingRestore.anchor.turnId);
+    if (anchorNode && Number.isFinite(pendingRestore.anchor.top)) {
+      const delta = anchorNode.getBoundingClientRect().top - pendingRestore.anchor.top;
+      setTranscriptScrollTop(transcript, transcript.scrollTop + delta);
+    } else {
+      setTranscriptScrollTop(transcript, pendingRestore.scrollTop);
+    }
+    scheduleTranscriptLatestButtonSync();
+  } else if (followBottom) {
     if (forceBottom || (transcriptScrollRevision === scrollRevision && transcriptFollow.shouldFollow(transcript))) {
       setTranscriptScrollTop(transcript, transcript.scrollHeight);
     }
@@ -4100,7 +4152,121 @@ document.addEventListener('click', (event) => {
   event.preventDefault();
   location.href = `/?session=${encodeURIComponent(name)}`;
 });
+$('#turns')?.addEventListener('click', async (event) => {
+  const button = event.target?.closest?.('.reply-code-copy');
+  if (!button || button.disabled) return;
+  const code = button.closest('.reply-code-block')?.querySelector('pre')?.textContent || '';
+  if (!code) return;
+  button.disabled = true;
+  try {
+    await writeAgentOutputToClipboard(code);
+    button.dataset.copyState = 'success';
+    button.textContent = '已复制';
+    setLiveMessage('已复制代码');
+  } catch (error) {
+    button.dataset.copyState = 'error';
+    button.textContent = '复制失败';
+    setLiveMessage(error.message);
+  }
+  setTimeout(() => {
+    if (!button.isConnected) return;
+    button.disabled = false;
+    delete button.dataset.copyState;
+    button.textContent = '复制';
+  }, 1_600);
+});
+
+function renderQuickSwitcherList(query = '') {
+  const list = $('#switchList');
+  if (!list) return;
+  const { visible: rawVisible } = sessionVisibilityPartition();
+  const visible = sortSessionsStable(rawVisible, (thread) => thread.tmux?.name || thread.name || thread.id);
+  const candidates = visible.map((thread, index) => ({
+    name: thread.tmux?.name || thread.name || thread.id,
+    agent: { name: thread.tmux?.title || thread.name || '', kind: thread.provider },
+    thread,
+    index: index + 1,
+  }));
+  const matches = filterQuickSwitchSessions(candidates, query);
+  if (!matches.length) {
+    list.replaceChildren(element('p', 'thread-empty', query.trim() ? '没有匹配的会话' : '没有可见的会话'));
+    return;
+  }
+  list.replaceChildren(...matches.map(({ name, thread, index }) => {
+    const row = element('button', `switch-row${isThreadActive(thread) ? ' active' : ''}`);
+    row.type = 'button';
+    row.dataset.switchThreadIndex = String(index - 1);
+    row.dataset.switchSession = name;
+    row._codeckThread = thread;
+    const details = providerDetails(thread.provider);
+    row.append(
+      element('span', 'switch-index', String(index)),
+      element('span', 'switch-name', name),
+      element('small', '', `${details.name} · ${executionLabel(threadExecutionState(thread))}`),
+    );
+    return row;
+  }));
+}
+
+function openQuickSwitcher() {
+  const dialog = $('#switchDialog');
+  const input = $('#switchSearchInput');
+  if (!dialog) return;
+  if (input) input.value = '';
+  renderQuickSwitcherList('');
+  if (!dialog.open) dialog.showModal();
+  if (input) input.focus({ preventScroll: true });
+  else dialog.querySelector('.switch-row.active, .switch-row')?.focus();
+}
+
+$('#switchList')?.addEventListener('click', (event) => {
+  const row = event.target?.closest?.('.switch-row');
+  if (!row?._codeckThread) return;
+  $('#switchDialog')?.close();
+  openListedThread(row._codeckThread).catch((error) => setLiveMessage(error.message));
+});
+$('#switchSearchInput')?.addEventListener('input', (event) => {
+  renderQuickSwitcherList(event.target.value);
+});
+$('#switchSearchInput')?.addEventListener('keydown', (event) => {
+  const rows = [...($('#switchList')?.querySelectorAll('.switch-row') || [])];
+  if (event.key === 'Escape') {
+    $('#switchDialog')?.close();
+    return;
+  }
+  if (event.key === 'ArrowDown' && rows.length) {
+    event.preventDefault();
+    rows[0].focus();
+    return;
+  }
+  if (event.key === 'Enter' && rows.length) {
+    event.preventDefault();
+    rows[0].click();
+  }
+});
+$('#switchList')?.addEventListener('keydown', (event) => {
+  const rows = [...($('#switchList')?.querySelectorAll('.switch-row') || [])];
+  const current = rows.indexOf(document.activeElement);
+  if (event.key === 'ArrowDown' && rows.length) {
+    event.preventDefault();
+    rows[(current + 1) % rows.length]?.focus();
+  } else if (event.key === 'ArrowUp' && rows.length) {
+    event.preventDefault();
+    if (current <= 0) $('#switchSearchInput')?.focus({ preventScroll: true });
+    else rows[current - 1]?.focus();
+  }
+});
+
 document.addEventListener('keydown', (event) => {
+  if (!event.defaultPrevented && !event.isComposing && !event.altKey
+    && (event.metaKey || event.ctrlKey)
+    && (event.code === 'KeyK' || event.key?.toLowerCase() === 'k')
+    && !document.querySelector('dialog[open]')) {
+    event.preventDefault();
+    event.stopPropagation();
+    openQuickSwitcher();
+    return;
+  }
   if (isSidebarToggleShortcut(event) && !document.querySelector('dialog[open]')) {
     event.preventDefault();
     event.stopPropagation();

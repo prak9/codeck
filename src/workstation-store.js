@@ -296,6 +296,85 @@ export class WorkstationStore {
     if (!this.db.prepare('DELETE FROM workstation_bots WHERE id = ?').run(id).changes) throw workstationError(404, 'Bot 不存在');
   }
 
+  recordSessionRename(oldName, newName, { createdAt = null, now = Date.now() } = {}) {
+    const from = String(oldName || '').trim();
+    const to = String(newName || '').trim();
+    if (!from || !to || from === to) return { bots: 0, tasks: 0, runs: 0, timers: 0, events: 0 };
+    const matchesSession = (target) => Boolean(
+      target && target.session === from && (createdAt == null || target.createdAt === createdAt),
+    );
+    let bots = 0;
+    let tasks = 0;
+    let runs = 0;
+    let timers = 0;
+    let events = 0;
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const row of this.db.prepare('SELECT id, target FROM workstation_bots').all()) {
+        let target;
+        try { target = JSON.parse(row.target); } catch { continue; }
+        if (!matchesSession(target)) continue;
+        const nextTarget = JSON.stringify(canonicalTarget({ ...target, session: to }));
+        const conflict = this.db.prepare('SELECT id FROM workstation_bots WHERE target = ? AND id != ?').get(nextTarget, row.id);
+        if (conflict) continue;
+        this.db.prepare('UPDATE workstation_bots SET target = ? WHERE id = ?').run(nextTarget, row.id);
+        this.db.prepare('UPDATE workstation_telegram SET revision = ?, changed_at = ? WHERE bot_id = ?')
+          .run(randomUUID(), now, row.id);
+        bots += 1;
+      }
+      for (const row of this.db.prepare('SELECT id, target FROM workstation_tasks').all()) {
+        let target;
+        try { target = JSON.parse(row.target); } catch { continue; }
+        if (!matchesSession(target)) continue;
+        const nextTarget = JSON.stringify(canonicalTarget({ ...target, session: to }));
+        this.db.prepare('UPDATE workstation_tasks SET target = ?, updated_at = ? WHERE id = ?').run(nextTarget, now, row.id);
+        tasks += 1;
+      }
+      for (const row of this.db.prepare('SELECT id, target FROM workstation_runs').all()) {
+        let target;
+        try { target = JSON.parse(row.target); } catch { continue; }
+        if (!matchesSession(target)) continue;
+        const nextTarget = JSON.stringify(canonicalTarget({ ...target, session: to }));
+        this.db.prepare('UPDATE workstation_runs SET target = ?, updated_at = ? WHERE id = ?').run(nextTarget, now, row.id);
+        runs += 1;
+      }
+      if (this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='timers'").get()) {
+        for (const row of this.db.prepare("SELECT id, session_name, payload_json FROM timers WHERE status IN ('active', 'paused')").all()) {
+          let payload;
+          try { payload = JSON.parse(row.payload_json || '{}'); } catch { payload = {}; }
+          const wsTarget = payload?.workstation?.target;
+          const matchWs = matchesSession(wsTarget);
+          const matchName = row.session_name === from && (!wsTarget || matchWs);
+          if (!matchWs && !matchName) continue;
+          if (matchWs) payload.workstation.target = { ...wsTarget, session: to };
+          this.db.prepare('UPDATE timers SET session_name = ?, payload_json = ?, updated_at = ? WHERE id = ?')
+            .run(to, JSON.stringify(payload), now, row.id);
+          timers += 1;
+        }
+      }
+      if (this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='events'").get()) {
+        for (const row of this.db.prepare("SELECT id, payload_json FROM events WHERE status IN ('pending', 'requeue')").all()) {
+          let payload;
+          try { payload = JSON.parse(row.payload_json || '{}'); } catch { continue; }
+          const wsTarget = payload?.workstation?.target;
+          const matchWs = matchesSession(wsTarget);
+          const matchName = payload?.sessionName === from && (!wsTarget || matchWs);
+          if (!matchWs && !matchName) continue;
+          if (matchWs) payload.workstation.target = { ...wsTarget, session: to };
+          if (payload.sessionName === from) payload.sessionName = to;
+          this.db.prepare('UPDATE events SET payload_json = ?, updated_at = ? WHERE id = ?')
+            .run(JSON.stringify(payload), now, row.id);
+          events += 1;
+        }
+      }
+      this.db.exec('COMMIT');
+      return { bots, tasks, runs, timers, events };
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
   recordHandoff(sourceSession, targetSession, {
     fromProvider = '',
     toProvider = '',

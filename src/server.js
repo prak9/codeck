@@ -266,9 +266,9 @@ mountBlackboardRoutes(app, {
 });
 mountPublishedPages(app, {
   store: pageStore,
-  resolveTarget: async name => sessionTarget(await sessionSnapshots.get(), name),
+  resolveTarget: async name => sessionTarget(await sessionSnapshots.get(), name, { allowAgy: true }),
   sendFeedback: async (target, text, commandId) => {
-    const live = sessionTarget(await listSessions(), target.tmuxSession);
+    const live = sessionTarget(await listSessions(), target.tmuxSession, { allowAgy: true });
     if (live.provider !== target.provider || live.threadId !== target.threadId) throw new Error('来源会话身份已变化，未发送');
     alwaysOnStore.enqueueEvent({
       scopeKey: `session:${target.tmuxSession}`,
@@ -499,7 +499,14 @@ app.post('/api/sessions/:name/handoff', ownerOnly, async (req, res, next) => {
 
 app.patch('/api/sessions/:name', ownerOnly, async (req, res, next) => {
   try {
-    await renameSession(req.params.name, req.body?.name);
+    const oldName = req.params.name;
+    const newName = String(req.body?.name || '').trim();
+    const before = (await sessionSnapshots.get().catch(() => [])).find((s) => s.name === oldName) || null;
+    await renameSession(oldName, newName);
+    try { workstation.recordSessionRename(oldName, newName, { createdAt: before?.createdAt ?? null }); }
+    catch (error) { console.error('Session rename workstation sync:', error.message); }
+    try { await checkpoints.rename(oldName, newName); }
+    catch (error) { console.error('Session rename checkpoint sync:', error.message); }
     invalidateSessionSnapshots().catch(() => {});
     res.json({ ok: true });
   } catch (error) { next(error); }

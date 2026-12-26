@@ -1,7 +1,7 @@
 import { reconcileChildOrder } from './keyed-children.js?v=1';
 import { renderAutomations, workstationRunLabel } from './workstation-automations.js?v=4';
-import { renderInbox } from './workstation-inbox.js?v=10';
-import { safeInboxUrl } from './inbox-format.js?v=2';
+import { renderInbox } from './workstation-inbox.js?v=11';
+import { safeInboxUrl } from './inbox-format.js?v=3';
 
 const base = '/api/workstation';
 const statuses = { planned: '待开始', active: '进行中', delivered: '已交付', stopped: '已停止' };
@@ -577,11 +577,82 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
     const home = action('', () => jump(bot.target), 'station-setting');
     home.setAttribute('aria-label', '打开主会话 · ' + bot.target.session);
     home.append(el('span', '主会话'), el('span', bot.target.session, 'station-value'));
+    const rebind = el('details');
+    rebind.append(el('summary', '更换主会话', 'station-setting'));
+    const rebindBody = el('div', null, 'station-setting-body');
+    const rebindForm = el('form'), rebindPicker = el('select');
+    rebindPicker.required = true;
+    let rebindLoaded = false;
+    async function loadRebindChoices() {
+      const list = await freshSessions();
+      if (current !== revision || !rows.isConnected) return;
+      const previous = rebindPicker.value;
+      const choices = [];
+      for (const session of list) {
+        const target = workstationTarget(session);
+        if (!target) continue;
+        const value = JSON.stringify(target);
+        const label = `${session.name} · ${target.provider}${sameWorkstationTarget(target, bot.target) ? '（当前）' : ''}`;
+        choices.push(option(label, value));
+      }
+      rebindPicker.replaceChildren(option('选择已就绪的 Agent 会话', ''), ...choices);
+      if (previous && choices.some(c => c.value === previous)) rebindPicker.value = previous;
+      rebindLoaded = true;
+    }
+    rebindForm.append(
+      field('新主会话', rebindPicker),
+      action('刷新会话', loadRebindChoices),
+    );
+    submit(rebindForm, '更新主会话', async () => {
+      if (!rebindPicker.value) throw new Error('请选择一个在线 Agent 会话');
+      await mutation('/bots/' + bot.id, 'PATCH', { target: JSON.parse(rebindPicker.value) });
+      if (current === revision) paint();
+    });
+    rebindBody.append(
+      el('p', '更换主会话会保留 Bot ID、SOUL.md 与已绑定的 Telegram 通道，并自动同步 Telegram 目标。', 'station-meta'),
+      rebindForm,
+    );
+    rebind.append(rebindBody);
+    rebind.addEventListener('toggle', () => {
+      if (rebind.open && !rebindLoaded) void withAction(rebindPicker, loadRebindChoices);
+    });
+
     const telegram = el('details'), channel = el('div', null, 'station-setting-body');
     const summary = el('summary', 'Telegram', 'station-setting'), handle = el('span', '', 'station-value');
     summary.append(handle); telegram.append(summary, channel);
+
+    const soulSection = el('details');
+    soulSection.append(el('summary', 'SOUL.md 准则', 'station-setting'));
+    const soulBody = el('div', null, 'station-setting-body');
+    const soulForm = el('form'), soulInput = el('textarea'), soulMeta = el('p', '展开后加载 SOUL.md…', 'station-meta');
+    soulInput.rows = 12;
+    let soulLoaded = false;
+    async function loadSoul() {
+      soulMeta.textContent = '正在读取 SOUL.md…';
+      try {
+        const data = await request(base + '/bots/' + bot.id + '/soul');
+        if (current !== revision || !rows.isConnected) return;
+        soulInput.value = data.content || '';
+        soulMeta.textContent = data.exists ? '保存时会自动备份历史版本，并同步更新职责与偏好。' : '尚未创建 SOUL.md，保存后自动生成。';
+        soulLoaded = true;
+      } catch (error) {
+        if (current === revision && rows.isConnected) soulMeta.textContent = error.message || '读取 SOUL.md 失败';
+      }
+    }
+    soulForm.append(field('SOUL.md 内容', soulInput));
+    submit(soulForm, '保存 SOUL.md', async () => {
+      await request(base + '/bots/' + bot.id + '/soul', 'PUT', { content: soulInput.value, syncDb: true });
+      await loadOverview();
+      if (current === revision) paint();
+    });
+    soulBody.append(soulMeta, soulForm);
+    soulSection.append(soulBody);
+    soulSection.addEventListener('toggle', () => {
+      if (soulSection.open && !soulLoaded) void loadSoul();
+    });
+
     const settings = el('details'); settings.append(el('summary', '职责与偏好', 'station-setting'));
-    rows.append(home, telegram, settings); body.append(rows);
+    rows.append(home, rebind, telegram, soulSection, settings); body.append(rows);
     const form = el('form'), purpose = el('textarea'), instructions = el('textarea');
     purpose.value = bot.purpose || ''; instructions.value = bot.instructions || '';
     form.append(field('职责', purpose), field('专属偏好（可选）', instructions));

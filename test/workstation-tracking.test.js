@@ -173,4 +173,25 @@ test('one-to-one Telegram bindings are owner-only and survive restart, retries a
   const after = reopened.telegramBinding(7);
   assert.equal(after.target.threadId, 'agy-uuid-2');
   assert.notEqual(after.key, before.key, 'retargetting a bound bot bumps Telegram revision');
+
+  // Session rename cascades atomically to bots, tasks, runs, active timers, and Telegram revision
+  const joeTask = f.store.trackTask({
+    title: 'Daily digest', anchor: 'turn:1', botId: joe.id,
+    target: { session: 'joe', createdAt: 4000, provider: 'agy', threadId: 'agy-uuid-2' },
+  });
+  f.store.db.prepare(`INSERT INTO timers(id, kind, scope_key, due_at, recurrence_ms, reason, session_name, provider, thread_id, cwd, check_cmd_json, payload_json, status, created_at, updated_at)
+    VALUES(?, 'schedule', ?, 999999, 300000, 'Daily', 'joe', 'agy', 'agy-uuid-2', '/tmp', NULL, ?, 'active', 1, 1)`)
+    .run('ws-rename-test', 'workstation:ws-rename-test', JSON.stringify({
+      workstation: { target: { session: 'joe', createdAt: 4000, provider: 'agy', threadId: 'agy-uuid-2' }, botId: joe.id, script: 'daily' },
+    }));
+  const renamedSummary = f.store.recordSessionRename('joe', 'joelead', { createdAt: 4000 });
+  assert.equal(renamedSummary.bots, 1);
+  assert.equal(renamedSummary.tasks, 1);
+  assert.equal(renamedSummary.timers, 1);
+  assert.equal(f.store.bot(joe.id).target.session, 'joelead');
+  assert.equal(f.store.task(joeTask.id).target.session, 'joelead');
+  const timerAfter = f.store.db.prepare('SELECT session_name, payload_json FROM timers WHERE id = ?').get('ws-rename-test');
+  assert.equal(timerAfter.session_name, 'joelead');
+  assert.equal(JSON.parse(timerAfter.payload_json).workstation.target.session, 'joelead');
+  assert.notEqual(reopened.telegramBinding(7).key, after.key);
 });

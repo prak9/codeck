@@ -2,7 +2,7 @@ import { bindWorkfiles, uploadWorkContext } from './workfiles.js?v=4';
 import { renderSessionProgress } from './session-progress.js?v=2';
 import { bindHistorySearch } from './history-search.js?v=2';
 import { bindAlwaysOnPanel } from './always-on-panel.js?v=4';
-import { bindWorkstation, workstationTarget } from './workstation.js?v=34';
+import { bindWorkstation, workstationTarget } from './workstation.js?v=35';
 import { sessionExecutionState, executionLabel, checkpointLabel } from './execution-status.js?v=3';
 import { createTerminalStream, decodeTerminalSocketMessage } from './terminal-stream.js?v=2';
 import { bindMobileScroll } from './mobile-scroll.js?v=2';
@@ -1684,7 +1684,7 @@ async function connect(session, { recovery = false } = {}) {
     state.cancelTerminalReveal = null;
     terminalElement.style.visibility = '';
     markConnected();
-  }, { settleMs: 24, maxWaitMs: 120 });
+  }, { settleMs: 12, maxWaitMs: 60 });
   state.cancelTerminalReveal = revealGate.cancel;
   socket.onopen = reuseSocket ? null : () => {
     enableTerminalInput();

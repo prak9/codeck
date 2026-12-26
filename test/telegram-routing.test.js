@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { validateRoute } from '../src/telegram-routing.js';
+import { routerProxyEnv, validateRoute } from '../src/telegram-routing.js';
 const sessions = [{ name: 'research', cwd: '/work/research', agent: { kind: 'codex', id: 'one' } },
   { name: 'report', cwd: '/work/report', agent: { kind: 'qodercli', id: 'two' } }];
 const context = { text: '让 research 继续，看看 report 进展', sessions, selected: null };
@@ -29,4 +29,13 @@ test('routing resolves existing AGY sessions just like codex/claude/qodercli', (
   };
   const route = validateRoute({ clarification: null, actions: [action('status', 'quant-lead')] }, agyContext);
   assert.deepEqual(route.actions[0].target, { provider: 'agy', threadId: 'agy-uuid-1', tmuxSession: 'quant-lead' });
+});
+
+test('routerProxyEnv forwards Telegram proxy into CodexAppServer env while preserving NO_PROXY', () => {
+  const base = { PATH: '/usr/bin', NO_PROXY: '127.0.0.1,localhost' };
+  assert.equal(routerProxyEnv('', base), base);
+  const proxied = routerProxyEnv('http://127.0.0.1:7890', base);
+  assert.equal(proxied.HTTP_PROXY, 'http://127.0.0.1:7890');
+  assert.equal(proxied.HTTPS_PROXY, 'http://127.0.0.1:7890');
+  assert.equal(proxied.NO_PROXY, '127.0.0.1,localhost');
 });

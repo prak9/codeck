@@ -118,7 +118,18 @@ self.addEventListener('fetch', (event) => {
       if (cached) return cached;
       const response = await fetch(event.request);
       if (isCacheableStatic(response)) {
-        cache.put(event.request, response.clone()).catch(() => {});
+        cache.put(event.request, response.clone()).then(async () => {
+          if (!/(?:^\?|&)v=[^&]+/.test(url.search)) return;
+          const keys = await cache.keys();
+          await Promise.all(keys
+            .filter((req) => {
+              const entryUrl = new URL(req.url);
+              return entryUrl.origin === url.origin
+                && entryUrl.pathname === url.pathname
+                && entryUrl.search !== url.search;
+            })
+            .map((req) => cache.delete(req)));
+        }).catch(() => {});
       }
       return response;
     })());

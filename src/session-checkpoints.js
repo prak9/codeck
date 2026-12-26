@@ -104,6 +104,14 @@ export async function createCheckpoints(file) {
       const item = entry(next, session);
       if (item.attention?.id === id && item.attention.kind !== 'question') item.attention = null;
     }); },
+    rename(oldName, newName) {
+      if (!oldName || !newName || oldName === newName) return Promise.resolve();
+      return change(next => {
+        if (!Object.hasOwn(next, oldName) || Object.hasOwn(next, newName)) return;
+        next[newName] = next[oldName];
+        delete next[oldName];
+      });
+    },
     observe(sessions) { return change(next => {
       for (const session of sessions) {
         const item = entry(next, session), status = sessionExecutionState(session);

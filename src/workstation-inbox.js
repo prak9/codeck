@@ -3,7 +3,7 @@ import path from 'node:path';
 import { resolveSessionDirectory, validateSessionName } from './tmux.js';
 import { workstationError, workstationTargetMatches } from './workstation-store.js';
 import { sessionExecutionState, executionLabel } from '../public/execution-status.js';
-import { DISPATCH_PROVIDER_IDS } from './provider-registry.js';
+import { AGENT_PROVIDER_IDS, DISPATCH_PROVIDER_IDS } from './provider-registry.js';
 import { runWithExplicitFailover } from './provider-failover.js';
 
 const DISPATCH_PROVIDERS = DISPATCH_PROVIDER_IDS;
@@ -126,8 +126,8 @@ export function createWorkstationInbox({
     } else {
       throw workstationError(400, '请指定目标会话');
     }
-    if (!live.agent?.id || !DISPATCH_PROVIDERS.includes(live.agent?.kind)) {
-      throw workstationError(409, '所选会话不支持自动派工（仅支持已就绪的 codex / claude / qodercli 会话）');
+    if (!live.agent?.id || !AGENT_PROVIDER_IDS.includes(live.agent?.kind)) {
+      throw workstationError(409, '所选会话不支持自动派工（仅支持已就绪的 Agent 会话）');
     }
     return { target: liveTargetOf(live) };
   }

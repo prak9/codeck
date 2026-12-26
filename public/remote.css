@@ -172,7 +172,7 @@ a.header-button { text-decoration: none; }
 .assistant-message { max-width: 78ch; margin: 0 0 15px; color: #ebe8e5; font-size: 14px; line-height: 1.72; white-space: pre-wrap; }
 .assistant-message.formatted-reply { white-space: normal; font-family: "Inter Variable", "Noto Sans SC Variable", sans-serif; }
 .formatted-reply:has(.reply-table-scroll) { max-width: 100%; }
-.formatted-reply :is(p, ul, ol, blockquote, pre, .reply-table-scroll) { margin-block: .6em; }
+.formatted-reply :is(p, ul, ol, blockquote, pre, .reply-code-block, .reply-table-scroll) { margin-block: .6em; }
 .formatted-reply :is(h1, h2, h3, h4, h5, h6) { margin: 1.25em 0 .4em; line-height: 1.4; font-weight: 650; }
 .formatted-reply h1 { font-size: 1.4em; }
 .formatted-reply h2 { font-size: 1.25em; }
@@ -184,6 +184,25 @@ a.header-button { text-decoration: none; }
 .formatted-reply code { font-family: ui-monospace, monospace; background: var(--raised); border-radius: 3px; padding-inline: .22em; }
 .formatted-reply pre { padding: .75em 1em; background: var(--raised); border: 1px solid var(--line); border-radius: 8px; overflow-x: auto; -webkit-overflow-scrolling: touch; white-space: pre; }
 .formatted-reply pre code { padding: 0; }
+.reply-code-block { border: 1px solid var(--line); border-radius: 8px; background: var(--raised); overflow: hidden; }
+.reply-code-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 8px 4px 12px; border-bottom: 1px solid var(--line); background: color-mix(in srgb, var(--raised) 82%, var(--panel)); }
+.reply-code-lang { color: var(--muted); font: 600 11px/1 ui-monospace, monospace; text-transform: lowercase; letter-spacing: .02em; }
+.reply-code-copy { min-height: 28px; padding: 0 9px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: var(--muted); font: 500 11.5px/1 inherit; cursor: pointer; touch-action: manipulation; }
+.reply-code-copy:hover, .reply-code-copy:focus-visible { color: var(--ink); border-color: var(--line-strong); }
+.reply-code-copy[data-copy-state="success"] { color: var(--ok, #34d399); border-color: currentColor; }
+.reply-code-copy[data-copy-state="error"] { color: var(--danger, #f87171); border-color: currentColor; }
+.formatted-reply .reply-code-block pre { margin: 0; border: 0; border-radius: 0; background: transparent; }
+.switch-dialog { width: min(500px, calc(100vw - 30px)); }
+.switch-search { margin-bottom: 10px; }
+.switch-search input { width: 100%; height: 42px; padding: 0 12px; border: 1px solid var(--line-strong); border-radius: 9px; background: var(--raised); color: var(--ink); font-size: 14px; }
+.switch-list { max-height: min(440px, 60vh); overflow-y: auto; display: flex; flex-direction: column; gap: 4px; }
+.switch-row { width: 100%; min-height: 44px; padding: 9px 12px; border: 1px solid transparent; border-radius: 9px; background: var(--raised); color: var(--ink); display: grid; grid-template-columns: 24px minmax(0, 1fr) auto; align-items: center; gap: 10px; text-align: left; cursor: pointer; }
+.switch-row:hover, .switch-row:focus-visible { border-color: var(--line-strong); }
+.switch-row.active { border-color: var(--accent); }
+.switch-index { color: var(--muted); font: 600 11px/1 "Courier New", Courier, monospace; text-align: right; }
+.switch-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 600; }
+.switch-row small { color: var(--muted); font-size: 11px; white-space: nowrap; }
+.switch-help { margin: 12px 2px 0; color: var(--muted); font-size: 11px; }
 .formatted-reply blockquote { margin-inline: 0; padding-inline-start: 1em; border-inline-start: 2px solid var(--line-strong); }
 .formatted-reply hr { border: 0; border-top: 1px solid var(--line); }
 .formatted-reply a { color: inherit; text-decoration: underline; text-underline-offset: .15em; }
@@ -687,6 +706,8 @@ a.header-button { text-decoration: none; }
   .user-message { max-width: 88%; font-size: 14px; padding: 10px 13px; margin-bottom: 16px; }
   .assistant-message { font-size: 14.5px; line-height: 1.66; }
   .formatted-reply pre { padding: .65em .8em; font-size: 12.5px; }
+  .reply-code-copy { min-height: 36px; padding: 0 11px; font-size: 12px; }
+  .switch-search input { font-size: 16px; }
   .composer-area { padding-inline: max(8px, env(safe-area-inset-right)) max(10px, env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left)); }
   .composer-meta { padding-inline: 9px; }
   .composer { border-radius: 17px; }

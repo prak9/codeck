@@ -56,13 +56,44 @@ function hydrateImageMarkers(root, images, makeFigure) {
   return root;
 }
 
+function codeBlockLanguage(codeEl) {
+  const match = /\blanguage-([a-zA-Z0-9_+#.-]+)/u.exec(codeEl?.className || '');
+  return match ? match[1].toLowerCase() : 'code';
+}
+
+function wrapCodeBlocks(root) {
+  for (const pre of [...root.querySelectorAll('pre')]) {
+    if (pre.closest('.reply-code-block')) continue;
+    const code = pre.firstElementChild?.tagName === 'CODE' ? pre.firstElementChild : null;
+    const lang = codeBlockLanguage(code);
+    const wrapper = document.createElement('div');
+    wrapper.className = 'reply-code-block';
+    const bar = document.createElement('div');
+    bar.className = 'reply-code-bar';
+    const badge = document.createElement('span');
+    badge.className = 'reply-code-lang';
+    badge.textContent = lang;
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'reply-code-copy';
+    button.textContent = '复制';
+    button.setAttribute('aria-label', `复制 ${lang} 代码`);
+    bar.append(badge, button);
+    pre.replaceWith(wrapper);
+    wrapper.append(bar, pre);
+  }
+}
+
 function isPlainCodeBlock(el) {
-  return el?.nodeType === 1
-    && el.tagName === 'PRE'
-    && el.childNodes.length === 1
-    && el.firstChild?.nodeType === 1
-    && el.firstChild.tagName === 'CODE'
-    && el.firstChild.childElementCount === 0;
+  if (el?.nodeType !== 1 || !el.classList?.contains('reply-code-block')) return false;
+  const pre = el.querySelector(':scope > pre');
+  return Boolean(
+    pre
+    && pre.childNodes.length === 1
+    && pre.firstChild?.nodeType === 1
+    && pre.firstChild.tagName === 'CODE'
+    && pre.firstChild.childElementCount === 0,
+  );
 }
 
 export function renderReplyMarkdown(node, text, images, makeFigure) {
@@ -102,6 +133,7 @@ export function renderReplyMarkdown(node, text, images, makeFigure) {
     scroller.setAttribute('role', 'region'); scroller.setAttribute('aria-label', '表格');
     table.replaceWith(scroller); scroller.append(table);
   }
+  wrapCodeBlocks(staging);
 
   // Reconcile top-level blocks in place so streaming deltas never detach completed
   // paragraphs, code blocks, tables, or loaded images above the active tail block.
@@ -114,14 +146,17 @@ export function renderReplyMarkdown(node, text, images, makeFigure) {
   }
 
   if (prefix < existing.length && prefix < incoming.length
-    && isPlainCodeBlock(existing[prefix]) && isPlainCodeBlock(incoming[prefix])
-    && existing[prefix].firstChild.className === incoming[prefix].firstChild.className) {
-    const nextSig = blockSignature(incoming[prefix]);
-    if (existing[prefix].firstChild.textContent !== incoming[prefix].firstChild.textContent) {
-      existing[prefix].firstChild.textContent = incoming[prefix].firstChild.textContent;
+    && isPlainCodeBlock(existing[prefix]) && isPlainCodeBlock(incoming[prefix])) {
+    const existingCode = existing[prefix].querySelector(':scope > pre > code');
+    const incomingCode = incoming[prefix].querySelector(':scope > pre > code');
+    if (existingCode.className === incomingCode.className) {
+      const nextSig = blockSignature(incoming[prefix]);
+      if (existingCode.textContent !== incomingCode.textContent) {
+        existingCode.textContent = incomingCode.textContent;
+      }
+      existing[prefix]._codeckBlockHtml = nextSig;
+      prefix += 1;
     }
-    existing[prefix]._codeckBlockHtml = nextSig;
-    prefix += 1;
   }
 
   let prevTableScroll = null;

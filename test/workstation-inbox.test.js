@@ -820,3 +820,35 @@ test('checkpoint needsUser notes in Inbox support direct approve, custom reply, 
   assert.equal(f.sentMessages.length, 1, 'dismiss must not send any message to session');
   assert.equal((await (await f.req('/inbox')).json()).todos.interactions.length, 0);
 });
+
+test('Inbox session proposals accept existing live AGY sessions while project dispatch keeps its provider guard', async (t) => {
+  const f = await createInboxFixture(t, {
+    sessions: [
+      { name: 'quant-lead', createdAt: 9000, status: 'done', agent: { kind: 'agy', id: 'th-agy-1', cwd: '/tmp' } },
+    ],
+  });
+  const created = await f.req('/proposals', 'POST', {
+    title: '跟进前瞻异常',
+    summary: '核实今日焦炭权重',
+    prompt: '请核实今日焦炭实盘与模拟对照。',
+    session: 'quant-lead',
+  });
+  assert.equal(created.status, 201);
+  const prop = await created.json();
+  assert.equal(prop.dispatchMode, 'session');
+  assert.equal(prop.dispatchConfig.target.provider, 'agy');
+
+  const accepted = await f.req(`/proposals/${prop.id}/accept`, 'POST', {});
+  assert.equal(accepted.status, 200);
+  assert.equal(f.sentMessages.length, 1);
+  assert.equal(f.sentMessages[0].target.provider, 'agy');
+  assert.equal(f.sentMessages[0].target.tmuxSession, 'quant-lead');
+
+  const badProject = await f.req('/proposals', 'POST', {
+    title: '非法项目派工',
+    prompt: 'test',
+    provider: 'agy',
+    cwd: '/tmp',
+  });
+  assert.equal(badProject.status, 400);
+});
