@@ -421,10 +421,27 @@ test('both terminal and remote views wire Inbox navigation and owner-only defaul
   for (const [name, html] of [['index.html', indexHtml], ['remote.html', remoteHtml]]) {
     assert.match(html, /id="inboxButton"[^>]*hidden/, `${name} hides inboxButton by default for non-owner isolation`);
     assert.match(html, /id="pagesButton"[^>]*hidden/, `${name} hides pagesButton by default for non-owner isolation`);
-    assert.match(html, /id="workstationGroup"[^>]*hidden/, `${name} hides 工作台 (Automations/Bots) by default`);
+    assert.match(html, /id="botsSection"[^>]*hidden/, `${name} promotes Bots to a top-level owner-only section`);
+    assert.match(html, /id="botsCountBadge"[^>]*hidden/, `${name} includes bots count badge`);
+    assert.match(html, /id="workstationGroup"[^>]*hidden/, `${name} hides 工作台 (Automations) by default`);
+    assert.ok(html.indexOf('id="botsSection"') < html.indexOf('id="workstationGroup"'), `${name} renders Bots outside hidden workstationGroup`);
     assert.match(html, /id="inboxCountBadge"[^>]*hidden/, `${name} includes inbox count badge`);
     assert.match(html, /id="stationInboxBadge"[^>]*hidden/, `${name} includes workstation summary badge`);
   }
+  const { sortWorkstationBots } = await import('../public/workstation.js');
+  const sorted = sortWorkstationBots([
+    { id: 'w1', name: 'codeckbot', role: 'worker', target: { session: 'codeckbot', provider: 'codex', threadId: 't1', createdAt: 100 } },
+    { id: 'l2', name: 'quant-lead', role: 'lead', target: { session: 'quant-lead', provider: 'agy', threadId: 't2', createdAt: 200 } },
+    { id: 'c1', name: 'critic-bot', role: 'critic', target: { session: 'critic-bot', provider: 'codex', threadId: 't3', createdAt: 300 } },
+    { id: 'l1', name: 'invest-lead', role: 'lead', target: { session: 'invest-lead', provider: 'agy', threadId: 't4', createdAt: 400 } },
+  ], [
+    { name: 'quant-lead', createdAt: 200, agent: { kind: 'agy', id: 't2' } },
+    { name: 'invest-lead', createdAt: 400, agent: { kind: 'agy', id: 't4' } },
+  ]);
+  assert.deepEqual(sorted.map((item) => item.bot.name), ['invest-lead', 'quant-lead', 'critic-bot', 'codeckbot']);
+  assert.deepEqual(sorted.map((item) => item.live), [true, true, false, false]);
+  assert.match(workstationJs, /codeck-bots-collapsed/);
+  assert.match(workstationJs, /station-bot-role-lead/);
   assert.match(workstationJs, /renderInbox/);
   assert.match(workstationJs, /view === 'inbox'/);
   assert.match(workstationJs, /view === 'pages'/);

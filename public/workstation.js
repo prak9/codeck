@@ -41,15 +41,40 @@ export function sameWorkstationTarget(a, b) {
   return Boolean(a && b && a.session === b.session && a.provider === b.provider && a.threadId === b.threadId && a.createdAt === b.createdAt);
 }
 
+const BOT_ROLE_PRIORITY = { lead: 0, critic: 1, worker: 2 };
+const BOT_ROLE_LABELS = { lead: '主管', critic: '审查' };
+
+export function sortWorkstationBots(bots, liveSessions = []) {
+  const list = Array.isArray(bots) ? [...bots] : [];
+  const liveTargets = (Array.isArray(liveSessions) ? liveSessions : [])
+    .map(session => workstationTarget(session))
+    .filter(Boolean);
+  const isLive = (bot) => Boolean(bot?.target && liveTargets.some(target => sameWorkstationTarget(target, bot.target)));
+  return list
+    .map((bot, index) => ({
+      bot,
+      index,
+      roleRank: BOT_ROLE_PRIORITY[bot?.role] ?? 2,
+      liveRank: isLive(bot) ? 0 : 1,
+      live: isLive(bot),
+    }))
+    .sort((a, b) => (a.roleRank - b.roleRank)
+      || (a.liveRank - b.liveRank)
+      || String(a.bot?.name || '').localeCompare(String(b.bot?.name || ''))
+      || (a.index - b.index));
+}
+
 export function bindWorkstation({ host, token, enabled, active, sessions, openSession, openDrawer, closeDrawer, newSession, openLegacy }) {
   const nav = document.getElementById('workstationNav');
+  const botsSection = document.getElementById('botsSection');
+  const botsCountBadge = document.getElementById('botsCountBadge');
   const botsToggle = document.getElementById('botsToggle'), botsList = document.getElementById('stationBots');
   const panel = el('section', null, 'station-panel'); panel.hidden = true;
   panel.setAttribute('aria-labelledby', 'stationTitle');
   panel.innerHTML = '<div class="station-inner"><header class="station-heading"><h2 id="stationTitle" tabindex="-1"></h2><div class="station-actions" data-tools></div></header><p class="station-error" role="status" hidden></p><div data-body></div></div>';
   host.append(panel);
   const heading = panel.querySelector('h2'), tools = panel.querySelector('[data-tools]'), body = panel.querySelector('[data-body]'), error = panel.querySelector('[role=status]');
-  let tasks = [], bots = [], authenticated = '', timer, generation = 0;
+  let tasks = [], bots = [], authenticated = '', timer, generation = 0, lastBotLiveSignature = '';
   let route = null, opener = null, revision = 0, inflight, loaded = false, pendingRead = 0;
   const expanded = new Set(), inerted = new Set();
   const legacy = new URLSearchParams(location.search).get('workstation') === 'legacy';
@@ -62,6 +87,21 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
   const showWorkstationToggle = document.getElementById('showWorkstationToggle');
   const automationButton = document.getElementById('alwaysOnButton');
   const showWorkstationStorageKey = 'codeck-show-workstation';
+  const botsCollapsedStorageKey = 'codeck-bots-collapsed';
+  function isBotsCollapsed() {
+    try { return localStorage.getItem(botsCollapsedStorageKey) === '1'; } catch { return false; }
+  }
+  function setBotsCollapsed(collapsed) {
+    try {
+      if (collapsed) localStorage.setItem(botsCollapsedStorageKey, '1');
+      else localStorage.removeItem(botsCollapsedStorageKey);
+    } catch {}
+  }
+  function syncBotsDisclosure() {
+    const showList = bots.length > 0 && !isBotsCollapsed();
+    botsList.hidden = !showList;
+    botsToggle.setAttribute('aria-expanded', String(showList));
+  }
   function isWorkstationGroupEnabled() {
     try { return localStorage.getItem(showWorkstationStorageKey) === '1'; } catch { return false; }
   }
@@ -284,17 +324,34 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
 
   function renderBots() {
     const focusKey = botsList.contains(document.activeElement) ? document.activeElement.dataset.focusKey : '';
+    const liveSessions = typeof sessions === 'function' ? (sessions() || []) : [];
+    const ordered = sortWorkstationBots(bots, liveSessions);
+    lastBotLiveSignature = ordered.map(item => `${item.bot.id}:${item.bot.role || ''}:${item.live ? 1 : 0}`).join('|');
+    if (botsCountBadge) {
+      botsCountBadge.hidden = ordered.length <= 0;
+      botsCountBadge.textContent = ordered.length > 99 ? '99+' : (ordered.length > 0 ? String(ordered.length) : '');
+    }
     const nodes = [];
-    for (const bot of bots) {
-      const row = el('div', null, 'station-bot-row');
-      const home = button(bot.name, async control => {
+    for (const { bot, live } of ordered) {
+      const row = el('div', null, `station-bot-row${live ? ' is-live' : ' is-offline'}`);
+      const home = button('', async control => {
         const current = revision; control.disabled = true;
         try { await jump(bot.target); }
         catch (e) {
           if (current === revision) { if (!route) navigate({ view: 'bot', id: bot.id }, control); showError(e.message); }
         } finally { control.disabled = false; }
       }, 'station-bot');
-      home.title = `打开 ${bot.name} 的主会话 · ${bot.target.session}`;
+      home.append(el('span', bot.name, 'station-bot-name'));
+      const roleLabel = BOT_ROLE_LABELS[bot.role];
+      if (roleLabel) {
+        home.append(el('span', roleLabel, `station-bot-role${bot.role === 'lead' ? ' station-bot-role-lead' : ''}`));
+      }
+      if (live) {
+        const dot = el('span', '', 'station-bot-dot');
+        dot.setAttribute('aria-hidden', 'true');
+        home.append(dot);
+      }
+      home.title = `打开 ${bot.name} 的主会话 · ${bot.target.session}${live ? '（在线）' : '（离线）'}`;
       home.dataset.focusKey = 'bot:' + bot.id;
       const opened = expanded.has(bot.id);
       const arrow = button('', () => { if (opened) expanded.delete(bot.id); else expanded.add(bot.id); renderBots(); }, 'station-twist');
@@ -313,6 +370,7 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
       }
     }
     botsList.replaceChildren(...nodes);
+    syncBotsDisclosure();
     syncNavigation();
     if (focusKey) [...botsList.querySelectorAll('button')].find(node => node.dataset.focusKey === focusKey)?.focus({ preventScroll: true });
   }
@@ -1945,16 +2003,26 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
   automationButton.onclick = () => { if (route?.view !== 'automations') navigate({ view: 'automations' }, automationButton); else closeDrawer(); };
 
   botsToggle.onclick = () => {
-    botsList.hidden = !botsList.hidden;
-    botsToggle.setAttribute('aria-expanded', String(!botsList.hidden));
+    const nextHidden = !botsList.hidden;
+    botsList.hidden = nextHidden;
+    botsToggle.setAttribute('aria-expanded', String(!nextHidden));
+    setBotsCollapsed(nextHidden);
   };
   document.getElementById('bindBotButton').onclick = event => navigate({ view: 'bind' }, event.currentTarget);
 
   function sync() {
     const owner = available() ? token() : '';
-    if (owner === authenticated) return;
+    if (owner === authenticated) {
+      if (owner && loaded && bots.length) {
+        const liveSessions = typeof sessions === 'function' ? (sessions() || []) : [];
+        const sig = sortWorkstationBots(bots, liveSessions).map(item => `${item.bot.id}:${item.bot.role || ''}:${item.live ? 1 : 0}`).join('|');
+        if (sig !== lastBotLiveSignature) renderBots();
+      }
+      return;
+    }
     if (workstationGroup) workstationGroup.open = false;
     expanded.clear();
+    lastBotLiveSignature = '';
     botsList.hidden = true;
     botsToggle.setAttribute('aria-expanded', 'false');
     generation++; authenticated = owner; loaded = false; inflight = null; inboxPollInflight = null; pagesCountInflight = null; tasks = []; bots = []; pendingRead++;
@@ -1965,6 +2033,7 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
     applyWorkstationGroupVisibility(owner);
     if (inboxButton) inboxButton.hidden = !owner;
     if (pagesButton) pagesButton.hidden = !owner;
+    if (botsSection) botsSection.hidden = !owner || legacy;
     document.getElementById('legacyStationEntry').hidden = !owner || !legacy;
     if (!owner || legacy) { if (route) close(); return; }
     const poll = () => {

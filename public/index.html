@@ -29,7 +29,7 @@
   <link rel="stylesheet" href="/session-progress.css?v=1">
   <link rel="stylesheet" href="/workfiles.css?v=2">
   <link rel="stylesheet" href="/always-on-panel.css?v=2">
-  <link rel="stylesheet" href="/workstation.css?v=21">
+  <link rel="stylesheet" href="/workstation.css?v=22">
 </head>
 <body>
   <a class="skip-link" href="#workspace">跳到工作区</a>
@@ -65,12 +65,14 @@
       <nav id="workstationNav" class="station-nav" aria-label="工作台" hidden>
         <button id="inboxButton" class="station-entry station-top-entry" type="button" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 13V6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v7m-16 0h5l1.5 2h3L15 13h5m-16 0v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5"/></svg>Inbox<span id="inboxCountBadge" class="station-badge" hidden></span></button>
         <button id="pagesButton" class="station-entry station-top-entry" type="button" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4h8l4 4v12a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1Zm8 0v4h4M8 12h8M8 16h6"/></svg>Pages<span id="pagesCountBadge" class="station-badge station-badge-muted" hidden></span></button>
+        <div id="botsSection" class="station-bots-section" hidden>
+          <div class="station-bots-head"><button id="botsToggle" class="station-entry station-top-entry" type="button" aria-controls="stationBots" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="7" width="16" height="12" rx="3"/><path d="M9 12h.01M15 12h.01M12 7V4M9 16h6"/></svg>Bots<span id="botsCountBadge" class="station-badge station-badge-muted" hidden></span><span class="station-chevron" aria-hidden="true"></span></button><button id="bindBotButton" class="station-plus" type="button" aria-label="绑定 Bot" title="绑定 Bot">＋</button></div>
+          <div id="stationBots" class="station-bots" hidden></div>
+        </div>
         <details id="workstationGroup" class="station-group" hidden>
           <summary class="station-entry"><span class="station-chevron" aria-hidden="true"></span>工作台<span id="stationInboxBadge" class="station-badge" hidden></span></summary>
           <div class="station-entries">
             <button id="alwaysOnButton" class="station-entry" data-tab="timers" type="button" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10V5H4v15h8M8 3v4m8-4v4M4 9h16"/><circle cx="17.5" cy="16.5" r="4.5"/><path d="M17.5 14v2.5l1.5 1"/></svg>Automations</button>
-            <div class="station-bots-head"><button id="botsToggle" class="station-entry" type="button" aria-controls="stationBots" aria-expanded="false"><span class="station-chevron" aria-hidden="true"></span>Bots</button><button id="bindBotButton" class="station-plus" type="button" aria-label="绑定 Bot" title="绑定 Bot">＋</button></div>
-            <div id="stationBots" class="station-bots" hidden></div>
           </div>
         </details>
       </nav>
@@ -220,7 +222,7 @@
       </label>
       <label class="setting-row">
         <input type="checkbox" id="showWorkstationToggle">
-        <span><strong>显示工作台（Automations / Bots）</strong><span>默认隐藏工作台分组，仅保留一级入口 Inbox 与 Pages。</span></span>
+        <span><strong>显示工作台（Automations）</strong><span>默认隐藏 Automations 分组，保留一级入口 Inbox、Pages 与 Bots。</span></span>
       </label>
       <div class="setting-field">
         <label for="offlineVpnUrlInput">离线页快捷恢复链接 <span>可选</span></label>
@@ -309,6 +311,6 @@
   <script src="/vendor/web-links/addon-web-links.js"></script>
   <script src="/vendor/search/addon-search.js"></script>
   <script src="/vendor/unicode11/addon-unicode11.js"></script>
-    <script type="module" src="/app.js?v=218"></script>
+    <script type="module" src="/app.js?v=219"></script>
 </body>
 </html>
