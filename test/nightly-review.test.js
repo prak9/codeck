@@ -44,6 +44,44 @@ test('extractSessionSignals detects corrections, repeated asks, and workflow can
   assert.match(md, /### P1 · \[ \] Pending/);
 });
 
+test('extractSessionSignals ignores automated mission prompts, long pasted articles, and routine skill reruns', () => {
+  const proposals = extractSessionSignals([
+    {
+      session: { name: 'quant-lead', agent: { kind: 'agy', id: 't-lead' } },
+      turns: [
+        {
+          items: [{
+            type: 'userMessage',
+            text: '你正在担任自主研究/工程组织中的【主管（Lead Agent）】。你的职责不是盲目干活，而是决定是否立题。',
+          }],
+        },
+        {
+          items: [{
+            type: 'userMessage',
+            text: '【12/25 02:30 · 每日量化策略探索（2026-12-25）】速览：当前锁定 SOTA，不要忽略前瞻红灯',
+          }],
+        },
+        {
+          items: [{
+            type: 'userMessage',
+            text: '对话自然，不要有额外json这种格式',
+          }],
+        },
+      ],
+    },
+    {
+      session: { name: 'invest-nvda', agent: { kind: 'agy', id: 't-inv' } },
+      turns: [
+        { items: [{ type: 'userMessage', text: '$invest 重新深入分析NVDA当下的投资机会' }] },
+        { items: [{ type: 'userMessage', text: '不要忽略这句长文摘录：' + '段落内容。'.repeat(100) }] },
+      ],
+    },
+  ]);
+
+  assert.equal(proposals.length, 1);
+  assert.match(proposals[0].evidence, /不要有额外json/);
+});
+
 test('createNightlyReviewStore persists draft proposals, stays idempotent per date, and tracks approve/reject decisions', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'codeck-nightly-'));
   try {

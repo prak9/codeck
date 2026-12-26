@@ -990,11 +990,20 @@ export function createMissionLoop({
 
       if (record.escalation.pushInbox) {
         const lastRound = record.rounds.at(-1);
+        const summarizeForInbox = (raw, maxLen) => {
+          const clean = String(raw || '').trim();
+          if (!clean) return '';
+          // Strip raw diagnostic sub-tables when a full published Page already carries them.
+          const cutHeading = record.page?.url ? clean.search(/\n###\s+/u) : -1;
+          const trimmed = (cutHeading > 80 ? clean.slice(0, cutHeading) : clean).trim();
+          if (trimmed.length <= maxLen) return trimmed;
+          return `${trimmed.slice(0, maxLen - 1).trimEnd()}…`;
+        };
         const inboxSummary = [
           `【终态】${record.outcome}（内部互审 ${record.rounds.length} 轮 · Lead:${providers.lead} / Worker:${providers.worker} / Critic:${providers.critic}）`,
           record.leadPlan?.hypothesis ? `【假设】${record.leadPlan.hypothesis}` : '',
-          `【结论】${record.summary}`,
-          lastRound?.critic?.summary ? `【异构 Critic】${lastRound.critic.verdict} — ${lastRound.critic.summary}` : '',
+          `【结论】${summarizeForInbox(record.summary, record.page?.url ? 680 : 1400)}`,
+          lastRound?.critic?.summary ? `【异构 Critic】${lastRound.critic.verdict} — ${summarizeForInbox(lastRound.critic.summary, 320)}` : '',
         ].filter(Boolean).join('\n');
         const evidenceText = [
           record.page?.url ? `报告页：${record.page.url}` : '',

@@ -11,6 +11,14 @@ import { createWorkstationInbox } from '../src/workstation-inbox.js';
 import { mountWorkstationActions } from '../src/workstation-actions.js';
 import { createNightlyReviewStore } from '../src/nightly-review.js';
 import { runCodeck, formatClientResult } from '../src/codeck-client.js';
+import {
+  expandInlineNumberedList,
+  formatNightlyDisplay,
+  parseEvidenceLinks,
+  parseMessageSummary,
+  parseProposalDisplay,
+  safeInboxUrl,
+} from '../public/inbox-format.js';
 
 async function createInboxFixture(t, overrides = {}) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'codeck-inbox-'));
@@ -426,9 +434,88 @@ test('both terminal and remote views wire Inbox navigation and owner-only defaul
   assert.match(inboxJs, /\/api\/workstation\/proposals/);
   assert.match(inboxJs, /已读列表/);
   assert.match(inboxJs, /daily_report/);
+  assert.match(inboxJs, /inbox-format\.js/);
+  assert.match(inboxJs, /new MarkdownIt\(\{ html: false/);
   assert.match(workstationCss, /\.ws-inbox\s*\{/);
+  assert.match(workstationCss, /\.ws-inbox-list\s*\{/);
+  assert.match(workstationCss, /\.ws-inbox-prose\s*\{/);
   assert.match(workstationCss, /\.ws-pages\s*\{/);
   assert.match(workstationCss, /\.ws-update-row\s*\{/);
+});
+
+test('inbox-format transforms noisy titles, telemetry walls, inline lists, and raw evidence URLs into readable display models', () => {
+  const blocker = parseProposalDisplay({
+    kind: 'finding',
+    source: 'quant_researcher',
+    title: '[HARD_BLOCKER] 每日量化策略探索（2026-12-25）',
+    dispatchMode: 'none',
+  });
+  assert.equal(blocker.title, '每日量化策略探索（2026-12-25）');
+  assert.equal(blocker.cardTone, 'danger');
+  assert.equal(blocker.category, 'alert');
+  assert.deepEqual(blocker.badges.map((b) => b.label), ['硬阻塞', '量化研究']);
+
+  const signal = parseProposalDisplay({
+    kind: 'finding',
+    source: 'session_signal',
+    title: '2026-12-26 · quant-lead · 突破进展：结论：已完成第 52 周复盘页改版',
+    dispatchConfig: { sourceSession: 'quant-lead' },
+    dispatchMode: 'none',
+  });
+  assert.equal(signal.title, '已完成第 52 周复盘页改版');
+  assert.equal(signal.cardTone, 'success');
+  assert.deepEqual(signal.badges.map((b) => b.label), ['突破进展', 'quant-lead']);
+
+  const invest = parseProposalDisplay({
+    kind: 'finding',
+    source: 'invest_monitor',
+    title: '[TOP 1] 2026-12-25 · GE Vernova（GEV）1条重点新闻',
+    dispatchConfig: { sourceSession: 'invest-gev' },
+    dispatchMode: 'none',
+  });
+  assert.equal(invest.title, 'GE Vernova（GEV）1条重点新闻');
+  assert.equal(invest.cardTone, 'accent');
+  assert.deepEqual(invest.badges.map((b) => b.label), ['TOP 1', '投研监控', 'invest-gev']);
+
+  const parsedInvest = parseMessageSummary(
+    '【触发信号】\n- 前置信号分：45\n\n【会话分析结论】\n判定为纯噪音，**无需采取任何行动**。',
+  );
+  assert.equal(parsedInvest.sections.length, 2);
+  assert.equal(parsedInvest.sections[0].label, '分析结论');
+  assert.equal(parsedInvest.sections[1].label, '触发信号');
+  assert.equal(parsedInvest.shouldCollapse, false);
+
+  const parsedMission = parseMessageSummary(
+    '【终态】HARD_BLOCKER（内部互审 0 轮 · Lead:agy / Critic:codex）\n【结论】必须立即处理：(1) 补齐五所数据；(2) 重训纯净版 T3；(3) 补跑日报。' + 'a'.repeat(320),
+  );
+  assert.deepEqual(parsedMission.telemetry, ['内部互审 0 轮 · Lead:agy / Critic:codex']);
+  assert.equal(parsedMission.shouldCollapse, true);
+  assert.match(parsedMission.sections[0].markdown, /1\. 补齐五所数据/);
+  assert.match(parsedMission.sections[0].markdown, /2\. 重训纯净版 T3/);
+
+  const expandedQuestions = expandInlineNumberedList('1）今晚重训吗？2）是否暂降苯乙烯夜盘？');
+  assert.equal(expandedQuestions, '1. 今晚重训吗？\n2. 是否暂降苯乙烯夜盘？');
+
+  const ev = parseEvidenceLinks(
+    '已归档至 Pages：/pages/source-1 · 完整 PDF：https://192.168.1.16:3391/a.pdf · 仓库底稿：/home/x/py/journal/a.md · 会话 quant-lead · 自动信号监控',
+    'https://192.168.1.16:3392/pages/source-1',
+    'quant-lead',
+  );
+  assert.deepEqual(ev.links, [{ label: '完整 PDF', url: 'https://192.168.1.16:3391/a.pdf' }]);
+  assert.deepEqual(ev.notes, ['仓库底稿：~/py/journal/a.md']);
+  assert.equal(safeInboxUrl('javascript:alert(1)'), '');
+
+  const nightly = formatNightlyDisplay({
+    id: 'P1',
+    date: '2026-12-25',
+    botId: '9bde48de-eae5-45a9-8683-d403e8aac4c1',
+    botName: 'quant-lead',
+    target: 'bots/9bde48de-eae5-45a9-8683-d403e8aac4c1/SOUL.md',
+    sessions: ['quant-lead'],
+    soulDiff: '+rule',
+  });
+  assert.equal(nightly.title, 'quant-lead · SOUL.md');
+  assert.equal(nightly.hasSoulDiff, true);
 });
 
 test('inbox read list aggregates handled proposals, approvals, and nightly reviews and supports reopening', async (t) => {

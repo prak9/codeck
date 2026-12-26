@@ -222,16 +222,23 @@ GENERIC_HEADING_RE = re.compile(
 )
 
 
-def extract_clean_headline(text: str, max_len: int = 72) -> str:
+def extract_clean_headline(text: str, max_len: int = 48) -> str:
     for raw_line in (text or '').splitlines():
         line = re.sub(r'^[#>*\-\s]+', '', raw_line).strip()
         line = re.sub(r'\[([^\]]+)\]\([^)]+\)', r'\1', line)
         line = re.sub(r'[*`]+', '', line).strip()
+        line = re.sub(r'^(?:直接)?结论[：:]\s*', '', line).strip()
         if not line or line.startswith('---') or line.startswith('|'):
             continue
         if len(line) < 6 or GENERIC_HEADING_RE.match(line):
             continue
-        return line[:max_len] + ('…' if len(line) > max_len else '')
+        if len(line) <= max_len:
+            return line
+        chunk = line[:max_len]
+        cut = max(chunk.rfind(ch) for ch in ('。', '；', '？', '！', '——', '，', '：'))
+        if cut >= int(max_len * 0.4):
+            return chunk[:cut].rstrip('，：；、 -') + '…'
+        return chunk.rstrip('，：；、 -') + '…'
     cleaned = re.sub(r'\s+', ' ', text or '').strip()
     return cleaned[:max_len] + ('…' if len(cleaned) > max_len else '')
 
@@ -492,13 +499,13 @@ def push_signal_to_inbox(item: dict, today_str: str) -> str:
     sname = item['session']
     stype = item['signal_type']
     headline = item['headline']
-    title = f'{today_str} · {sname} · {stype}：{headline}'
+    title = f'{sname} · {stype}：{headline}'
     breakdown = ' / '.join(item.get('score_reasons') or [])
     summary = (
-        f'【信号判定】{stype} · 前置信号分 {item["signal_score"]}（{breakdown}）\n\n'
-        f'【核心摘要】\n{item["digest"]}'
+        f'{item["digest"]}\n\n'
+        f'【信号判定】{stype} · 前置信号分 {item["signal_score"]}（{breakdown}）'
     )[:3800]
-    evidence = f'会话 {sname} · 轮次 {item["turn_id"]} · 自动信号监控'
+    evidence = f'会话 {sname} · 轮次 {item["turn_id"]}'
     dedupe = f'session-signal:{item["key"]}'
 
     saved = run_codeck([

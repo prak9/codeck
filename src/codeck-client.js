@@ -767,14 +767,41 @@ export function formatClientResult(value) {
     return lines.join('\n');
   }
   if (value.todos && value.updates && value.counts) {
+    const clipLine = (s, max = 96) => {
+      const clean = String(s || '').replace(/\s+/gu, ' ').trim();
+      return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean;
+    };
     const lines = [`Inbox：${value.counts.todos} 项待处理 · ${value.counts.updates} 个运行中会话`];
-    for (const item of value.todos.interactions || []) lines.push(`[${item.label}] ${item.target?.session || '-'}\t${item.text}`);
-    for (const item of value.todos.approvals || []) lines.push(`[审批] ${item.id}\t${item.summary}`);
-    for (const item of value.todos.proposals || []) lines.push(`[${item.kind === 'finding' ? '发现' : '提议'}] ${item.id}\t${item.title}\t${item.status}`);
-    for (const item of value.todos.nightlyReviews || []) lines.push(`[复盘 ${item.date}/${item.id}] ${item.target}\t${item.evidence}`);
+    for (const item of value.todos.interactions || []) {
+      lines.push(`[${item.label}] ${item.target?.session || '-'}\t${clipLine(item.text, 110)}`);
+    }
+    for (const item of value.todos.approvals || []) {
+      lines.push(`[审批] ${item.id}\t${clipLine(item.summary, 100)}`);
+    }
+    for (const item of value.todos.proposals || []) {
+      const tag = item.kind === 'finding' ? '发现' : '提议';
+      const title = clipLine(item.title, 80);
+      lines.push(`[${tag}] ${item.id}\t${title}\t${item.status}`);
+      if (item.summary) {
+        const firstLine = String(item.summary)
+          .split('\n')
+          .map((l) => l.trim())
+          .find((l) => l && !/^【(?:终态|信号判定|核心摘要)】$/u.test(l) && !/^【(?:终态|信号判定)】/u.test(l));
+        if (firstLine) lines.push(`       ${clipLine(firstLine.replace(/^【[^】]+】\s*/u, ''), 100)}`);
+      }
+    }
+    const reviews = value.todos.nightlyReviews || [];
+    if (reviews.length) {
+      for (const item of reviews.slice(0, 5)) {
+        lines.push(`[复盘 ${item.date}/${item.id}] ${item.botName || item.target}\t${clipLine(item.evidence, 84)}`);
+      }
+      if (reviews.length > 5) {
+        lines.push(`       … 另有 ${reviews.length - 5} 条夜间复盘提案（使用 codeck inbox review show ${reviews[0].date} 查看完整列表）`);
+      }
+    }
     if (value.updates.length) {
       lines.push('', '动态：');
-      for (const u of value.updates) lines.push(`${u.session}\t${u.statusLabel}\t${u.summary || '运行中'}`);
+      for (const u of value.updates) lines.push(`${u.session}\t${u.statusLabel}\t${clipLine(u.summary || '运行中', 90)}`);
     }
     return lines.join('\n');
   }

@@ -5,7 +5,18 @@ import { buildEvolutionDiff } from './bot-soul.js';
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/u;
 const CORRECTION_RE = /(?:不对|错了|不是这个|不要|别用|别再|重新|依然|还是不行|仍有问题|漏了|搞反|撤回|回退|不弹出|乱掉|instead|don't|stop doing|still broken|wrong)/iu;
+const STRONG_CORRECTION_RE = /(?:不对|错了|不是这个|不要|别用|别再|依然|还是不行|仍有问题|漏了|搞反|撤回|回退|不弹出|乱掉|instead|don't|stop doing|still broken|wrong)/iu;
 const WORKFLOW_RE = /(?:提交推送|深度复盘|复盘|整理|排查|清理|日报|周报|发布|交接|handoff|eval|评测)/iu;
+const AUTOMATED_PROMPT_RE = /^(?:你正在担任自主研究\/工程组织中的【|【\d{2}\/\d{2}\s+\d{2}:\d{2}\s*·|请用自己的话简述我的目标和要解决的问题|确认，请按当前目标、授权和预算自主推进)|提案派工标识：proposal-|【传感器态势】|【历史墓志铭】|只输出如下\s*JSON/u;
+const SKILL_INVOCATION_RE = /^\$[a-z0-9_-]+\s+/iu;
+
+function isAutomatedOrPastedPrompt(text) {
+  const clean = String(text || '').trim();
+  if (!clean) return true;
+  if (AUTOMATED_PROMPT_RE.test(clean)) return true;
+  if (clean.length > 360) return true;
+  return false;
+}
 
 function localDateKey(date = new Date()) {
   const y = date.getFullYear();
@@ -78,7 +89,7 @@ export function extractSessionSignals(sessionSnapshots = [], { maxProposals = 24
     for (const turn of turns) {
       const text = userTextFromTurn(turn);
       const failed = Boolean(turn?.error || ['failed', 'errored', 'interrupted'].includes(turn?.status));
-      if (text) {
+      if (text && !isAutomatedOrPastedPrompt(text)) {
         const norm = normalizePrompt(text);
         if (norm.length >= 4 && norm.length <= 160) {
           const hit = phraseHits.get(norm) || { count: 0, sample: clip(text, 140), sessions: new Set() };
@@ -95,7 +106,9 @@ export function extractSessionSignals(sessionSnapshots = [], { maxProposals = 24
           if (hit.samples.length < 3) hit.samples.push(clip(text, 120));
           workflowHits.set(key, hit);
         }
-        if ((CORRECTION_RE.test(text) || previousFailed) && norm.length >= 4) {
+        const isSkillReRun = SKILL_INVOCATION_RE.test(text) && !STRONG_CORRECTION_RE.test(text);
+        const isCorrection = !isSkillReRun && (CORRECTION_RE.test(text) || (previousFailed && norm.length >= 8));
+        if (isCorrection && norm.length >= 4) {
           const key = `${sessionName}:${norm.slice(0, 60)}`;
           if (!seenCorrections.has(key)) {
             seenCorrections.add(key);
