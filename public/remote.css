@@ -192,9 +192,9 @@ a.header-button { text-decoration: none; }
 .reply-code-copy[data-copy-state="success"] { color: var(--ok, #34d399); border-color: currentColor; }
 .reply-code-copy[data-copy-state="error"] { color: var(--danger, #f87171); border-color: currentColor; }
 .formatted-reply .reply-code-block pre { margin: 0; border: 0; border-radius: 0; background: transparent; }
-.switch-dialog { width: min(500px, calc(100vw - 30px)); padding: 18px 20px; }
-.switch-dialog .sheet-head { padding: 0 0 12px; }
-.switch-dialog .sheet-head form { padding: 0; }
+.sheet.switch-dialog { width: min(500px, calc(100vw - 30px)); padding: 18px 20px; }
+.sheet.switch-dialog .sheet-head { padding: 0 0 12px; }
+.sheet.switch-dialog .sheet-head form { padding: 0; }
 .switch-search { margin-bottom: 10px; }
 .switch-search input { width: 100%; height: 42px; padding: 0 12px; border: 1px solid var(--line-strong); border-radius: 9px; background: var(--raised); color: var(--ink); font-size: 14px; }
 .switch-list { max-height: min(440px, 60vh); overflow-y: auto; display: flex; flex-direction: column; gap: 4px; }
@@ -690,8 +690,8 @@ a.header-button { text-decoration: none; }
     pointer-events: none;
   }
   .sheet form { padding: 20px; }
-  .switch-dialog { padding: 18px 18px max(18px, env(safe-area-inset-bottom)); }
-  .switch-dialog .sheet-head form { padding: 0; }
+  .sheet.switch-dialog { padding: 18px 18px max(18px, env(safe-area-inset-bottom)); }
+  .sheet.switch-dialog .sheet-head form { padding: 0; }
 }
 
 @keyframes sheetSlideUp {
