@@ -10,7 +10,7 @@
    - 优先级 1：**Frontmatter `section:`**（文档头声明 `section: arch|adr|spec|idea|ops|core|journal`，精准覆盖单篇）。
    - 优先级 2：**黑板外部映射 `sectionMap`**（保存在 `~/.codeck/blackboards.json`，按相对路径或目录前缀映射到标准栏目，**零修改业务仓库 Git**，老项目无需挪动任何现有 `docs/`、`journal/`、`.plan/` 文件）。
    - 优先级 3：**标准目录自动识别**（根目录宪法文件归 `core`，自动识别 `spec/{core,arch,adr,spec,idea,ops}`、`spec/content/<sec>/`、`docs/<sec>/`、`journal/`、`.plan/`；未映射的老目录保留在标准栏目之后）。
-   - 新项目可选执行 `codeck blackboard init <DIR> --mount` 一键生成四段式 `AGENTS.md` 与六栏目骨架（严格不覆盖任何既有文件）。
+   - Codeck 本身坚持**严格只读挂载、不向用户仓库写文件**；新项目如需初始化 `AGENTS.md` 与六栏目骨架，使用 `plan-skill` 的 `scripts/plan.py bootstrap <DIR>` 后再用 `codeck blackboard add` 挂载。
 3. **五层纵深安全边界**
    - **双层不透明源沙盒防 XSS**：外层文档站壳锁定 `script-src 'nonce-...'` 且绝不拼接 Markdown HTML；正文帧 `/blackboards/:id/content` 运行在 `sandbox allow-scripts` 不透明源（`connect-src 'none'`、`img-src data: blob:`），无法访问父页 DOM/Cookie/API，也不能通过外链图片回传数据。
    - **严格只读与敏感文件硬屏蔽**：所有目录和文件经 `fs.realpath()` 根目录隔离，强制屏蔽 `.env* / *.pem / *.key / id_rsa* / secrets.* / credentials.json / client.json` 等凭据文件；批注存于 `~/.codeck/blackboards.json`，绝不污染业务 Git 仓库。
@@ -29,9 +29,6 @@ codeck blackboard list
 
 # 老项目零侵入映射六栏目（只写入 ~/.codeck/blackboards.json，不改动业务仓库）
 codeck blackboard update bb-codeck --section-map /tmp/section-map.json
-
-# 新项目可选一键初始化四段式 AGENTS.md + 六栏目骨架（绝不覆盖已有文件，可顺带 --mount 挂载）
-codeck blackboard init /path/to/new-project --name "MyProject" --mount
 
 # 查看文档树、读取单篇文档、输出 llms.txt 索引或生成交接锚点
 codeck blackboard tree bb-codeck

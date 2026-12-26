@@ -5,7 +5,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import express from 'express';
-import { createBlackboardStore, initBlackboardScaffold, mountBlackboardRoutes } from '../src/blackboards.js';
+import { createBlackboardStore, mountBlackboardRoutes } from '../src/blackboards.js';
 import { createPageStore } from '../src/published-pages.js';
 import { createControlPlane } from '../src/control-plane.js';
 import { AlwaysOnStore } from '../src/always-on-store.js';
@@ -539,7 +539,7 @@ test('Built-in Docs Site enforces 5-layer security (secret blocklist, dual sandb
   assert.match(siteHtml, /id="sectionPills"/, 'Docs Site shell must render section filter pills container');
 });
 
-test('Blackboard 3-layer 6-section classification (frontmatter > sectionMap > standard dirs), semantic llms.txt, CLI update, and non-overwriting scaffold init', async (t) => {
+test('Blackboard 3-layer 6-section classification (frontmatter > sectionMap > standard dirs), semantic llms.txt, and CLI update', async (t) => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'codeck-bb-sections-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
 
@@ -628,32 +628,4 @@ test('Blackboard 3-layer 6-section classification (frontmatter > sectionMap > st
   assert.match(llms, /## arch · 架构\n> 系统现在长什么样/);
   assert.match(llms, /\[accepted\]/);
   assert.match(llms, /\[active\]/);
-
-  // 2. Optional scaffold init strictly preserves pre-existing files & mounts cleanly via CLI
-  const freshRepo = path.join(root, 'fresh-proj');
-  await fs.mkdir(freshRepo, { recursive: true });
-  const existingAgents = '# Existing Custom AGENTS — DO NOT OVERWRITE\n';
-  await fs.writeFile(path.join(freshRepo, 'AGENTS.md'), existingAgents);
-
-  const initRes = await runCodeck(
-    ['blackboard', 'init', freshRepo, '--name', 'FreshProj', '--mount', '--desc', '全新六栏目项目'],
-    { url: base },
-    { request: reqShim },
-  );
-  assert.equal(initRes.initializedBlackboard, true);
-  assert.deepEqual(initRes.skipped, ['AGENTS.md'], 'pre-existing AGENTS.md must never be overwritten');
-  assert.equal(initRes.created.length, 6, 'all 6 canonical section starter files must be created');
-  assert.equal(await fs.readFile(path.join(freshRepo, 'AGENTS.md'), 'utf8'), existingAgents);
-  assert.equal(initRes.mounted?.id, 'bb-freshproj');
-  assert.match(formatClientResult(initRes), /已初始化 Spec-Anchored 黑板骨架：FreshProj/);
-  assert.match(formatClientResult(initRes), /已挂载黑板：bb-freshproj/);
-
-  // Re-running initBlackboardScaffold is 100% idempotent (0 created, 7 skipped)
-  const secondInit = await initBlackboardScaffold(freshRepo, { name: 'FreshProj' });
-  assert.equal(secondInit.created.length, 0);
-  assert.equal(secondInit.skipped.length, 7);
-
-  // Mounted fresh project immediately groups into all 6 canonical sections
-  const freshTree = await store.tree(initRes.mounted.id);
-  assert.deepEqual(freshTree.groups.map((g) => g.sectionKey), ['core', 'arch', 'adr', 'spec', 'idea', 'ops']);
 });
