@@ -37,7 +37,7 @@ import { latestAgentOutputText, writeAgentOutputToClipboard } from './remote-cop
 import { bindOutputHistory } from './terminal-output-history.js?v=1';
 import { acceptStreamCursor, acceptStreamFrame } from './stream-state.js?v=3';
 import { applySnapshotPatch } from './snapshot-patch.js?v=2';
-import { sessionsRenderSignature } from './session-render.js?v=1';
+import { sessionsRenderSignature } from './session-render.js?v=2';
 import { endsTerminalHandoff, terminalComposerKeyAction, terminalDraftForHandoff, terminalDraftForSend } from './terminal-compose.js?v=7';
 import { hideSharedCodexBackgroundFooter } from './terminal-output.js?v=1';
 import {

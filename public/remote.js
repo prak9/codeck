@@ -9,7 +9,7 @@ import { CONTINUE_PROMPT } from './continue-prompt.js?v=3';
 import { bindTerminalHeartbeat } from './terminal-heartbeat.js?v=3';
 import { clipboardFiles } from './clipboard-files.js?v=1';
 import { createRemoteImages } from './remote-images.js?v=2';
-import { renderReplyMarkdown } from './remote-markdown.js?v=2';
+import { renderReplyMarkdown } from './remote-markdown.js?v=3';
 import {
   agentActivityText,
   applyAcceptedUserMessage,
@@ -31,8 +31,9 @@ import {
   turnErrorText,
   userMessageDeliveryBaseline,
   userMessageText,
-} from './agent-model.js?v=59';
+} from './agent-model.js?v=60';
 import { reconcileChildOrder } from './keyed-children.js?v=1';
+import { remoteThreadRenderFields, sessionsRenderSignature } from './session-render.js?v=2';
 import { composerControlState, composerSubmitAction, createComposerRequestGate, draftAfterSuccessfulSend, sessionStatusAfterSend } from './remote-composer.js?v=7';
 import { attachmentMessage, validateAttachmentSelection } from './remote-attachments.js?v=2';
 import { deliveryAttemptKey, prepareDeliveryAttempt, shouldKeepDeliveryAttempt, dismissedDeliveryIds, rememberDismissedDeliveries, withoutDismissedDeliveries } from './remote-delivery.js?v=6';
@@ -1410,12 +1411,48 @@ function applySessionVisibility(hiddenPrefixes, folderPrefixes) {
   renderThreadList();
 }
 
+let threadListRenderSignature = null;
+
+function threadProgressSummary(thread) {
+  const checkpoint = thread?.tmux?.checkpoint;
+  const decision = !checkpoint?.stale && checkpoint?.progress?.needsUser;
+  if (decision) return `D:${decision}`;
+  const label = checkpointLabel(checkpoint);
+  return label ? `C:${label}` : '';
+}
+
+function computeThreadListSignature(visible, hiddenCount, query) {
+  return sessionsRenderSignature(visible, {
+    row: (thread) => remoteThreadRenderFields(thread, {
+      status: threadExecutionState,
+      timeLabel: timeAgo,
+      summary: threadProgressSummary,
+      active: isThreadActive,
+    }),
+    extra: [
+      String(hiddenCount),
+      query,
+      String(state.sessionClosePending),
+      state.expandedSessionFolders.join('\u001f'),
+      state.folderSessionPrefixes.join('\u001f'),
+      state.hiddenSessionPrefixes.join('\u001f'),
+    ].join('\u0001'),
+  });
+}
+
 function setSessionFolderOpen(prefix, open) {
   if (state.expandedSessionFolders.includes(prefix) === open) return;
   state.expandedSessionFolders = saveExpandedSessionFolders(
     localStorage,
     setSessionFolderExpanded(state.expandedSessionFolders, prefix, open),
   );
+  // The live <details> node already reflects this toggle; refresh the signature so
+  // the next 750ms snapshot does not tear down the sidebar DOM unnecessarily.
+  if (threadListRenderSignature !== null) {
+    const { visible: rawVisible, hidden } = sessionVisibilityPartition();
+    const visible = sortSessionsStable(rawVisible, (thread) => thread.tmux?.name || thread.name || thread.id);
+    threadListRenderSignature = computeThreadListSignature(visible, hidden.length, $('#sessionSearch')?.value || '');
+  }
 }
 
 function threadListEmpty(hiddenCount) {
@@ -1476,10 +1513,18 @@ function threadRow(thread, index) {
     presence,
   );
   if (tmux.available === false) button.title = '已连接终端，可直接参与';
+  const currentListedThread = () => state.threads?.find((candidate) => (
+    candidate.id === thread.id
+    && candidate.provider === thread.provider
+    && (candidate.tmux?.name || '') === (thread.tmux?.name || '')
+    && (candidate.tmux?.createdAt || 0) === (thread.tmux?.createdAt || 0)
+  )) || thread;
   button.addEventListener('click', async () => {
+    const current = currentListedThread();
+    const currentTmux = current.tmux || {};
     if (workstation?.visible()) await workstation.close();
-    if (tmux.checkpoint?.attention?.id) fetch(`/api/sessions/${encodeURIComponent(tmux.name)}/attention/read`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}` }, body: JSON.stringify({ id: tmux.checkpoint.attention.id }) }).catch(() => {});
-    openListedThread(thread).catch((error) => setLiveMessage(error.message));
+    if (currentTmux.checkpoint?.attention?.id) fetch(`/api/sessions/${encodeURIComponent(currentTmux.name)}/attention/read`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}` }, body: JSON.stringify({ id: currentTmux.checkpoint.attention.id }) }).catch(() => {});
+    openListedThread(current).catch((error) => setLiveMessage(error.message));
   });
   if (!summary) return button;
   const entry = element('div', 'thread-entry has-progress');
@@ -1491,10 +1536,12 @@ function threadRow(thread, index) {
   progress.title = decision ? `查看 ${title} 的待回答问题：${decision}` : `查看 ${title} 的进度便签`;
   progress.setAttribute('aria-label', progress.title);
   progress.addEventListener('click', async () => {
+    const current = currentListedThread();
+    const currentTmux = current.tmux || {};
     if (workstation?.visible()) await workstation.close();
-    openListedThread(thread).then(() => {
-      if (state.provider === thread.provider && state.thread?.id === thread.id
-        && state.thread.tmux?.name === tmux.name && state.thread.tmux?.createdAt === tmux.createdAt) {
+    openListedThread(current).then(() => {
+      if (state.provider === current.provider && state.thread?.id === current.id
+        && state.thread.tmux?.name === currentTmux.name && state.thread.tmux?.createdAt === currentTmux.createdAt) {
         const details = $('#sessionProgress details'); if (details) details.open = true;
         if (!$('#progressDialog').open) $('#progressDialog').showModal();
       }
@@ -1537,7 +1584,7 @@ function threadFolder(entry, indexByThread) {
 
 $('#sessionSearch').addEventListener('input', () => renderThreadList());
 
-function renderThreadList() {
+function renderThreadList({ force = false } = {}) {
   workfilesPanel?.sync();
   alwaysOnPanel?.sync();
   workstation?.sync();
@@ -1553,22 +1600,25 @@ function renderThreadList() {
     },
   });
   const list = $('#threadList');
+  const { visible: rawVisible, hidden } = sessionVisibilityPartition();
+  const visible = sortSessionsStable(rawVisible, (thread) => thread.tmux?.name || thread.name || thread.id);
+  syncSessionVisibilityButton(hidden.length);
+  if ($('#sessionVisibilityDialog').open) updateSessionVisibilitySummary();
+  const query = $('#sessionSearch')?.value || '';
+  const signature = computeThreadListSignature(visible, hidden.length, query);
+  if (!force && signature === threadListRenderSignature) return;
+  threadListRenderSignature = signature;
   const scrollTop = list.scrollTop;
   const focusedThread = document.activeElement?.closest?.('[data-thread-id]');
   const focusedThreadId = focusedThread?.dataset.threadId;
   const focusedTmuxSession = focusedThread?.dataset.tmuxSession;
   const focusedProgress = Boolean(document.activeElement?.closest?.('.thread-progress-button'));
   const focusedFolder = document.activeElement?.closest?.('[data-session-folder]')?.dataset.sessionFolder;
-  const { visible: rawVisible, hidden } = sessionVisibilityPartition();
-  const visible = sortSessionsStable(rawVisible, (thread) => thread.tmux?.name || thread.name || thread.id);
-  syncSessionVisibilityButton(hidden.length);
-  if ($('#sessionVisibilityDialog').open) updateSessionVisibilitySummary();
   if (!visible.length) {
     list.replaceChildren(threadListEmpty(hidden.length));
     return;
   }
   const indexByThread = new Map(visible.map((thread, index) => [thread, index]));
-  const query = $('#sessionSearch')?.value || '';
   const matches = filterSessionNames(visible, query, thread => thread.tmux?.name || thread.name || thread.preview);
   if (!matches.length) {
     list.textContent = '没有匹配的会话，请更换关键词';
@@ -1632,11 +1682,49 @@ function clippedText(value, limit = 80_000) {
   return `${text.slice(0, limit)}\n\n… 内容过长，已在手机界面截断 …`;
 }
 
+function updateToolCard(details, { id, icon, title, body, status, className = '' }) {
+  const nextClass = `tool-card ${className}`.trim();
+  if (details.className !== nextClass) details.className = nextClass;
+  const nextId = id || '';
+  if (details.dataset.itemId !== nextId) details.dataset.itemId = nextId;
+  const iconNode = details.querySelector(':scope > summary > .tool-icon');
+  const titleNode = details.querySelector(':scope > summary > .tool-title');
+  const statusNode = details.querySelector(':scope > summary > .tool-status');
+  const nextTitle = title || 'Agent 操作';
+  const nextStatusClass = `tool-status ${status === 'inProgress' ? 'running' : status === 'failed' ? 'failed' : ''}`.trim();
+  const nextStatusText = statusText(status);
+  if (iconNode && iconNode.textContent !== icon) iconNode.textContent = icon;
+  if (titleNode && titleNode.textContent !== nextTitle) titleNode.textContent = nextTitle;
+  if (statusNode) {
+    if (statusNode.className !== nextStatusClass) statusNode.className = nextStatusClass;
+    if (statusNode.textContent !== nextStatusText) statusNode.textContent = nextStatusText;
+  }
+  const nextBody = body ? clippedText(body) : '';
+  const bodyNode = details.querySelector(':scope > pre.tool-body');
+  if (nextBody) {
+    if (bodyNode) {
+      if (bodyNode.textContent !== nextBody) {
+        const atBottom = bodyNode.scrollHeight - bodyNode.clientHeight - bodyNode.scrollTop < 24;
+        const prevTop = bodyNode.scrollTop;
+        const prevLeft = bodyNode.scrollLeft;
+        bodyNode.textContent = nextBody;
+        bodyNode.scrollLeft = prevLeft;
+        bodyNode.scrollTop = atBottom ? bodyNode.scrollHeight : prevTop;
+      }
+    } else {
+      details.append(element('pre', 'tool-body', nextBody));
+    }
+  } else if (bodyNode) {
+    bodyNode.remove();
+  }
+  return details;
+}
+
 function toolCard({ id, icon, title, body, status, className = '' }) {
   const details = element('details', `tool-card ${className}`.trim());
   details.dataset.itemId = id || '';
   const summary = element('summary');
-  const statusNode = element('span', `tool-status ${status === 'inProgress' ? 'running' : status === 'failed' ? 'failed' : ''}`, statusText(status));
+  const statusNode = element('span', `tool-status ${status === 'inProgress' ? 'running' : status === 'failed' ? 'failed' : ''}`.trim(), statusText(status));
   summary.append(element('span', 'tool-icon', icon), element('span', 'tool-title', title || 'Agent 操作'), statusNode);
   details.append(summary);
   if (body) details.append(element('pre', 'tool-body', clippedText(body)));
@@ -2035,6 +2123,13 @@ function imageRenderer() {
 
 function displayReply(node, item) {
   const text = item.text?.includes('codeck-autonomy') ? autonomyDisplayText(item.text) : item.text || '';
+  const imagesKey = item.codeckImages?.length ? JSON.stringify(item.codeckImages) : '';
+  if (node._replyFormat === state.replyFormat && node._replyText === text && node._replyImagesKey === imagesKey) {
+    return;
+  }
+  node._replyFormat = state.replyFormat;
+  node._replyText = text;
+  node._replyImagesKey = imagesKey;
   node.classList.toggle('formatted-reply', state.replyFormat === 'formatted');
   if (state.replyFormat === 'formatted') {
     renderReplyMarkdown(node, text, item.codeckImages, ref => imageRenderer().figure(ref));
@@ -2059,6 +2154,41 @@ function changeReplyFormat(format) {
   if (bottom) setTranscriptScrollTop(transcript, transcript.scrollHeight);
   else if (anchor) setTranscriptScrollTop(transcript, transcript.scrollTop + (anchor.getBoundingClientRect().top - top));
   syncTranscriptLatestButton();
+}
+
+function toolCardSpec(item) {
+  if (item.type === 'reasoning') {
+    const summary = Array.isArray(item.summary) ? item.summary.join('\n') : item.summary || item.text || '';
+    return { id: item.id, icon: '◌', title: '思考过程', body: summary, status: item.status || 'completed', className: 'reasoning-card' };
+  }
+  if (item.type === 'commandExecution') {
+    const command = Array.isArray(item.command) ? item.command.join(' ') : item.command || item.actions?.map((action) => action.command).filter(Boolean).join('\n') || '运行命令';
+    const body = [command, item.aggregatedOutput || item.output || ''].filter(Boolean).join('\n\n');
+    return { id: item.id, icon: '$_', title: command, body, status: item.status };
+  }
+  if (item.type === 'fileChange') {
+    const paths = (item.changes || []).map((change) => change.path || change.file || '').filter(Boolean);
+    const title = paths.length ? `修改 ${paths.length} 个文件` : '修改文件';
+    return { id: item.id, icon: '±', title, body: safeJson(item.changes || item.patch || item.diff), status: item.status, className: 'file-card' };
+  }
+  if (item.type === 'mcpToolCall' || item.type === 'dynamicToolCall') {
+    const name = item.tool || item.name || item.server || '工具调用';
+    const body = [safeJson(item.arguments || item.input), safeJson(item.result || item.output || item.error)].filter(Boolean).join('\n\n');
+    return { id: item.id, icon: '◇', title: name, body, status: item.status };
+  }
+  if (item.type === 'webSearch') {
+    return { id: item.id, icon: '◎', title: item.query || '搜索网页', body: safeJson(item), status: item.status || 'completed' };
+  }
+  if (item.type === 'plan') {
+    return { id: item.id, icon: '≡', title: '执行计划', body: item.text || safeJson(item.items || item), status: item.status || 'completed' };
+  }
+  if (item.type === 'collabAgentToolCall') {
+    return { id: item.id, icon: '↗', title: item.tool || '子 Agent', body: safeJson(item), status: item.status };
+  }
+  if (['agentError', 'userMessage', 'agentMessage', 'terminalOutput'].includes(item.type) || item.codeckImages?.length) {
+    return null;
+  }
+  return { id: item.id, icon: '·', title: item.type || 'Agent 事件', body: safeJson(item), status: item.status || 'completed' };
 }
 
 function itemNode(item, turn) {
@@ -2102,10 +2232,6 @@ function itemNode(item, turn) {
     for (const ref of item.codeckImages) node.append(imageRenderer().figure(ref));
     return node;
   }
-  if (item.type === 'reasoning') {
-    const summary = Array.isArray(item.summary) ? item.summary.join('\n') : item.summary || item.text || '';
-    return toolCard({ id: item.id, icon: '◌', title: '思考过程', body: summary, status: item.status || 'completed', className: 'reasoning-card' });
-  }
   if (item.type === 'terminalOutput') {
     const node = element('div', 'terminal-checkpoint');
     const output = element('pre', 'terminal-live-output', item.text || '');
@@ -2114,31 +2240,53 @@ function itemNode(item, turn) {
     node.append(element('div', 'terminal-checkpoint-label', '打断前的终端输出'), output);
     return node;
   }
-  if (item.type === 'commandExecution') {
-    const command = Array.isArray(item.command) ? item.command.join(' ') : item.command || item.actions?.map((action) => action.command).filter(Boolean).join('\n') || '运行命令';
-    const body = [command, item.aggregatedOutput || item.output || ''].filter(Boolean).join('\n\n');
-    return toolCard({ id: item.id, icon: '$_', title: command, body, status: item.status });
+  return toolCard(toolCardSpec(item));
+}
+
+function reconcileItemNode(existing, item, turn, agyStatus, itemKey) {
+  const isStreaming = turn.status === 'inProgress' && item === turn.items.at(-1);
+  if (existing && existing._codeckItem === item) {
+    if (item.type === 'agentMessage') {
+      existing.classList.toggle('streaming', isStreaming);
+      return existing;
+    }
+    if (item.type !== 'userMessage' || !item.delivery || existing._codeckAgyStatus === agyStatus) {
+      return existing;
+    }
   }
-  if (item.type === 'fileChange') {
-    const paths = (item.changes || []).map((change) => change.path || change.file || '').filter(Boolean);
-    const title = paths.length ? `修改 ${paths.length} 个文件` : '修改文件';
-    return toolCard({ id: item.id, icon: '±', title, body: safeJson(item.changes || item.patch || item.diff), status: item.status, className: 'file-card' });
+  if (existing && existing._codeckItemType === item.type) {
+    if (item.type === 'agentMessage' && existing.classList?.contains('assistant-message')) {
+      existing._replyItem = item;
+      existing._codeckItem = item;
+      displayReply(existing, item);
+      existing.classList.toggle('streaming', isStreaming);
+      return existing;
+    }
+    const cardSpec = toolCardSpec(item);
+    if (cardSpec && existing.classList?.contains('tool-card')) {
+      updateToolCard(existing, cardSpec);
+      existing._codeckItem = item;
+      return existing;
+    }
+    if (item.type === 'terminalOutput' && existing.classList?.contains('terminal-checkpoint')) {
+      const output = existing.querySelector('.terminal-live-output');
+      const nextText = item.text || '';
+      if (output && output.textContent !== nextText) output.textContent = nextText;
+      existing._codeckItem = item;
+      return existing;
+    }
+    if (item.type === 'agentError' && existing.classList?.contains('turn-error')) {
+      if (existing.textContent !== item.text) existing.textContent = item.text;
+      existing._codeckItem = item;
+      return existing;
+    }
   }
-  if (item.type === 'mcpToolCall' || item.type === 'dynamicToolCall') {
-    const name = item.tool || item.name || item.server || '工具调用';
-    const body = [safeJson(item.arguments || item.input), safeJson(item.result || item.output || item.error)].filter(Boolean).join('\n\n');
-    return toolCard({ id: item.id, icon: '◇', title: name, body, status: item.status });
-  }
-  if (item.type === 'webSearch') {
-    return toolCard({ id: item.id, icon: '◎', title: item.query || '搜索网页', body: safeJson(item), status: item.status || 'completed' });
-  }
-  if (item.type === 'plan') {
-    return toolCard({ id: item.id, icon: '≡', title: '执行计划', body: item.text || safeJson(item.items || item), status: item.status || 'completed' });
-  }
-  if (item.type === 'collabAgentToolCall') {
-    return toolCard({ id: item.id, icon: '↗', title: item.tool || '子 Agent', body: safeJson(item), status: item.status });
-  }
-  return toolCard({ id: item.id, icon: '·', title: item.type || 'Agent 事件', body: safeJson(item), status: item.status || 'completed' });
+  const fresh = itemNode(item, turn);
+  fresh._codeckItemKey = itemKey;
+  fresh._codeckItemType = item.type;
+  fresh._codeckItem = item;
+  fresh._codeckAgyStatus = agyStatus;
+  return fresh;
 }
 
 async function dismissDelivery(target, deliveryId, button) {
@@ -2156,13 +2304,16 @@ async function dismissDelivery(target, deliveryId, button) {
 
 function agentOutputActions(text, label = '复制本轮模型输出', caption = '复制输出') {
   const actions = element('div', 'agent-message-actions');
+  actions._copyText = text;
+  actions._copyCaption = caption;
   const button = element('button', 'message-copy-button', caption);
   button.type = 'button';
   button.setAttribute('aria-label', label);
   button.addEventListener('click', async () => {
     button.disabled = true;
     try {
-      await writeAgentOutputToClipboard(typeof text === 'function' ? text() : text);
+      const currentText = actions._copyText;
+      await writeAgentOutputToClipboard(typeof currentText === 'function' ? currentText() : currentText);
       button.dataset.copyState = 'success';
       button.textContent = '已复制';
       setLiveMessage('已复制模型输出');
@@ -2175,42 +2326,128 @@ function agentOutputActions(text, label = '复制本轮模型输出', caption = 
       if (!button.isConnected) return;
       button.disabled = false;
       delete button.dataset.copyState;
-      button.textContent = caption;
+      button.textContent = actions._copyCaption;
     }, 1_600);
   });
   actions.append(button);
   return actions;
 }
 
-function renderTurn(turn) {
-  const section = element('section', 'turn');
+function syncAgentOutputActions(existing, text, label = '复制本轮模型输出', caption = '复制输出') {
+  existing._copyText = text;
+  existing._copyCaption = caption;
+  const button = existing.querySelector('.message-copy-button');
+  if (button) {
+    button.setAttribute('aria-label', label);
+    if (!button.dataset.copyState && button.textContent !== caption) button.textContent = caption;
+  }
+  return existing;
+}
+
+function syncTurnFoot(existing, turn) {
+  const duration = Number.isFinite(turn.durationMs) ? ` · ${Math.max(.1, turn.durationMs / 1000).toFixed(1)} 秒` : '';
+  const footKey = turn.status === 'inProgress' ? 'inProgress' : `${turnStatusLabel(turn.status)}${duration}`;
+  if (existing && existing._codeckFootKey === footKey) return existing;
+  const foot = existing || element('div', 'turn-foot');
+  foot._codeckTurnPart = 'foot';
+  foot._codeckFootKey = footKey;
+  if (turn.status === 'inProgress') {
+    foot.replaceChildren(element('span', 'spinner'), element('span', 'working', '正在处理'));
+  } else {
+    foot.textContent = footKey;
+  }
+  return foot;
+}
+
+function turnImagesObserveKey(turn) {
+  if (state.providerCapabilities.get(state.provider)?.turnImages !== true) return '';
+  if (!['completed', 'interrupted', 'failed'].includes(turn.status) || turn.deliveryOnly) return '';
+  return JSON.stringify([
+    state.provider, state.thread?.id || '', turn.id || '', turn.status,
+    turn.completedAt || null, (turn.items || []).map((item) => item.id),
+  ]);
+}
+
+function reconcileTurnNode(section, turn, agyStatus = '', threadKey = '') {
   section.dataset.turnId = turn.id;
   section._codeckTurn = turn;
+  section._codeckAgyStatus = agyStatus;
+  section._codeckThreadKey = threadKey;
+  const existingItems = new Map();
+  const existingItemCopy = new Map();
+  let existingTurnError = null;
+  let existingTurnCopy = null;
+  let existingFoot = null;
+  const existingSupplements = [];
+  for (const child of section.children) {
+    if (child._codeckItemKey) existingItems.set(child._codeckItemKey, child);
+    else if (child._codeckCopyKey) existingItemCopy.set(child._codeckCopyKey, child);
+    else if (child._codeckTurnPart === 'error') existingTurnError = child;
+    else if (child._codeckTurnPart === 'turnCopy') existingTurnCopy = child;
+    else if (child._codeckTurnPart === 'foot') existingFoot = child;
+    else if (child.classList?.contains('remote-image-supplement') || child.classList?.contains('remote-image-retry')) {
+      existingSupplements.push(child);
+    }
+  }
+
+  const desired = [];
   const items = turn.items || [];
   const multiple = items.filter(item => item.type === 'agentMessage' && visibleOutput(item.text)).length > 1;
-  for (const item of items) {
-    section.append(itemNode(item, turn));
+  const usedItemKeys = new Set();
+  items.forEach((item, index) => {
+    const baseKey = item.id ? `id:${item.id}` : `idx:${item.type || 'item'}:${index}`;
+    const itemKey = usedItemKeys.has(baseKey) ? `${baseKey}#${index}` : baseKey;
+    usedItemKeys.add(itemKey);
+    const node = reconcileItemNode(existingItems.get(itemKey), item, turn, agyStatus, itemKey);
+    desired.push(node);
     if (multiple && item.type === 'agentMessage' && visibleOutput(item.text)) {
-      section.append(agentOutputActions(item.text, '复制这条模型输出'));
+      const copyKey = `copy:${itemKey}`;
+      const existingCopy = existingItemCopy.get(copyKey);
+      const actions = existingCopy
+        ? syncAgentOutputActions(existingCopy, item.text, '复制这条模型输出')
+        : agentOutputActions(item.text, '复制这条模型输出');
+      actions._codeckCopyKey = copyKey;
+      desired.push(actions);
     }
-  }
+  });
+
   const errorText = turnErrorText(turn.error);
-  if (errorText) section.append(element('div', 'turn-error', errorText));
-  const output = agentOutputText(turn);
-  if (output) section.append(agentOutputActions(output, '复制本轮模型输出', multiple ? '复制整轮' : '复制输出'));
-  if (!turn.deliveryOnly) {
-    const foot = element('div', 'turn-foot');
-    if (turn.status === 'inProgress') foot.append(element('span', 'spinner'), element('span', 'working', '正在处理'));
-    else {
-      const duration = Number.isFinite(turn.durationMs) ? ` · ${Math.max(.1, turn.durationMs / 1000).toFixed(1)} 秒` : '';
-      foot.textContent = `${turnStatusLabel(turn.status)}${duration}`;
-    }
-    section.append(foot);
+  if (errorText) {
+    const errNode = existingTurnError || element('div', 'turn-error', errorText);
+    errNode._codeckTurnPart = 'error';
+    if (errNode.textContent !== errorText) errNode.textContent = errorText;
+    desired.push(errNode);
   }
-  if (state.providerCapabilities.get(state.provider)?.turnImages === true) {
+  const output = agentOutputText(turn);
+  if (output) {
+    const caption = multiple ? '复制整轮' : '复制输出';
+    const turnCopy = existingTurnCopy
+      ? syncAgentOutputActions(existingTurnCopy, output, '复制本轮模型输出', caption)
+      : agentOutputActions(output, '复制本轮模型输出', caption);
+    turnCopy._codeckTurnPart = 'turnCopy';
+    desired.push(turnCopy);
+  }
+
+  const imagesKey = turnImagesObserveKey(turn);
+  if (imagesKey && section._codeckTurnImagesKey === imagesKey) {
+    desired.push(...existingSupplements);
+  }
+  if (!turn.deliveryOnly) {
+    desired.push(syncTurnFoot(existingFoot, turn));
+  }
+  reconcileChildOrder(section, desired);
+
+  if (imagesKey && section._codeckTurnImagesKey !== imagesKey) {
+    section._codeckTurnImagesKey = imagesKey;
     imageRenderer().observeTurn(section, { provider: state.provider, threadId: state.thread?.id, turn });
+  } else if (!imagesKey) {
+    section._codeckTurnImagesKey = '';
   }
   return section;
+}
+
+function renderTurn(turn, agyStatus = '', threadKey = '') {
+  return reconcileTurnNode(element('section', 'turn'), turn, agyStatus, threadKey);
 }
 
 function terminalActivityKey(content) {
@@ -2665,18 +2902,21 @@ function renderThread() {
   const followBottom = forceBottom || (!state.historyScrollPending && transcriptFollow.shouldFollow(transcript));
   const scrollRevision = transcriptScrollRevision;
   const scrollAnchor = !followBottom ? captureTranscriptAnchor(transcript, turnContainer) : null;
-  const openItems = new Set([...turnContainer.querySelectorAll('details[open]')].map((item) => item.dataset.itemId));
+  const threadKey = `${state.provider}:${state.thread?.id || ''}:${state.thread?.tmux?.name || ''}`;
+  const sameThread = turnContainer._codeckThreadKey === threadKey;
+  turnContainer._codeckThreadKey = threadKey;
+  const openItems = sameThread
+    ? new Set([...turnContainer.querySelectorAll('details[open]')].map((item) => item.dataset.itemId))
+    : new Set();
   $('#welcome').hidden = Boolean(state.thread);
   const existingTurnNodes = new Map([...turnContainer.children]
-    .filter((node) => node.dataset.turnId)
+    .filter((node) => node.dataset.turnId && node._codeckThreadKey === threadKey)
     .map((node) => [node.dataset.turnId, node]));
   const agyStatus = state.provider === 'agy' ? (state.thread?.tmux?.status || '') : '';
   const nodes = (state.thread?.turns || []).map((turn) => {
     const node = existingTurnNodes.get(turn.id);
     if (node?._codeckTurn === turn && (!turn.deliveryOnly || node._codeckAgyStatus === agyStatus)) return node;
-    const rendered = renderTurn(turn);
-    rendered._codeckAgyStatus = agyStatus;
-    return rendered;
+    return node ? reconcileTurnNode(node, turn, agyStatus, threadKey) : renderTurn(turn, agyStatus, threadKey);
   });
   // 首帧只带尾部若干轮 (打开 1.2MB 的会话原本要 73ms), 更早的按需再取。
   // 用显式按钮而不是滚动到顶自动加载: 后者要处理滚动位置补偿, 出错的方式更隐蔽。

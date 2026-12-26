@@ -33,37 +33,113 @@ export function normalizeReplyHref(raw) {
   }
 }
 
+function imageRefKey(ref) {
+  return JSON.stringify([ref?.url || '', ref?.alt || '', ref?.path || '']);
+}
+
+function blockSignature(node) {
+  return node.nodeType === 1 ? node.outerHTML : `#text:${node.nodeValue || ''}`;
+}
+
+function hydrateImageMarkers(root, images, makeFigure) {
+  if (!images?.length) return root;
+  if (root.nodeType === 1 && root.hasAttribute('data-codeck-image-idx')) {
+    const ref = images[Number(root.getAttribute('data-codeck-image-idx'))];
+    return ref ? makeFigure(ref) : root;
+  }
+  if (root.nodeType === 1) {
+    for (const marker of [...root.querySelectorAll('[data-codeck-image-idx]')]) {
+      const ref = images[Number(marker.getAttribute('data-codeck-image-idx'))];
+      if (ref) marker.replaceWith(makeFigure(ref));
+    }
+  }
+  return root;
+}
+
+function isPlainCodeBlock(el) {
+  return el?.nodeType === 1
+    && el.tagName === 'PRE'
+    && el.childNodes.length === 1
+    && el.firstChild?.nodeType === 1
+    && el.firstChild.tagName === 'CODE'
+    && el.firstChild.childElementCount === 0;
+}
+
 export function renderReplyMarkdown(node, text, images, makeFigure) {
-  node.innerHTML = markdown.render(text);
-  const links = [...node.querySelectorAll('a, [data-image-src]')];
+  const staging = document.createElement('div');
+  staging.innerHTML = markdown.render(text);
+  const links = [...staging.querySelectorAll('a, [data-image-src]')];
   if (images?.length) {
     const byTarget = new Map();
     for (const link of links) {
       const target = link.dataset.imageSrc ?? link.getAttribute('href');
       if (!byTarget.has(target)) byTarget.set(target, link);
     }
-    for (const ref of images) {
-      if (ref.end > text.length) continue;
+    images.forEach((ref, index) => {
+      if (ref.end > text.length) return;
       // The source may use a relative spelling (e.g. ~/plot.png), while ref.path is canonical.
       const inline = Number.isInteger(ref.start) && markdown.parseInline(text.slice(ref.start, ref.end), {})[0]?.children?.[0];
       const target = inline && (inline.attrGet('src') || inline.attrGet('href'));
       const placeholder = target && byTarget.get(target);
-      if (placeholder) placeholder.replaceWith(makeFigure(ref));
-      else node.append(makeFigure(ref));
-    }
+      const marker = document.createElement('span');
+      marker.setAttribute('data-codeck-image-idx', String(index));
+      marker.setAttribute('data-codeck-image-key', imageRefKey(ref));
+      if (placeholder) placeholder.replaceWith(marker);
+      else staging.append(marker);
+    });
   }
   for (const link of links) {
-    if (!node.contains(link)) continue;
+    if (!staging.contains(link)) continue;
     const safeHref = link.tagName === 'A' ? normalizeReplyHref(link.getAttribute('href') || '') : '';
     if (safeHref) {
       link.setAttribute('href', safeHref);
       link.target = '_blank'; link.rel = 'noopener noreferrer';
     } else link.replaceWith(...link.childNodes);
   }
-  for (const table of node.querySelectorAll('table')) {
+  for (const table of staging.querySelectorAll('table')) {
     const scroller = document.createElement('div');
     scroller.className = 'reply-table-scroll'; scroller.tabIndex = 0;
     scroller.setAttribute('role', 'region'); scroller.setAttribute('aria-label', '表格');
     table.replaceWith(scroller); scroller.append(table);
+  }
+
+  // Reconcile top-level blocks in place so streaming deltas never detach completed
+  // paragraphs, code blocks, tables, or loaded images above the active tail block.
+  const incoming = [...staging.childNodes];
+  const existing = [...node.childNodes];
+  let prefix = 0;
+  while (prefix < existing.length && prefix < incoming.length) {
+    if (existing[prefix]._codeckBlockHtml !== blockSignature(incoming[prefix])) break;
+    prefix += 1;
+  }
+
+  if (prefix < existing.length && prefix < incoming.length
+    && isPlainCodeBlock(existing[prefix]) && isPlainCodeBlock(incoming[prefix])
+    && existing[prefix].firstChild.className === incoming[prefix].firstChild.className) {
+    const nextSig = blockSignature(incoming[prefix]);
+    if (existing[prefix].firstChild.textContent !== incoming[prefix].firstChild.textContent) {
+      existing[prefix].firstChild.textContent = incoming[prefix].firstChild.textContent;
+    }
+    existing[prefix]._codeckBlockHtml = nextSig;
+    prefix += 1;
+  }
+
+  let prevTableScroll = null;
+  if (prefix < existing.length && prefix < incoming.length
+    && existing[prefix]?.nodeType === 1 && existing[prefix].classList?.contains('reply-table-scroll')
+    && incoming[prefix]?.nodeType === 1 && incoming[prefix].classList?.contains('reply-table-scroll')) {
+    prevTableScroll = { left: existing[prefix].scrollLeft, top: existing[prefix].scrollTop };
+  }
+
+  while (node.childNodes.length > prefix) node.lastChild.remove();
+  for (let i = prefix; i < incoming.length; i += 1) {
+    const rawSig = blockSignature(incoming[i]);
+    const hydrated = hydrateImageMarkers(incoming[i], images, makeFigure);
+    hydrated._codeckBlockHtml = rawSig;
+    node.append(hydrated);
+    if (i === prefix && prevTableScroll && hydrated.classList?.contains('reply-table-scroll')) {
+      hydrated.scrollLeft = prevTableScroll.left;
+      hydrated.scrollTop = prevTableScroll.top;
+    }
   }
 }

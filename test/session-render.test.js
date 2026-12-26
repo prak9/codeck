@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { sessionsRenderSignature } from '../public/session-render.js';
+import { remoteThreadRenderFields, sessionsRenderSignature } from '../public/session-render.js';
 
 const status = (s) => s?.status || 'done';
 const timeLabel = (t) => (Date.now() - t < 60_000 ? '刚刚' : `${Math.round((Date.now() - t) / 60_000)}分钟前`);
@@ -51,4 +51,45 @@ test('an agent kind change changes the icon and so the signature', () => {
   const a = [{ name: 'a', status: 'done', activityAt: now, agent: { kind: 'codex' } }];
   const b = [{ name: 'a', status: 'done', activityAt: now, agent: { kind: 'claude' } }];
   assert.notEqual(sign(a), sign(b));
+});
+
+test('remote thread sidebar signature ignores sub-second activity ticks and liveOutput churn', () => {
+  const now = Date.now();
+  const make = (overrides = {}) => ({
+    id: 't1',
+    provider: 'codex',
+    name: 'research',
+    preview: '',
+    readOnly: false,
+    tmux: {
+      name: 'research',
+      createdAt: 1000,
+      status: 'working',
+      activityAt: now - 1_000,
+      available: true,
+      liveOutput: 'frame 1',
+      checkpoint: null,
+      ...overrides.tmux,
+    },
+    ...overrides,
+  });
+  const signThreads = (threads, { activeId = 't1', extra = '' } = {}) => sessionsRenderSignature(threads, {
+    row: (thread) => remoteThreadRenderFields(thread, {
+      status: (item) => item.tmux?.status || 'done',
+      timeLabel,
+      summary: (item) => item.tmux?.checkpoint?.summary || '',
+      active: (item) => item.id === activeId,
+    }),
+    extra,
+  });
+
+  const a = make({ tmux: { activityAt: now - 1_000, liveOutput: 'line 1' } });
+  const b = make({ tmux: { activityAt: now - 2_000, liveOutput: 'line 1\nline 2' } });
+  assert.equal(signThreads([a]), signThreads([b]));
+
+  assert.notEqual(signThreads([a]), signThreads([make({ tmux: { status: 'done' } })]));
+  assert.notEqual(signThreads([a]), signThreads([make({ tmux: { activityAt: now - 180_000 } })]));
+  assert.notEqual(signThreads([a]), signThreads([make({ tmux: { checkpoint: { summary: '等你回答' } } })]));
+  assert.notEqual(signThreads([a], { activeId: 't1' }), signThreads([a], { activeId: 't2' }));
+  assert.notEqual(signThreads([a], { extra: '0|query1' }), signThreads([a], { extra: '0|query2' }));
 });

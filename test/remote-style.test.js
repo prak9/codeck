@@ -110,7 +110,7 @@ test('remote light theme uses the neutral floating surfaces from the supplied re
   assert.match(css, /:root\[data-theme="light"\] \.composer\s*\{[^}]*border-radius:\s*29px;[^}]*background:\s*#fff;[^}]*box-shadow:\s*0 12px 36px #00000012/s);
   assert.match(css, /:root\[data-theme="light"\] \.sheet\s*\{[^}]*background:\s*#fff;/s);
   assert.match(html, /\/remote\.css\?v=62/);
-  assert.match(html, /\/remote\.js\?v=226/);
+  assert.match(html, /\/remote\.js\?v=227/);
 });
 
 test('a closed mobile drawer cannot cast a shadow over the conversation', () => {
@@ -213,11 +213,20 @@ test('unchanged Agent transcript refreshes are reconciled without a full redraw'
   assert.match(remoteJs, /if \(reconciled === current\) return false/);
 });
 
-test('remote streaming reuses unchanged turn nodes instead of rebuilding the whole transcript', () => {
+test('remote streaming reuses unchanged turn nodes and reconciles active turns in place', () => {
   assert.match(remoteJs, /reconcileChildOrder/);
   assert.match(remoteJs, /existingTurnNodes/);
   assert.match(remoteJs, /node\?\._codeckTurn === turn/);
+  assert.match(remoteJs, /function reconcileTurnNode\(/);
+  assert.match(remoteJs, /function reconcileItemNode\(/);
+  assert.match(remoteJs, /function updateToolCard\(/);
   assert.doesNotMatch(remoteJs, /\$\('#turns'\)\.replaceChildren\(\.\.\.nodes\)/);
+});
+
+test('remote sidebar skips full DOM rebuilds when rendered thread signature is unchanged', () => {
+  assert.match(remoteJs, /sessionsRenderSignature/);
+  assert.match(remoteJs, /remoteThreadRenderFields/);
+  assert.match(remoteJs, /if \(!force && signature === threadListRenderSignature\) return;/);
 });
 
 test('pane-only thread frames update the existing terminal card without redrawing the transcript', () => {
@@ -321,7 +330,7 @@ test('an open Agent session has a labelled touch-sized progress shortcut above t
   assert.match(remoteJs, /const PROGRESS_PROMPT = AUTONOMY_PROGRESS_PROMPT/);
   assert.match(remoteJs, /progressButton'\)\.addEventListener\('click', askProgress\)/);
   assert.match(html, /remote\.css\?v=62/);
-  assert.match(html, /remote\.js\?v=226/);
+  assert.match(html, /remote\.js\?v=227/);
 });
 
 test('the load-earlier control is styled', () => {

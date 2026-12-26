@@ -1388,3 +1388,36 @@ test('an AGY history-only refresh preserves its menu until the pane reports a ch
   assert.equal(reconcileAgentThreadRefresh(current, { ...history, nativeCommand: null }).nativeCommand, null);
   assert.equal(reconcileAgentThreadRefresh(current, { ...history, tmux: { name: 'other' } }).nativeCommand, undefined);
 });
+
+test('refreshing an in-progress turn preserves object identity for unchanged items', () => {
+  const current = normalizeAgentThread('codex', {
+    id: 't-stream',
+    turns: [{
+      id: 'turn-1',
+      status: 'inProgress',
+      items: [
+        { id: 'u1', type: 'userMessage', content: [{ type: 'text', text: 'Run checks' }] },
+        { id: 'a1', type: 'agentMessage', text: 'First paragraph.' },
+        { id: 'c1', type: 'commandExecution', command: 'npm test', aggregatedOutput: 'running...', status: 'inProgress' },
+      ],
+    }],
+  });
+  const refreshed = normalizeAgentThread('codex', {
+    id: 't-stream',
+    turns: [{
+      id: 'turn-1',
+      status: 'inProgress',
+      items: [
+        { id: 'u1', type: 'userMessage', content: [{ type: 'text', text: 'Run checks' }] },
+        { id: 'a1', type: 'agentMessage', text: 'First paragraph.' },
+        { id: 'c1', type: 'commandExecution', command: 'npm test', aggregatedOutput: 'running...\n10 passed', status: 'inProgress' },
+      ],
+    }],
+  });
+  const reconciled = reconcileAgentThreadRefresh(current, refreshed);
+  assert.notEqual(reconciled.turns[0], current.turns[0]);
+  assert.equal(reconciled.turns[0].items[0], current.turns[0].items[0], 'unchanged userMessage keeps reference');
+  assert.equal(reconciled.turns[0].items[1], current.turns[0].items[1], 'unchanged agentMessage keeps reference');
+  assert.notEqual(reconciled.turns[0].items[2], current.turns[0].items[2], 'updated commandExecution gets new reference');
+  assert.match(reconciled.turns[0].items[2].aggregatedOutput, /10 passed/);
+});

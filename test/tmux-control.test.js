@@ -65,3 +65,35 @@ test('TmuxControlChannel accelerates scroll and metadata commands on isolated re
   channel.close();
   assert.equal(channel.isAlive(), false);
 });
+
+test('TmuxControlChannel ignores child stderr so long sessions cannot stall on an unread pipe', async () => {
+  const { EventEmitter } = await import('node:events');
+  const { PassThrough } = await import('node:stream');
+  const spawns = [];
+  const channel = createTmuxControlChannel({
+    getSession: () => 'work',
+    spawnProcess: (cmd, args, options) => {
+      spawns.push({ cmd, args, options });
+      const proc = new EventEmitter();
+      proc.exitCode = null;
+      proc.killed = false;
+      proc.stdin = new PassThrough();
+      proc.stdout = new PassThrough();
+      proc.stderr = null;
+      proc.kill = () => { proc.killed = true; proc.exitCode = 0; };
+      proc.stdin.on('data', () => {
+        proc.stdout.write('%begin 1 1 1\nok\n%end 1 1 1\n');
+      });
+      return proc;
+    },
+    execFallback: async () => { throw new Error('unexpected fallback'); },
+  });
+  try {
+    const res = await channel.exec(['display-message', '-p', '-t', '=work:', '#{session_name}']);
+    assert.equal(res.stdout.trim(), 'ok');
+    assert.equal(spawns.length, 1);
+    assert.deepEqual(spawns[0].options.stdio, ['pipe', 'pipe', 'ignore']);
+  } finally {
+    channel.close();
+  }
+});

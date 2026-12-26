@@ -191,7 +191,8 @@ function mergeTurnItems(current, incoming, resolvedDeliveries = new Map(), incom
   const items = incomingItems.map((incomingItem) => {
     const currentItem = currentById.get(incomingItem.id)
       || currentById.get(deliveryByActualId.get(incomingItem.id));
-    return settleObservedItem(mergeObservedItem(currentItem, incomingItem), incoming?.status);
+    const settled = settleObservedItem(mergeObservedItem(currentItem, incomingItem), incoming?.status);
+    return currentItem && JSON.stringify(currentItem) === JSON.stringify(settled) ? currentItem : settled;
   });
 
   const resolvedId = (item) => resolvedDeliveries.get(item.id)?.id || item.id;

@@ -146,10 +146,11 @@ export function createTmuxControlChannel({
     try {
       proc = spawnProcess('tmux', [
         ...extraTmuxArgs, '-C', 'attach-session', '-f', 'no-output,ignore-size', '-t', `=${session}`,
-      ], { stdio: ['pipe', 'pipe', 'pipe'], env });
+      ], { stdio: ['pipe', 'pipe', 'ignore'], env });
     } catch {
       return null;
     }
+    proc.stderr?.resume?.();
     child = proc;
     lineBuffer = '';
     activeBlock = null;
