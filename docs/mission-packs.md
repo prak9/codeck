@@ -57,29 +57,31 @@ Codeck 核心仓库只提供通用的分层编排引擎（[`src/mission-loop.js`
 ## 常用命令
 
 ```bash
-# 查看当前实例已安装的 Mission Packs
-node /data/code/codeck/scripts/mission-runner.mjs --list
+# 查看当前实例已安装的 Mission Packs（已收口至统一 codeck CLI）
+codeck mission pack list
 
 # 只读预检（运行传感器与配置检查，零模型消耗、不写盘、不推 Inbox）
-node /data/code/codeck/scripts/mission-runner.mjs --pack <pack-id> --dry-run
+codeck mission pack run <pack-id> --dry-run
 
 # 运行指定模式（如零 LLM 消耗的哨兵模式）
-node /data/code/codeck/scripts/mission-runner.mjs --pack <pack-id> --mode guard
+codeck mission pack run <pack-id> --mode guard
 
 # 执行一轮完整闭环（自动排他锁 + 冷却退避）
-node /data/code/codeck/scripts/mission-runner.mjs --pack <pack-id>
+codeck mission pack run <pack-id>
 
 # 临时覆盖配置或适配器参数
-node /data/code/codeck/scripts/mission-runner.mjs --pack <pack-id> --force --opt skipReflect=true
+codeck mission pack run <pack-id> --force --opt skipReflect=true
 
 # 打印 Pack 附带的 SOUL.md 模板
-node /data/code/codeck/scripts/mission-runner.mjs --pack <pack-id> --print-soul
+codeck mission pack run <pack-id> --print-soul
 
 # 查看历史任务账本
 codeck mission list
 codeck mission list --escalated-only
 codeck mission show <mission-id>
 ```
+
+> 注：底层执行脚本 `node /data/code/codeck/scripts/mission-runner.mjs --pack <pack-id>` 继续保持 100% 兼容，供已有 cron 任务无痛沿用。
 
 ## 定时调度示例（按实例配置 Cron）
 

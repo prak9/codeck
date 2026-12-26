@@ -16,7 +16,7 @@ import { createHistorySearch } from '../src/history-search.js';
 import { mountHistoryRoutes } from '../src/history-routes.js';
 import { createConditionalTasks } from '../src/conditional-tasks.js';
 import { createCheckpoints } from '../src/session-checkpoints.js';
-import { runCodeck, loadClientConnection } from '../src/codeck-client.js';
+import { formatCliHelp, normalizeCliArgv, runCodeck, loadClientConnection } from '../src/codeck-client.js';
 import { AlwaysOnStore } from '../src/always-on-store.js';
 import { WorkstationStore } from '../src/workstation-store.js';
 import { mountWorkstationRoutes } from '../src/workstation-routes.js';
@@ -150,4 +150,60 @@ test('CLI refuses ignored options, unavailable agents, and never resends after a
     rpc: async () => { effects++; throw new Error('连接断开，操作结果待核实'); },
   }), /commandId: cli-.*未自动重发/);
   assert.equal(effects, 1);
+});
+
+test('unified CLI provides progressive domain help, routes consolidated subcommands, and proxies mission pack', async t => {
+  // 1. Progressive help hides legacy sprawl behind `help legacy` while documenting all 8 canonical domains
+  const mainHelp = formatCliHelp();
+  for (const domain of ['session', 'blackboard', 'context', 'page', 'inbox', 'bot', 'mission', 'health']) {
+    assert.match(mainHelp, new RegExp(`\\b${domain}\\b`));
+  }
+  assert.doesNotMatch(mainHelp, /codeck blueprint put/);
+  assert.match(mainHelp, /codeck help legacy/);
+  assert.match(formatCliHelp('legacy'), /codeck blueprint list/);
+  assert.match(formatCliHelp('bb'), /codeck bb review/);
+  assert.match(formatCliHelp('mission'), /codeck mission pack run/);
+
+  // 2. Consolidated subcommands normalize cleanly onto canonical handlers without duplicating logic
+  assert.deepEqual(normalizeCliArgv(['bb', 'list']), ['blackboard', 'list']);
+  assert.deepEqual(normalizeCliArgv(['session', 'workfiles', 'list', 'dev']), ['workfiles', 'list', 'dev']);
+  assert.deepEqual(normalizeCliArgv(['session', 'link', 'dev', '--repo', '/r', '--commit', 'abc']), ['history', 'link', 'dev', '--repo', '/r', '--commit', 'abc']);
+  assert.deepEqual(normalizeCliArgv(['context', 'read', 'hit-1']), ['history', 'context', 'hit-1']);
+  assert.deepEqual(normalizeCliArgv(['page', 'clipboard', 'list']), ['clipboard', 'list']);
+  assert.deepEqual(normalizeCliArgv(['inbox', 'review', 'list']), ['review', 'list']);
+  assert.deepEqual(normalizeCliArgv(['bot', 'telegram']), ['telegram', 'list']);
+  assert.deepEqual(normalizeCliArgv(['mission', 'council', 'list']), ['council', 'list']);
+
+  // Verify end-to-end runCodeck dispatch for consolidated routes
+  const calls = [];
+  const fakeReq = async (_c, endpoint, method = 'GET') => {
+    calls.push(`${method} ${endpoint}`);
+    return { ok: true };
+  };
+  await runCodeck(['bb', 'list'], {}, { request: fakeReq });
+  await runCodeck(['page', 'clipboard', 'list'], {}, { request: fakeReq });
+  await runCodeck(['bot', 'telegram'], {}, { request: fakeReq });
+  await runCodeck(['inbox', 'review', 'list'], {}, { request: fakeReq });
+  await runCodeck(['mission', 'council', 'list'], {}, { request: fakeReq });
+  await runCodeck(['context', 'read', 'r1'], {}, { request: fakeReq });
+  assert.deepEqual(calls, [
+    'GET /api/blackboards',
+    'GET /api/clipboards',
+    'GET /api/workstation/telegram',
+    'GET /api/nightly-reviews',
+    'GET /api/council',
+    'GET /api/history/context/r1',
+  ]);
+
+  // 3. Subprocess CLI progressive help & `codeck mission pack list` work cleanly without client.json
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'codeck-cli-packs-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const env = { ...process.env, CODECK_DATA_DIR: dir, CODECK_CLIENT_CONFIG: path.join(dir, 'missing.json') };
+
+  const helpOut = (await exec(process.execPath, ['scripts/codeck.mjs', 'session', '--help'], { env })).stdout;
+  assert.match(helpOut, /codeck session workfiles/);
+  const legacyOut = (await exec(process.execPath, ['scripts/codeck.mjs', 'help', 'legacy'], { env })).stdout;
+  assert.match(legacyOut, /codeck timer list/);
+  const packListOut = (await exec(process.execPath, ['scripts/codeck.mjs', 'mission', 'pack', 'list', '--json'], { env })).stdout;
+  assert.deepEqual(JSON.parse(packListOut), { packs: [] });
 });

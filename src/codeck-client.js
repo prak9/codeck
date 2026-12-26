@@ -35,87 +35,157 @@ async function inlineLocalMarkdownImages(markdownFile, markdown) {
   return Object.keys(images).length ? images : undefined;
 }
 
-export const CLI_HELP = `Codeck：复用现有服务、授权和会话
+export const CLI_GROUP_HELP = Object.freeze({
+  session: `codeck session — 原生 Agent 会话控制面（tmux + 进度便签 + 工作文件 + 提交关联）
   codeck session list
-  codeck session checkpoint NAME --file NOTE.txt | --record NOTE.json
-  codeck workfiles list NAME
-  codeck workfiles add NAME --record FILE.json
   codeck session read NAME
+  codeck session create NAME --provider codex|claude|agy|qodercli --cwd /project [--worktree /path]
   codeck session send NAME --file PROMPT.txt [--allow-agy]
-  codeck session create NAME --provider codex --cwd /project [--worktree /path/to/new-worktree]
+  codeck session checkpoint NAME (--file NOTE.txt | --record NOTE.json)
   codeck session handoff NAME [--to NEW_NAME] [--provider agy] [--fallback codex,claude] [--cwd /project] [--blackboard BB_ID] [--doc REL_PATH] [--note TEXT]
-  codeck health [--refresh]
-  codeck council list
-  codeck council show ID
-  codeck council run --title TITLE (--prompt TEXT | --file BRIEF.md) [--providers codex,claude,agy] [--cwd /project] [--publish] [--folder council] [--timeout SECONDS]
-  codeck mission list [--bot NAME_OR_ID] [--escalated-only]
-  codeck mission show ID
-  codeck mission run --title TITLE (--prompt TEXT | --file BRIEF.md) [--bot NAME_OR_ID] [--cwd /project] [--lead codex] [--worker codex] [--critic claude] [--max-rounds 2] [--escalation major_only|always_page|always_inbox] [--folder missions] [--timeout SECONDS] [--dry-run]
-  codeck telegram list
-  codeck bot list
-  codeck bot create NAME --session SESSION [--purpose TEXT] [--role lead|worker|critic] [--parent NAME_OR_ID] [--mission-file FILE.json]
-  codeck bot update NAME_OR_ID [--session SESSION] [--purpose TEXT] [--role lead|worker|critic] [--parent NAME_OR_ID|none] [--mission-file FILE.json]
-  codeck bot org NAME_OR_ID
-  codeck bot show NAME_OR_ID
-  codeck bot soul NAME_OR_ID [--file SOUL.md]
-  codeck bot soul-backups NAME_OR_ID
-  codeck bot bind-telegram NAME_OR_ID --telegram @USERNAME_OR_ID
-  codeck bot unbind-telegram NAME_OR_ID --telegram @USERNAME_OR_ID
-  codeck history search QUERY [--provider agy|codex|claude|qodercli]
-  codeck history context ID
-  codeck history link SESSION --repo /project --commit SHA
-  codeck context search QUERY [--scope all|history|blackboard|page|clipboard|soul] [--provider agy|codex|claude|qodercli] [--blackboard ID]
+  codeck session workfiles list NAME
+  codeck session workfiles add NAME --record FILE.json
+  codeck session link NAME --repo /project --commit SHA [--provider agy|codex|claude|qodercli]`,
+
+  blackboard: `codeck blackboard（简称 bb）— 项目公共黑板与内置文档站（严格只读用户仓库）
+  codeck bb list
+  codeck bb add NAME --root /project [--id bb-proj] [--docs AGENTS.md,docs,spec] [--desc TEXT] [--section-map FILE.json]
+  codeck bb update ID [--name NAME] [--docs AGENTS.md,docs,spec] [--desc TEXT] [--section-map FILE.json]
+  codeck bb remove ID
+  codeck bb tree ID
+  codeck bb read ID --path REL_PATH
+  codeck bb search ID --text QUERY
+  codeck bb llms ID
+  codeck bb anchor ID [--path REL_PATH] [--goal TEXT]
+  codeck bb note ID (--text TEXT | --file FILE) [--path REL_PATH]
+  codeck bb review ID [--path REL_PATH] [--provider codex|claude|agy] [--model MODEL] [--focus TEXT] [--diff] [--publish] [--folder NAME] [--timeout SECONDS]
+  codeck bb dispatch ID --session NAME [--path REL_PATH] [--note-id NOTE_ID] [--text INSTRUCTION]`,
+
+  context: `codeck context — 统一跨库白盒检索（对话历史 / 黑板 / Pages / 剪贴板 / Bot SOUL）
   codeck context overview
-  codeck task list
-  codeck task put ID --file TASK.json
-  codeck task remove ID
-  codeck timer list
-  codeck timer followup --in 30m --reason TEXT [--session NAME]
-  codeck timer pause ID
-  codeck timer resume ID
-  codeck timer remove ID
-  codeck memory list              (legacy Always-On 兼容层，新资料请用 blackboard / bot soul)
-  codeck memory read PATH
-  codeck memory write PATH --file CONTENT.md
-  codeck memory dream
-  codeck review list|run|show DATE|approve DATE --id P1 [--apply-soul]|reject DATE --id P1
-  codeck blueprint list
-  codeck blueprint get SLUG
-  codeck blueprint put SLUG --file BLUEPRINT.json
-  codeck blueprint dry-run SLUG
-  codeck entity timeline KEY
-  codeck proposal list
-  codeck proposal accept ID
-  codeck proposal reject ID
+  codeck context search QUERY [--scope all|history|blackboard|page|clipboard|soul] [--provider agy|codex|claude|qodercli] [--blackboard ID]
+  codeck context read RESULT_ID`,
+
+  page: `codeck page — 已发布只读页面与系统剪贴板
+  codeck page list [--folder NAME|/]
+  codeck page read ID
+  codeck page export ID [--out FILE.html]
+  codeck page publish FILE.md|FILE.html --title TITLE [--layout report] [--folder NAME|/] [--id ID | --source-key KEY] [--session NAME] [--revision VERSION] [--evidence RECORD.json]
+  codeck page share ID [--ttl 24h|7d|30d]
+  codeck page revoke ID
+  codeck page delete ID
+  codeck page cleanup [--folder NAME|/] [--older-than-days N] [--keep-latest N] [--dry-run]
+  codeck page clipboard list|get ID|add (--text TEXT|--file FILE) [--title TITLE] [--pinned]|update ID ...|delete ID`,
+
+  inbox: `codeck inbox — 统一待办、提案收件箱与夜间复盘审批
   codeck inbox list
   codeck inbox propose TITLE [--kind task|finding] [--summary TEXT] [--prompt TEXT | --file PROMPT.txt] [--evidence TEXT] [--url URL] [--source SOURCE] [--source-session NAME] [--provider codex|claude|qodercli] [--cwd /project] [--session NAME] [--bot NAME_OR_ID] [--dedupe-key KEY]
   codeck inbox accept ID [--note TEXT] [--provider codex|claude|qodercli] [--cwd /project] [--session NAME] [--prompt TEXT]
   codeck inbox dismiss ID [--note TEXT]
-  codeck page list [--folder NAME|/]
-  codeck page publish FILE.html --title TITLE [--layout report] [--folder NAME|/] [--id ID | --source-key KEY] [--session NAME] [--revision VERSION] [--evidence RECORD.json]
-  codeck page share ID
-  codeck page revoke ID
-  codeck page delete ID
-  codeck page cleanup [--folder NAME|/] [--older-than-days N] [--keep-latest N] [--dry-run]
-  codeck clipboard list
-  codeck clipboard get ID
-  codeck clipboard add (--text TEXT | --file FILE) [--title TITLE] [--pinned]
-  codeck clipboard update ID [--title TITLE] [--text TEXT | --file FILE] [--pinned]
-  codeck clipboard delete ID
-  codeck blackboard list
-  codeck blackboard add NAME --root /project [--id bb-proj] [--docs AGENTS.md,docs,spec] [--desc TEXT] [--section-map FILE.json]
-  codeck blackboard update ID [--name NAME] [--docs AGENTS.md,docs,spec] [--desc TEXT] [--section-map FILE.json]
-  codeck blackboard remove ID
-  codeck blackboard tree ID
-  codeck blackboard read ID --path REL_PATH
-  codeck blackboard search ID --text QUERY
-  codeck blackboard llms ID
-  codeck blackboard anchor ID [--path REL_PATH] [--goal TEXT]
-  codeck blackboard note ID (--text TEXT | --file FILE) [--path REL_PATH]
-  codeck blackboard review ID [--path REL_PATH] [--provider codex|claude|agy] [--model MODEL] [--focus TEXT] [--diff] [--publish] [--folder NAME] [--timeout SECONDS]
-  codeck blackboard dispatch ID --session NAME [--path REL_PATH] [--note-id NOTE_ID] [--text INSTRUCTION]
+  codeck inbox review list|run|show DATE|approve DATE --id P1 [--apply-soul] [--note TEXT]|reject DATE --id P1 [--note TEXT]`,
+
+  bot: `codeck bot — 工作台 Bot、组织层级、SOUL 与 Telegram 通道绑定
+  codeck bot list
+  codeck bot show NAME_OR_ID
+  codeck bot create NAME --session SESSION [--purpose TEXT] [--role lead|worker|critic] [--parent NAME_OR_ID] [--mission-file FILE.json]
+  codeck bot update NAME_OR_ID [--session SESSION] [--purpose TEXT] [--role lead|worker|critic] [--parent NAME_OR_ID|none] [--mission-file FILE.json]
+  codeck bot org NAME_OR_ID
+  codeck bot soul NAME_OR_ID [--file SOUL.md]
+  codeck bot soul-backups NAME_OR_ID
+  codeck bot telegram
+  codeck bot bind-telegram NAME_OR_ID --telegram @USERNAME_OR_ID
+  codeck bot unbind-telegram NAME_OR_ID --telegram @USERNAME_OR_ID`,
+
+  mission: `codeck mission — 自主闭环、实例 Mission Packs 与多引擎决策会诊
+  codeck mission list [--bot NAME_OR_ID] [--escalated-only]
+  codeck mission show ID
+  codeck mission run --title TITLE (--prompt TEXT | --file BRIEF.md) [--bot NAME_OR_ID] [--cwd /project] [--lead codex] [--worker codex] [--critic claude] [--max-rounds 2] [--escalation major_only|always_page|always_inbox] [--folder missions] [--timeout SECONDS] [--dry-run]
+  codeck mission pack list [--json]
+  codeck mission pack run NAME_OR_PATH [--mode NAME] [--dry-run] [--force] [--opt K=V] [--json]
+  codeck mission council list|show ID|run --title TITLE (--prompt TEXT|--file BRIEF.md) [--providers codex,claude,agy] [--cwd /project] [--publish] [--folder council] [--timeout SECONDS]`,
+
+  health: `codeck health — 宿主机节点健康与过载体检
+  codeck health [--refresh]`,
+
+  legacy: `历史兼容命令（冻结的 Always-On 层与旧平铺别名，继续向后兼容但不推荐新脚本依赖）：
+  旧平铺别名（均已收口至上方 8 大领域）：
+    codeck workfiles ...    → codeck session workfiles ...
+    codeck history ...      → codeck context search|read / codeck session link
+    codeck clipboard ...    → codeck page clipboard ...
+    codeck review ...       → codeck inbox review ...
+    codeck telegram list    → codeck bot telegram
+    codeck council ...      → codeck mission council ...
+  历史 Always-On 兼容层：
+    codeck task list | put ID --file TASK.json | remove ID
+    codeck timer list | followup --in 30m --reason TEXT [--session NAME] | pause|resume|remove ID
+    codeck memory list | read PATH | write PATH --file CONTENT.md | dream
+    codeck blueprint list | get SLUG | put SLUG --file BLUEPRINT.json | dry-run SLUG
+    codeck entity timeline KEY
+    codeck proposal list | accept ID | reject ID`,
+});
+
+const HELP_ALIASES = Object.freeze({
+  bb: 'blackboard',
+  workfiles: 'session',
+  history: 'context',
+  clipboard: 'page',
+  review: 'inbox',
+  telegram: 'bot',
+  council: 'mission',
+  system: 'health',
+  task: 'legacy',
+  timer: 'legacy',
+  memory: 'legacy',
+  blueprint: 'legacy',
+  entity: 'legacy',
+  proposal: 'legacy',
+});
+
+export const CLI_HELP = `Codeck 统一 CLI — 原生 Agent 控制面、公共黑板与自主闭环
+
+用法：codeck <领域> <子命令> [参数] [--json]
+详情：codeck <领域> --help  或  codeck help <领域>
+
+核心领域（8 组）：
+  session      原生会话控制（list / read / create / send / checkpoint / handoff / workfiles / link）
+  blackboard   项目公共黑板（list / add / update / tree / read / search / llms / anchor / note / review / dispatch；简称 bb）
+  context      跨库白盒检索（overview / search / read）
+  page         发布页面与剪贴板（list / read / export / publish / share / revoke / delete / cleanup / clipboard）
+  inbox        待办收件箱与复盘（list / propose / accept / dismiss / review）
+  bot          Bot 组织、SOUL 与 Telegram（list / show / create / update / org / soul / telegram / bind-telegram）
+  mission      自主任务、Mission Packs 与多引擎会诊（list / show / run / pack / council）
+  health       宿主机节点健康体检（health [--refresh]）
+
+兼容层：
+  codeck help legacy   查看冻结的 Always-On 历史命令与旧平铺别名（全部保持向后兼容）
+
 配置：~/.config/codeck/client.json（url、tokenFile、caFile），或 CODECK_URL / CODECK_TOKEN / CODECK_CA_FILE。
 可加 --json。发送不自动重试；返回 accepted 仅代表提交路径完成，不代表 Agent 收到或任务完成。`;
+
+export function formatCliHelp(topic = '') {
+  const clean = String(topic || '').trim().toLowerCase();
+  if (!clean) return CLI_HELP;
+  const resolved = HELP_ALIASES[clean] || clean;
+  return CLI_GROUP_HELP[resolved] || `未知帮助主题：${topic}\n\n${CLI_HELP}`;
+}
+
+export function normalizeCliArgv(argv) {
+  const list = Array.isArray(argv) ? [...argv] : [];
+  if (!list.length) return list;
+  const [first, second, ...rest] = list;
+  if (first === 'bb') return ['blackboard', ...(second !== undefined ? [second, ...rest] : [])];
+  if (first === 'session' && second === 'workfiles') return ['workfiles', ...rest];
+  if (first === 'session' && second === 'link') return ['history', 'link', ...rest];
+  if (first === 'context' && second === 'read') return ['history', 'context', ...rest];
+  if (first === 'page' && second === 'clipboard') return ['clipboard', ...rest];
+  if (first === 'inbox' && second === 'review') return ['review', ...rest];
+  if (first === 'bot' && second === 'telegram') {
+    if (!rest.length || rest[0].startsWith('--')) return ['telegram', 'list', ...rest];
+    return ['telegram', ...rest];
+  }
+  if (first === 'mission' && second === 'council') return ['council', ...rest];
+  return list;
+}
 
 export async function loadClientConnection(env = process.env) {
   const file = env.CODECK_CLIENT_CONFIG || path.join(os.homedir(), '.config/codeck/client.json');
@@ -153,7 +223,7 @@ export function clientRequest(connection, endpoint, method = 'GET', body, { time
 }
 
 export async function runCodeck(argv, connection, { request = clientRequest, rpc = sessionRpc } = {}) {
-  const cleaned = argv.filter(a => a !== '--json');
+  const cleaned = normalizeCliArgv(argv.filter(a => a !== '--json'));
   let [area, action, ...args] = cleaned;
   if (area === 'health' && (!action || action.startsWith('--'))) {
     if (action) args = [action, ...args];
