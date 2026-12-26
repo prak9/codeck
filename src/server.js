@@ -602,6 +602,8 @@ app.use('/vendor/xterm', express.static(path.join(dirname, '../node_modules/@xte
 app.use('/vendor/fit', express.static(path.join(dirname, '../node_modules/@xterm/addon-fit/lib')));
 app.use('/vendor/webgl', express.static(path.join(dirname, '../node_modules/@xterm/addon-webgl/lib')));
 app.use('/vendor/web-links', express.static(path.join(dirname, '../node_modules/@xterm/addon-web-links/lib')));
+app.use('/vendor/search', express.static(path.join(dirname, '../node_modules/@xterm/addon-search/lib')));
+app.use('/vendor/unicode11', express.static(path.join(dirname, '../node_modules/@xterm/addon-unicode11/lib')));
 app.use('/fonts/inter', express.static(path.join(dirname, '../node_modules/@fontsource-variable/inter')));
 app.use('/fonts/noto-sans-sc', express.static(path.join(dirname, '../node_modules/@fontsource-variable/noto-sans-sc')));
 app.get('/remote', (req, res) => {

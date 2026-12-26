@@ -71,6 +71,31 @@ import {
   normalizeHandoffRequest,
   websocketProtocolToken,
 } from './session-client-core.js?v=3';
+import {
+  OFFLINE_VPN_URL_STORAGE_KEY,
+  TERMINAL_FONT_SIZE_DEFAULT,
+  TERMINAL_FONT_SIZE_MAX,
+  TERMINAL_FONT_SIZE_MIN,
+  TERMINAL_FONT_SIZE_STORAGE_KEY,
+  TERMINAL_ZEN_STORAGE_KEY,
+  activateTerminalUnicode11,
+  applyZenMode,
+  clampTerminalFontSize,
+  createScrollDepthTracker,
+  filterQuickSwitchSessions,
+  formatSearchMatchCount,
+  isTerminalSearchShortcut,
+  isZenToggleShortcut,
+  loadTerminalFontSize,
+  loadZenMode,
+  resolveTerminalZoomShortcut,
+  saveTerminalFontSize,
+  saveZenMode,
+  stepTerminalFontSize,
+} from './terminal-ux.js?v=1';
+import { bindBottomSheetGestures, bindMobileDrawerGestures } from './mobile-gestures.js?v=1';
+import { resolveViewportGeometry } from './remote-viewport.js?v=1';
+import { sanitizeOfflineActionUrl } from './sw-policy.js?v=1';
 
 let outputHistory;
 let workfilesPanel;
@@ -155,7 +180,10 @@ const state = {
   overview: displayParams.get('view') === 'overview'
     ? true
     : displayParams.get('view') !== 'readable' && !displayParams.has('fontSize'),
-  baseFontSize: parseFontSizeParam(displayParams.get('fontSize')) ?? 16,
+  baseFontSize: parseFontSizeParam(displayParams.get('fontSize')) ?? loadTerminalFontSize(localStorage),
+  zenMode: loadZenMode(localStorage),
+  searchAddon: null,
+  scrollDepthTracker: createScrollDepthTracker({ threshold: 4 }),
   fitting: false,
   fontRevision: 0,
   canManage: true,
@@ -1216,13 +1244,19 @@ function setSidebarHidden(hidden, { persist = true, fit = true, restoreFocus = f
   syncSidebarVisibility({ fit, restoreFocus });
 }
 
+function setMobileSidebarOpen(open) {
+  const next = Boolean(open);
+  $('#sidebar').classList.toggle('open', next);
+  $('#sidebarScrim')?.classList.toggle('open', next);
+  $('#menuButton').setAttribute('aria-expanded', String(next));
+}
+
 function handleSidebarToggleKeydown(event) {
   if (!isSidebarToggleShortcut(event) || document.querySelector('dialog[open]')) return false;
   event.preventDefault();
   event.stopPropagation();
   if (matchMedia(MOBILE_SIDEBAR_MEDIA).matches) {
-    const open = $('#sidebar').classList.toggle('open');
-    $('#menuButton').setAttribute('aria-expanded', String(open));
+    setMobileSidebarOpen(!$('#sidebar').classList.contains('open'));
   } else {
     setSidebarHidden(!state.sidebarHidden, { restoreFocus: true });
   }
@@ -1248,18 +1282,30 @@ function handleQuickSwitchKeydown(event) {
   return true;
 }
 
-function openQuickSwitcher() {
+function renderQuickSwitcherList(query = '') {
   const list = $('#switchList');
-  const sessions = sessionVisibilityPartition().visible;
-  list.innerHTML = sessions.map((session, index) => `
+  const visible = sessionVisibilityPartition().visible;
+  const indexByName = new Map(visible.map((session, index) => [session.name, index + 1]));
+  const matches = filterQuickSwitchSessions(visible, query);
+  list.innerHTML = matches.map((session) => `
     <button class="switch-row ${session.name === state.active ? 'active' : ''}" data-switch-session="${escapeHtml(session.name)}">
-      <span class="switch-index">${index + 1}</span>
+      <span class="switch-index">${indexByName.get(session.name) || ''}</span>
       <span class="switch-name">${escapeHtml(session.agent?.name || session.name)}</span>
       <small>${session.agent ? `${agentLabels[session.agent.kind]?.name || session.agent.kind} · ${escapeHtml(session.name)}` : 'tmux session'}</small>
-    </button>`).join('') || '<p class="list-empty">没有可见的 tmux 会话</p>';
+    </button>`).join('') || `<p class="list-empty">${query.trim() ? '没有匹配的会话' : '没有可见的 tmux 会话'}</p>`;
+}
+
+function openQuickSwitcher() {
+  const searchInput = $('#switchSearchInput');
+  if (searchInput) searchInput.value = '';
+  renderQuickSwitcherList('');
   if (!$('#switchDialog').open) $('#switchDialog').showModal();
-  const rows = [...list.querySelectorAll('.switch-row')];
-  (rows.find((row) => row.dataset.switchSession === state.active) || rows[0])?.focus();
+  if (searchInput) {
+    searchInput.focus({ preventScroll: true });
+  } else {
+    const rows = [...$('#switchList').querySelectorAll('.switch-row')];
+    (rows.find((row) => row.dataset.switchSession === state.active) || rows[0])?.focus();
+  }
 }
 
 function setConnectionMessage(message, restore = true) {
@@ -1372,15 +1418,17 @@ function ensureTerminal() {
     // convertEol would reset the cursor column on every bare LF. tmux emits those to move
     // down while keeping the column, then erases and redraws from there, so forcing the
     // column to 0 makes the erase miss and leaves the previous frame's text behind.
+    allowProposedApi: true,
     cursorBlink: true, cursorStyle: 'block',
     disableStdin: !state.canWrite,
     fontFamily: '"Courier New", "Noto Sans SC Variable", monospace',
-    fontSize: 16, lineHeight: 1.2, scrollback: 5000,
+    fontSize: state.baseFontSize || 16, lineHeight: 1.2, scrollback: 5000,
   });
   bindTerminalPalette(terminal);
   const fit = new FitAddon();
   terminal.loadAddon(fit);
   terminal.open($('#terminal'));
+  state.attachTerminalAddons?.(terminal);
   bindTranscriptClick($('#terminal'), terminal, position => {
     if (state.canWrite && state.terminalInputReady && state.socket?.readyState === WebSocket.OPEN) {
       state.socket.send(JSON.stringify({ type: 'transcriptClick', ...position }));
@@ -1401,6 +1449,7 @@ function ensureTerminal() {
   const wheelScroller = createTerminalWheelScroller((lines) => {
     if (state.terminalInputReady && state.socket?.readyState === WebSocket.OPEN) {
       state.socket.send(JSON.stringify({ type: 'scroll', lines }));
+      state.recordTerminalScroll?.(lines);
     }
   });
   state.cancelTerminalWheel = wheelScroller.cancel;
@@ -1419,6 +1468,7 @@ function ensureTerminal() {
   state.cancelMobileScroll = bindMobileScroll($('#terminal'), terminal, (lines) => {
     if (state.socket?.readyState === WebSocket.OPEN) {
       state.socket.send(JSON.stringify({ type: 'scroll', lines }));
+      state.recordTerminalScroll?.(lines);
     }
   }, { log: touchLog });
   $('#terminal').addEventListener('paste', pasteImages, true);
@@ -1433,12 +1483,14 @@ function ensureTerminal() {
     // copy listener puts its virtual selection on the clipboard without requiring the
     // async Clipboard API. With no selection, Ctrl+C still reaches the pty as SIGINT.
     if (isTerminalCopyShortcut(event, terminal.hasSelection())) return false;
+    if (state.handleTerminalKeydown?.(event)) return false;
     if (handleSidebarToggleKeydown(event)) return false;
     return !handleQuickSwitchKeydown(event);
   });
   terminal.onData((data) => {
     if (state.canWrite && state.terminalInputReady && state.socket?.readyState === WebSocket.OPEN) {
       state.socket.send(JSON.stringify({ type: 'input', data }));
+      state.resetTerminalScroll?.();
       if (state.handoffTerminalInput && endsTerminalHandoff(data)) endTerminalHandoff();
     }
   });
@@ -1504,11 +1556,14 @@ async function connect(session, { recovery = false } = {}) {
   if (state.active === session && state.socket && state.socket.readyState <= WebSocket.OPEN) {
     syncTerminalSessionLocation(session);
     $('#sidebar').classList.remove('open');
+    $('#sidebarScrim')?.classList.remove('open');
     $('#menuButton').setAttribute('aria-expanded', 'false');
     if (state.socket.readyState === WebSocket.OPEN && state.terminalInputReady) focusTerminalInput();
     return;
   }
   if (!recovery) closeTerminalVoiceComposer({ restoreFocus: false });
+  state.resetTerminalScroll?.();
+  state.closeTerminalSearch?.({ restoreFocus: false });
   rejectTerminalSubmit('会话已切换，发送结果未确认');
   const sessionDetails = state.sessions.find((item) => item.name === session);
   const connectionId = ++state.connectionId;
@@ -1540,6 +1595,7 @@ async function connect(session, { recovery = false } = {}) {
   $('#connectionState').textContent = '正在连接';
   $('#terminalDisconnect').hidden = true;
   $('#sidebar').classList.remove('open');
+  $('#sidebarScrim')?.classList.remove('open');
   $('#menuButton').setAttribute('aria-expanded', 'false');
 
   const terminal = ensureTerminal();
@@ -1778,8 +1834,10 @@ $('#sidebarToggleButton').addEventListener('click', () => {
   setSidebarHidden(!state.sidebarHidden);
 });
 $('#menuButton').addEventListener('click', () => {
-  const open = $('#sidebar').classList.toggle('open');
-  $('#menuButton').setAttribute('aria-expanded', String(open));
+  setMobileSidebarOpen(!$('#sidebar').classList.contains('open'));
+});
+$('#sidebarScrim')?.addEventListener('click', () => {
+  setMobileSidebarOpen(false);
 });
 
 // 切到对话模式时带上当前会话 —— 否则从一个会话的终端出去, 落到的是空的对话页。
@@ -1793,6 +1851,11 @@ document.addEventListener('click', (event) => {
 
 $('#settingsButton').addEventListener('click', () => {
   $('#localInputToggle').checked = localInputEnabled();
+  syncFontSizeControls();
+  const offlineInput = $('#offlineVpnUrlInput');
+  if (offlineInput) {
+    try { offlineInput.value = localStorage.getItem(OFFLINE_VPN_URL_STORAGE_KEY) || ''; } catch { offlineInput.value = ''; }
+  }
   $('#settingsDialog').showModal();
   $('#backgroundServices').hidden = !state.canManage;
   if (state.canManage) refreshBackgroundServices();
@@ -2170,6 +2233,7 @@ $('#tokenForm').addEventListener('submit', async (event) => {
 });
 
 document.addEventListener('keydown', (event) => {
+  if (handleTerminalKeydown(event)) return;
   if (handleSidebarToggleKeydown(event)) return;
   if (handleQuickSwitchKeydown(event)) return;
 }, true);
@@ -2179,7 +2243,39 @@ document.addEventListener('visibilitychange', () => {
   if (!document.hidden && state.canManage) connectSessionFeed();
 });
 window.addEventListener('pagehide', () => voiceInput.abort());
+window.addEventListener('pageshow', (event) => {
+  syncViewportHeight();
+  if (!event.persisted) return;
+  if (state.canManage) connectSessionFeed();
+  if (state.token) refreshSessions().catch(() => {});
+});
+window.addEventListener('online', () => {
+  if ($('#connectionState').textContent === '网络已断开，等待恢复…') {
+    $('#connectionState').textContent = state.socket?.readyState === WebSocket.OPEN ? connectedStateLabel() : '网络已恢复，正在重连…';
+  }
+  if (state.canManage) connectSessionFeed();
+  if (state.token) refreshSessions().catch(() => {});
+});
+window.addEventListener('offline', () => {
+  $('#connectionState').textContent = '网络已断开，等待恢复…';
+});
 window.addEventListener('storage', (event) => {
+  if (event.key === null || event.key === TERMINAL_FONT_SIZE_STORAGE_KEY) {
+    if (!displayParams.has('fontSize')) {
+      const nextFont = loadTerminalFontSize(localStorage);
+      if (nextFont !== state.baseFontSize) {
+        setTerminalFontSize(nextFont, { persist: false });
+      }
+    }
+    if (event.key === TERMINAL_FONT_SIZE_STORAGE_KEY) return;
+  }
+  if (event.key === null || event.key === TERMINAL_ZEN_STORAGE_KEY) {
+    const nextZen = loadZenMode(localStorage);
+    if (nextZen !== state.zenMode) {
+      setZenMode(nextZen, { persist: false, fit: true });
+    }
+    if (event.key === TERMINAL_ZEN_STORAGE_KEY) return;
+  }
   if (event.key === null || event.key === SIDEBAR_HIDDEN_STORAGE_KEY) {
     const nextHidden = loadSidebarHidden(localStorage);
     if (nextHidden !== state.sidebarHidden) {
@@ -2213,9 +2309,40 @@ $('#switchList').addEventListener('click', (event) => {
   connect(row.dataset.switchSession);
 });
 
+$('#switchSearchInput')?.addEventListener('input', (event) => {
+  renderQuickSwitcherList(event.target.value);
+});
+
+$('#switchSearchInput')?.addEventListener('keydown', (event) => {
+  const rows = [...$('#switchList').querySelectorAll('.switch-row')];
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    $('#switchDialog').close();
+  } else if (event.key === 'ArrowDown') {
+    event.preventDefault();
+    rows[0]?.focus();
+  } else if (event.key === 'ArrowUp') {
+    event.preventDefault();
+    rows.at(-1)?.focus();
+  } else if (event.key === 'Enter' && rows[0]?.dataset.switchSession) {
+    event.preventDefault();
+    $('#switchDialog').close();
+    connect(rows[0].dataset.switchSession);
+  }
+});
+
 $('#switchList').addEventListener('keydown', (event) => {
   const rows = [...$('#switchList').querySelectorAll('.switch-row')];
   const index = rows.indexOf(document.activeElement);
+  if (event.key === 'ArrowUp' && index === 0 && $('#switchSearchInput')) {
+    event.preventDefault();
+    $('#switchSearchInput').focus();
+    return;
+  }
+  if (event.key.length === 1 && !event.metaKey && !event.ctrlKey && !event.altKey && $('#switchSearchInput')) {
+    $('#switchSearchInput').focus();
+    return;
+  }
   const nextIndex = event.key === 'ArrowDown' ? (index + 1) % rows.length
     : event.key === 'ArrowUp' ? (index - 1 + rows.length) % rows.length : -1;
   if (nextIndex >= 0) {
@@ -2240,8 +2367,7 @@ $('#sessionList').addEventListener('keydown', (event) => {
     .filter((row) => row.matches('.session-folder-summary') || !row.closest('.session-folder:not([open])'));
   const index = rows.indexOf(document.activeElement);
   if (event.key === 'Escape') {
-    $('#sidebar').classList.remove('open');
-    $('#menuButton').setAttribute('aria-expanded', 'false');
+    setMobileSidebarOpen(false);
     focusTerminalInput();
     return;
   }
@@ -2254,6 +2380,285 @@ $('#sessionList').addEventListener('keydown', (event) => {
   }
 });
 
+const TERMINAL_SEARCH_OPTIONS = {
+  decorations: {
+    matchBackground: '#ff6b3538',
+    matchBorder: '#ff6b3566',
+    matchOverviewRuler: '#ff6b35',
+    activeMatchBackground: '#ff6b35',
+    activeMatchBorder: '#ffffffcc',
+    activeMatchColorOverviewRuler: '#ff8a61',
+  },
+};
+
+function syncScrollBottomButton() {
+  const button = $('#terminalScrollBottomButton');
+  if (button) button.hidden = !state.scrollDepthTracker.isScrolledUp();
+}
+
+state.recordTerminalScroll = (lines) => {
+  state.scrollDepthTracker.recordScroll(lines);
+  syncScrollBottomButton();
+};
+
+state.resetTerminalScroll = () => {
+  state.scrollDepthTracker.reset();
+  syncScrollBottomButton();
+};
+
+state.attachTerminalAddons = (terminal) => {
+  activateTerminalUnicode11(terminal, globalThis.Unicode11Addon?.Unicode11Addon);
+  const SearchCtor = globalThis.SearchAddon?.SearchAddon;
+  if (typeof SearchCtor === 'function') {
+    try {
+      const searchAddon = new SearchCtor();
+      terminal.loadAddon(searchAddon);
+      state.searchAddon = searchAddon;
+      searchAddon.onDidChangeResults?.(({ resultIndex, resultCount }) => {
+        const countNode = $('#terminalSearchCount');
+        if (!countNode) return;
+        const hasQuery = Boolean($('#terminalSearchInput')?.value);
+        countNode.textContent = formatSearchMatchCount({ resultIndex, resultCount, hasQuery });
+      });
+    } catch {
+      state.searchAddon = null;
+    }
+  }
+};
+
+function runTerminalSearch(direction = 'next', { incremental = false } = {}) {
+  const input = $('#terminalSearchInput');
+  const countNode = $('#terminalSearchCount');
+  const query = input?.value || '';
+  if (!query) {
+    state.searchAddon?.clearDecorations?.();
+    if (countNode) countNode.textContent = '';
+    return false;
+  }
+  if (!state.searchAddon) return false;
+  const found = direction === 'prev'
+    ? state.searchAddon.findPrevious(query, { ...TERMINAL_SEARCH_OPTIONS, incremental: false })
+    : state.searchAddon.findNext(query, { ...TERMINAL_SEARCH_OPTIONS, incremental });
+  if (!found && countNode && !countNode.textContent) {
+    countNode.textContent = '0 / 0';
+  }
+  return found;
+}
+
+function openTerminalSearch() {
+  const bar = $('#terminalSearchBar');
+  const input = $('#terminalSearchInput');
+  if (!bar || !input || $('#terminalView').hidden) return;
+  bar.hidden = false;
+  input.focus({ preventScroll: true });
+  input.select();
+  if (input.value) runTerminalSearch('next', { incremental: true });
+}
+
+function closeTerminalSearch({ restoreFocus = true } = {}) {
+  const bar = $('#terminalSearchBar');
+  if (!bar || bar.hidden) return;
+  bar.hidden = true;
+  state.searchAddon?.clearDecorations?.();
+  const countNode = $('#terminalSearchCount');
+  if (countNode) countNode.textContent = '';
+  if (restoreFocus) focusTerminalInput();
+}
+state.closeTerminalSearch = closeTerminalSearch;
+
+$('#terminalSearchButton')?.addEventListener('click', () => {
+  if ($('#terminalSearchBar')?.hidden) openTerminalSearch();
+  else closeTerminalSearch();
+});
+$('#terminalSearchInput')?.addEventListener('input', () => {
+  runTerminalSearch('next', { incremental: true });
+});
+$('#terminalSearchInput')?.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    closeTerminalSearch();
+  } else if (event.key === 'Enter') {
+    event.preventDefault();
+    runTerminalSearch(event.shiftKey ? 'prev' : 'next', { incremental: false });
+  }
+});
+$('#terminalSearchPrev')?.addEventListener('click', () => runTerminalSearch('prev'));
+$('#terminalSearchNext')?.addEventListener('click', () => runTerminalSearch('next'));
+$('#terminalSearchClose')?.addEventListener('click', () => closeTerminalSearch());
+
+$('#terminalScrollBottomButton')?.addEventListener('click', () => {
+  if (state.socket?.readyState === WebSocket.OPEN) {
+    state.socket.send(JSON.stringify({ type: 'scroll', lines: -500 }));
+  }
+  state.terminal?.scrollToBottom?.();
+  state.resetTerminalScroll();
+  focusTerminalInput();
+});
+
+function syncFontSizeControls() {
+  const size = clampTerminalFontSize(state.baseFontSize);
+  const slider = $('#terminalFontSlider');
+  const readout = $('#terminalFontValue');
+  if (slider) slider.value = String(size);
+  if (readout) readout.textContent = `${state.baseFontSize}px`;
+  if ($('#terminalFontDec')) $('#terminalFontDec').disabled = size <= TERMINAL_FONT_SIZE_MIN;
+  if ($('#terminalFontInc')) $('#terminalFontInc').disabled = size >= TERMINAL_FONT_SIZE_MAX;
+  if ($('#terminalFontReset')) $('#terminalFontReset').disabled = state.baseFontSize === TERMINAL_FONT_SIZE_DEFAULT;
+}
+
+function setTerminalFontSize(nextSize, { persist = true, announce = false } = {}) {
+  const clamped = clampTerminalFontSize(nextSize);
+  state.baseFontSize = persist ? saveTerminalFontSize(localStorage, clamped) : clamped;
+  syncFontSizeControls();
+  if (state.terminal) fitTerminalView();
+  if (announce && !$('#terminalView').hidden) setConnectionMessage(`终端字号 ${state.baseFontSize}px`);
+}
+
+$('#terminalFontSlider')?.addEventListener('input', (event) => {
+  setTerminalFontSize(Number(event.target.value));
+});
+$('#terminalFontDec')?.addEventListener('click', () => {
+  setTerminalFontSize(stepTerminalFontSize(state.baseFontSize, -1), { announce: true });
+});
+$('#terminalFontInc')?.addEventListener('click', () => {
+  setTerminalFontSize(stepTerminalFontSize(state.baseFontSize, 1), { announce: true });
+});
+$('#terminalFontReset')?.addEventListener('click', () => {
+  setTerminalFontSize(TERMINAL_FONT_SIZE_DEFAULT, { announce: true });
+});
+
+$('#offlineVpnUrlInput')?.addEventListener('change', (event) => {
+  const raw = event.target.value.trim();
+  if (!raw) {
+    try { localStorage.removeItem(OFFLINE_VPN_URL_STORAGE_KEY); } catch {}
+    return;
+  }
+  const safe = sanitizeOfflineActionUrl(raw);
+  if (!safe) {
+    event.target.value = '';
+    setConnectionMessage('链接格式不受支持，仅允许 https / shortcuts / alivpn 等协议');
+    return;
+  }
+  event.target.value = safe;
+  try { localStorage.setItem(OFFLINE_VPN_URL_STORAGE_KEY, safe); } catch {}
+});
+
+function syncZenMode({ fit = false } = {}) {
+  applyZenMode(document.documentElement, state.zenMode);
+  const button = $('#zenModeButton');
+  if (button) {
+    button.setAttribute('aria-pressed', String(state.zenMode));
+    const label = state.zenMode ? '退出专注模式（Alt+Shift+Z）' : '专注模式（Alt+Shift+Z）';
+    button.setAttribute('aria-label', label);
+    button.title = label;
+  }
+  if (state.zenMode) setMobileSidebarOpen(false);
+  if (fit) fitTerminalView();
+}
+
+function setZenMode(enabled, { persist = true, fit = true } = {}) {
+  state.zenMode = persist ? saveZenMode(localStorage, enabled) : Boolean(enabled);
+  syncZenMode({ fit });
+  if (!$('#terminalView').hidden) focusTerminalInput();
+}
+
+$('#zenModeButton')?.addEventListener('click', () => setZenMode(!state.zenMode));
+$('#exitZenButton')?.addEventListener('click', () => setZenMode(false));
+
+function handleTerminalKeydown(event) {
+  const modalOpen = Boolean(document.querySelector('dialog[open]'));
+  if (!modalOpen && isZenToggleShortcut(event)) {
+    event.preventDefault();
+    event.stopPropagation();
+    setZenMode(!state.zenMode);
+    return true;
+  }
+  if (!modalOpen && !$('#terminalView').hidden && isTerminalSearchShortcut(event)) {
+    event.preventDefault();
+    event.stopPropagation();
+    openTerminalSearch();
+    return true;
+  }
+  if (!modalOpen && !$('#terminalView').hidden) {
+    const zoom = resolveTerminalZoomShortcut(event);
+    if (zoom) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (zoom === 'in') setTerminalFontSize(stepTerminalFontSize(state.baseFontSize, 1), { announce: true });
+      else if (zoom === 'out') setTerminalFontSize(stepTerminalFontSize(state.baseFontSize, -1), { announce: true });
+      else setTerminalFontSize(TERMINAL_FONT_SIZE_DEFAULT, { announce: true });
+      return true;
+    }
+  }
+  return false;
+}
+state.handleTerminalKeydown = handleTerminalKeydown;
+
+$('#mobileTerminalMoreButton')?.addEventListener('click', () => {
+  const dialog = $('#terminalActionsDialog');
+  if (!dialog) return;
+  for (const action of ['share', 'handoff', 'kill']) {
+    const btn = dialog.querySelector(`[data-sheet-action="${action}"]`);
+    if (btn) btn.hidden = !state.canManage;
+  }
+  const zenBtn = dialog.querySelector('[data-sheet-action="zen"]');
+  if (zenBtn) zenBtn.textContent = state.zenMode ? '退出专注模式' : '进入专注模式';
+  if (!dialog.open) dialog.showModal();
+});
+
+$('#terminalActionsDialog')?.addEventListener('click', (event) => {
+  const button = event.target?.closest?.('[data-sheet-action]');
+  if (!button) return;
+  const action = button.dataset.sheetAction;
+  $('#terminalActionsDialog').close();
+  if (action === 'search') openTerminalSearch();
+  else if (action === 'zen') setZenMode(!state.zenMode);
+  else if (action === 'share') $('#shareButton')?.click();
+  else if (action === 'handoff') $('#handoffButton')?.click();
+  else if (action === 'settings') $('#settingsButton')?.click();
+  else if (action === 'kill') $('#killButton')?.click();
+});
+
+let lastViewportHeight = 0;
+function syncViewportHeight() {
+  const { height, top } = resolveViewportGeometry(window.visualViewport, window.innerHeight);
+  if (!height) return;
+  document.documentElement.style.setProperty('--app-height', `${height}px`);
+  document.documentElement.style.setProperty('--app-top', `${top}px`);
+  if (height !== lastViewportHeight) {
+    lastViewportHeight = height;
+    if (state.terminal && !$('#terminalView').hidden) {
+      requestAnimationFrame(() => fitTerminalView());
+    }
+  }
+}
+syncViewportHeight();
+window.visualViewport?.addEventListener('resize', syncViewportHeight);
+window.visualViewport?.addEventListener('scroll', syncViewportHeight);
+window.addEventListener('resize', syncViewportHeight);
+
+bindMobileDrawerGestures({
+  drawer: $('#sidebar'),
+  scrim: $('#sidebarScrim'),
+  isMobile: () => matchMedia(MOBILE_SIDEBAR_MEDIA).matches && !state.zenMode,
+  isOpen: () => $('#sidebar').classList.contains('open'),
+  onOpen: () => setMobileSidebarOpen(true),
+  onClose: () => setMobileSidebarOpen(false),
+  getActivePanel: () => document.querySelector('#workspace .station-panel:not([hidden])'),
+  onPanelBack: () => workstation?.close?.(),
+});
+bindBottomSheetGestures({
+  isMobile: () => matchMedia(MOBILE_SIDEBAR_MEDIA).matches,
+  nonDismissibleIds: ['tokenDialog'],
+});
+
+if ('serviceWorker' in navigator && typeof navigator.serviceWorker?.register === 'function') {
+  navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' }).catch(() => {});
+}
+
+syncFontSizeControls();
+syncZenMode();
+syncScrollBottomButton();
 syncSidebarVisibility();
 syncSessionVisibilityButton();
 if (state.token) refreshSessions().then(() => {
@@ -2307,7 +2712,7 @@ workstation = bindWorkstation({
   sessions: () => state.sessions,
   active: () => ({ target: workstationTarget(state.sessions.find(session => session.name === state.active)) }),
   openSession: target => connect(target.session), newSession: openNewDialog,
-  closeDrawer: () => { $('#sidebar').classList.remove('open'); $('#menuButton').setAttribute('aria-expanded', 'false'); },
+  closeDrawer: () => { setMobileSidebarOpen(false); },
   openLegacy: (tab, opener) => alwaysOnPanel.open(tab, opener),
 });
 workstation.sync();

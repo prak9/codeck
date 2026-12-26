@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content">
   <meta name="color-scheme" content="dark">
   <script src="/terminal-theme.js?v=1"></script>
   <title>Codeck · Agent sessions</title>
@@ -13,14 +13,17 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="Codeck">
   <script>
-    try { if (localStorage.getItem('codeck-sidebar-hidden') === '1') document.documentElement.dataset.sidebar = 'hidden'; } catch {}
+    try {
+      if (localStorage.getItem('codeck-sidebar-hidden') === '1') document.documentElement.dataset.sidebar = 'hidden';
+      if (localStorage.getItem('codeck-terminal-zen') === '1') document.documentElement.dataset.zen = '1';
+    } catch {}
     if (window.SpeechRecognition || window.webkitSpeechRecognition) document.documentElement.classList.add('speech-input');
   </script>
   <link rel="stylesheet" href="/fonts/inter/wght.css">
   <link rel="stylesheet" href="/fonts/noto-sans-sc/wght.css">
   <link rel="stylesheet" href="/vendor/xterm.css">
-    <link rel="stylesheet" href="/styles.css?v=77">
-  <link rel="stylesheet" href="/terminal-theme.css?v=4">
+    <link rel="stylesheet" href="/styles.css?v=78">
+  <link rel="stylesheet" href="/terminal-theme.css?v=5">
   <link rel="stylesheet" href="/terminal-image-preview.css?v=2">
   <link rel="stylesheet" href="/history-search.css?v=2">
   <link rel="stylesheet" href="/session-progress.css?v=1">
@@ -38,10 +41,12 @@
         </button>
         <a class="brand" href="/" aria-label="Codeck 首页"><span class="brand-mark">C/</span><span>CODECK</span></a>
       </div>
-      <div class="topbar-actions"><a class="remote-entry" href="/remote.html">对话模式</a><button class="icon-button" id="settingsButton" type="button" aria-label="终端设置" aria-haspopup="dialog" aria-controls="settingsDialog">⚙</button><div class="server-state"><span class="status-dot"></span><span id="serverLabel">本机服务器</span></div>
+      <div class="topbar-actions"><a class="remote-entry" href="/remote.html">对话模式</a><button class="icon-button zen-mode-button" id="zenModeButton" type="button" aria-label="切换专注模式" aria-pressed="false" title="专注模式（Alt+Shift+Z）"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V5h4M20 9V5h-4M4 15v4h4M20 15v4h-4"/></svg></button><button class="icon-button" id="settingsButton" type="button" aria-label="终端设置" aria-haspopup="dialog" aria-controls="settingsDialog">⚙</button><div class="server-state"><span class="status-dot"></span><span id="serverLabel">本机服务器</span></div>
         <button class="icon-button mobile-only" id="menuButton" aria-label="打开会话列表" aria-controls="sidebar" aria-expanded="false">☰</button>
       </div>
     </header>
+    <button class="exit-zen-button" id="exitZenButton" type="button" aria-label="退出专注模式" title="退出专注模式（Alt+Shift+Z）">退出专注</button>
+    <button class="sidebar-scrim" id="sidebarScrim" type="button" aria-label="关闭会话列表" tabindex="-1"></button>
 
     <aside class="sidebar" id="sidebar">
       <div class="sidebar-heading">
@@ -94,7 +99,7 @@
               <button class="terminal-progress-button" id="terminalContinueButton" type="button" aria-label="确认并继续推进" title="确认并继续推进" hidden><span class="terminal-autonomy-symbol" aria-hidden="true">✓</span></button>
             </div>
             <button id="workfilesButton" type="button" class="terminal-progress-button workfiles-button" aria-label="工作文件" title="工作文件" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h7l2-3h9v16H3z"/></svg></button>
-            <button class="terminal-tool-button" id="shareButton" type="button">分享</button><button class="terminal-tool-button" id="handoffButton" type="button" title="提炼交接单并原地重置当前会话（保留工作文件）">交接重置</button><button class="terminal-tool-button desktop-agent-copy" id="copyLatestOutputButton" type="button" data-agent-output-copy aria-label="复制最新模型输出" disabled hidden>复制回复</button><button class="terminal-tool-button desktop-agent-copy" type="button" data-output-history aria-label="选择其它输出复制" aria-haspopup="dialog" title="选择其它输出复制" hidden>▾</button><button class="view-mode-button" id="viewModeButton" type="button" aria-pressed="true">全览</button><span id="connectionState" role="status" aria-live="polite">正在连接</span><button class="danger-button" id="killButton">结束会话</button>
+            <button class="terminal-tool-button mobile-overflow-action" id="shareButton" type="button">分享</button><button class="terminal-tool-button mobile-overflow-action" id="handoffButton" type="button" title="提炼交接单并原地重置当前会话（保留工作文件）">交接重置</button><button class="terminal-tool-button terminal-search-trigger mobile-overflow-action" id="terminalSearchButton" type="button" aria-label="搜索终端内容" title="屏内搜索（⌘F / Ctrl+Shift+F）">搜索</button><button class="terminal-tool-button desktop-agent-copy" id="copyLatestOutputButton" type="button" data-agent-output-copy aria-label="复制最新模型输出" disabled hidden>复制回复</button><button class="terminal-tool-button desktop-agent-copy" type="button" data-output-history aria-label="选择其它输出复制" aria-haspopup="dialog" title="选择其它输出复制" hidden>▾</button><button class="view-mode-button" id="viewModeButton" type="button" aria-pressed="true">全览</button><span id="connectionState" role="status" aria-live="polite">正在连接</span><button class="danger-button mobile-overflow-action" id="killButton">结束会话</button><button class="icon-button mobile-terminal-more" id="mobileTerminalMoreButton" type="button" aria-label="更多终端操作" aria-haspopup="dialog" aria-controls="terminalActionsDialog" title="更多操作">⋯</button>
           </div>
           <div class="terminal-disconnect" id="terminalDisconnect" hidden>
             <span id="terminalDisconnectMessage" role="status" aria-live="polite"></span>
@@ -102,7 +107,17 @@
           </div>
         </header>
         <div id="sessionProgress" class="session-progress-host" hidden></div>
-        <div class="terminal-frame"><div id="terminal" aria-label="远程终端"></div></div>
+        <div class="terminal-frame">
+          <div id="terminal" aria-label="远程终端"></div>
+          <div class="terminal-search-bar" id="terminalSearchBar" role="search" aria-label="搜索终端内容" hidden>
+            <input id="terminalSearchInput" type="search" placeholder="搜索当前终端…" aria-label="搜索关键词" autocomplete="off" spellcheck="false">
+            <span class="terminal-search-count" id="terminalSearchCount" aria-live="polite"></span>
+            <button class="icon-button terminal-search-nav" id="terminalSearchPrev" type="button" aria-label="上一个匹配" title="上一个（Shift+Enter）">↑</button>
+            <button class="icon-button terminal-search-nav" id="terminalSearchNext" type="button" aria-label="下一个匹配" title="下一个（Enter）">↓</button>
+            <button class="icon-button terminal-search-nav" id="terminalSearchClose" type="button" aria-label="关闭搜索" title="关闭（Esc）">×</button>
+          </div>
+          <button class="terminal-scroll-bottom" id="terminalScrollBottomButton" type="button" aria-label="回到底部" hidden>↓ 回到底部</button>
+        </div>
         <details id="terminalTurnImages" hidden open>
           <summary>本轮图片</summary>
           <div class="terminal-turn-image-strip"></div>
@@ -142,9 +157,9 @@
     </form>
   </dialog>
 
-  <dialog id="newDialog">
+  <dialog class="sheet" id="newDialog">
     <form method="dialog" id="newForm">
-      <div class="dialog-head"><div><p class="eyebrow">NEW WORKSPACE</p><h2>新建会话</h2></div><button class="icon-button" value="cancel" formnovalidate aria-label="关闭">×</button></div>
+      <div class="dialog-head sheet-head"><div><p class="eyebrow">NEW WORKSPACE</p><h2>新建会话</h2></div><button class="icon-button" value="cancel" formnovalidate aria-label="关闭">×</button></div>
       <label for="nameInput">会话名称</label><input id="nameInput" name="name" pattern="[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}" placeholder="feature-auth" required>
       <label for="cwdInput">工作目录 <span>可选</span></label><input id="cwdInput" name="cwd" placeholder="/data/code/project">
       <fieldset><legend>启动方式</legend><div class="client-options">
@@ -163,9 +178,9 @@
     </form>
   </dialog>
 
-  <dialog class="session-visibility-dialog" id="sessionVisibilityDialog" aria-labelledby="sessionVisibilityTitle">
+  <dialog class="session-visibility-dialog sheet" id="sessionVisibilityDialog" aria-labelledby="sessionVisibilityTitle">
     <form method="dialog" id="sessionVisibilityForm">
-      <div class="dialog-head"><div><p class="eyebrow">SIDEBAR</p><h2 id="sessionVisibilityTitle">会话显示</h2></div><button class="icon-button" value="cancel" formnovalidate aria-label="关闭">×</button></div>
+      <div class="dialog-head sheet-head"><div><p class="eyebrow">SIDEBAR</p><h2 id="sessionVisibilityTitle">会话显示</h2></div><button class="icon-button" value="cancel" formnovalidate aria-label="关闭">×</button></div>
       <p>按名称前缀把 session 收进文件夹，或从当前浏览器隐藏。每行一个前缀，区分大小写。</p>
       <label for="folderSessionPrefixesInput">折叠为文件夹的 session 前缀</label>
       <textarea class="session-prefix-input" id="folderSessionPrefixesInput" name="folderPrefixes" rows="4" maxlength="4096" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="project-&#10;client-"></textarea>
@@ -177,15 +192,28 @@
     </form>
   </dialog>
 
-  <dialog id="settingsDialog">
+  <dialog class="sheet" id="settingsDialog">
     <form method="dialog">
-      <h2>终端设置</h2>
+      <div class="dialog-head sheet-head"><h2>终端设置</h2><button class="icon-button" value="close" formnovalidate aria-label="关闭">×</button></div>
       <label for="terminalThemeSelect">界面主题</label>
       <select id="terminalThemeSelect" aria-describedby="terminalThemeHint">
         <option value="classic">经典深色</option>
         <option value="mac">ChatGPT 风格 · 浅色</option>
       </select>
       <p id="terminalThemeHint">普通模式的浅色界面与终端配色。CLI 自带的固定背景不受此设置控制。</p>
+      <div class="setting-field">
+        <div class="setting-field-head">
+          <label for="terminalFontSlider">终端字号</label>
+          <span class="font-size-readout" id="terminalFontValue">16px</span>
+        </div>
+        <div class="font-size-control">
+          <button class="secondary-button font-step-button" id="terminalFontDec" type="button" aria-label="减小字号">A-</button>
+          <input id="terminalFontSlider" type="range" min="12" max="24" step="1" value="16" aria-label="终端字号滑块">
+          <button class="secondary-button font-step-button" id="terminalFontInc" type="button" aria-label="增大字号">A+</button>
+          <button class="secondary-button font-reset-button" id="terminalFontReset" type="button" aria-label="重置字号">重置</button>
+        </div>
+        <p class="setting-hint">桌面端支持 <kbd>⌘/Ctrl</kbd> + <kbd>+</kbd> / <kbd>-</kbd> / <kbd>0</kbd> 实时缩放。</p>
+      </div>
       <label class="setting-row">
         <input type="checkbox" id="localInputToggle">
         <span><strong>本地输入</strong><span>先在输入框里编辑，回车整行发送。关闭则每个按键直达 CLI，跟原生终端一致。</span></span>
@@ -194,6 +222,11 @@
         <input type="checkbox" id="showWorkstationToggle">
         <span><strong>显示工作台（Automations / Bots）</strong><span>默认隐藏工作台分组，仅保留一级入口 Inbox 与 Pages。</span></span>
       </label>
+      <div class="setting-field">
+        <label for="offlineVpnUrlInput">离线页快捷恢复链接 <span>可选</span></label>
+        <input id="offlineVpnUrlInput" type="text" inputmode="url" placeholder="如：shortcuts://run-shortcut?name=AliVPN 或 https://..." autocomplete="off" spellcheck="false">
+        <p class="setting-hint">断网或未连 VPN 时，离线恢复页可展示一键跳转入口。</p>
+      </div>
       <details id="backgroundServices" hidden>
         <summary>后台服务</summary>
         <p>连接恢复与投递回执已启用。</p>
@@ -205,9 +238,9 @@
     </form>
   </dialog>
 
-  <dialog id="handoffDialog" aria-labelledby="handoffDialogTitle">
+  <dialog class="sheet" id="handoffDialog" aria-labelledby="handoffDialogTitle">
     <form id="handoffForm" method="dialog">
-      <div class="switch-head"><h2 id="handoffDialogTitle">交接会话（Handoff）</h2><button class="icon-button" type="button" id="handoffDialogClose" aria-label="关闭">×</button></div>
+      <div class="switch-head sheet-head"><h2 id="handoffDialogTitle">交接会话（Handoff）</h2><button class="icon-button" type="button" id="handoffDialogClose" aria-label="关闭">×</button></div>
       <p id="handoffSourceHint">提炼当前交接单，保留工作文件与进度，并切换或重置执行引擎。</p>
       <label>目标引擎
         <select id="handoffProviderSelect">
@@ -241,23 +274,41 @@
     </form>
   </dialog>
 
-  <dialog class="switch-dialog" id="outputHistoryDialog" aria-labelledby="outputHistoryTitle">
-    <div class="switch-head"><h2 id="outputHistoryTitle">选择输出复制</h2><form method="dialog"><button class="icon-button" aria-label="关闭">×</button></form></div>
+  <dialog class="switch-dialog sheet" id="outputHistoryDialog" aria-labelledby="outputHistoryTitle">
+    <div class="switch-head sheet-head"><h2 id="outputHistoryTitle">选择输出复制</h2><form method="dialog"><button class="icon-button" aria-label="关闭">×</button></form></div>
     <div class="switch-list" id="outputHistoryList"></div>
     <span id="outputHistoryStatus" role="status"></span>
     <button class="secondary-button" id="outputHistoryMore" type="button" hidden>加载更早的输出</button>
   </dialog>
 
-  <dialog class="switch-dialog" id="switchDialog">
-    <div class="switch-head"><div><p class="eyebrow">QUICK SWITCH</p><h2>切换会话</h2></div><form method="dialog"><button class="icon-button" aria-label="关闭">×</button></form></div>
+  <dialog class="switch-dialog sheet" id="switchDialog">
+    <div class="switch-head sheet-head"><div><p class="eyebrow">QUICK SWITCH</p><h2>切换会话</h2></div><form method="dialog"><button class="icon-button" aria-label="关闭">×</button></form></div>
+    <div class="switch-search"><input id="switchSearchInput" type="search" placeholder="筛选会话名称、Agent 或引擎…" aria-label="筛选会话" autocomplete="off" spellcheck="false"></div>
     <div class="switch-list" id="switchList"></div>
     <p class="switch-help"><kbd>Alt</kbd> + <kbd>数字</kbd> 直接跳转（<kbd>0</kbd> 为第 1 个），<kbd>Alt</kbd> + <kbd>K</kbd> 直接切到下一个，<kbd>↑</kbd><kbd>↓</kbd> 在列表选择，<kbd>Enter</kbd> 切换，<kbd>Esc</kbd> 关闭</p>
+  </dialog>
+
+  <dialog class="sheet terminal-actions-dialog" id="terminalActionsDialog" aria-labelledby="terminalActionsTitle">
+    <div class="switch-head sheet-head">
+      <h2 id="terminalActionsTitle">终端操作</h2>
+      <form method="dialog"><button class="icon-button" aria-label="关闭">×</button></form>
+    </div>
+    <div class="terminal-actions-sheet-list">
+      <button class="secondary-button" type="button" data-sheet-action="search">屏内搜索</button>
+      <button class="secondary-button" type="button" data-sheet-action="zen">切换专注模式</button>
+      <button class="secondary-button" type="button" data-sheet-action="share">分享协作链接</button>
+      <button class="secondary-button" type="button" data-sheet-action="handoff">交接重置（Handoff）</button>
+      <button class="secondary-button" type="button" data-sheet-action="settings">终端设置与字号</button>
+      <button class="danger-button" type="button" data-sheet-action="kill">结束当前会话</button>
+    </div>
   </dialog>
 
   <script src="/vendor/xterm/xterm.js"></script>
   <script src="/vendor/fit/addon-fit.js"></script>
   <script src="/vendor/webgl/addon-webgl.js"></script>
   <script src="/vendor/web-links/addon-web-links.js"></script>
-    <script type="module" src="/app.js?v=217"></script>
+  <script src="/vendor/search/addon-search.js"></script>
+  <script src="/vendor/unicode11/addon-unicode11.js"></script>
+    <script type="module" src="/app.js?v=218"></script>
 </body>
 </html>

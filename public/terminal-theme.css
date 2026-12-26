@@ -67,3 +67,11 @@
 :root[data-terminal-theme="mac"] .server-state { border-color: transparent; background: transparent; }
 :root[data-terminal-theme="mac"] .sidebar:not(.open) { box-shadow: none; }
 :root[data-terminal-theme="mac"] .sidebar.open { box-shadow: 8px 0 24px #00000014; }
+:root[data-terminal-theme="mac"] .sidebar-scrim { background: #00000038; }
+:root[data-terminal-theme="mac"] .terminal-search-bar { background: #fffffffa; border-color: #d8d8dc; box-shadow: 0 8px 24px #0000001a; }
+:root[data-terminal-theme="mac"] .terminal-search-bar input,
+:root[data-terminal-theme="mac"] .switch-search input,
+:root[data-terminal-theme="mac"] #offlineVpnUrlInput { background: #f4f4f6; border-color: #dcdce0; color: var(--ink); }
+:root[data-terminal-theme="mac"] .terminal-scroll-bottom { background: #fffffffa; color: var(--ink); border-color: #d0d0d6; box-shadow: 0 6px 20px #00000018; }
+:root[data-terminal-theme="mac"] .exit-zen-button { background: #ffffffeb; color: var(--muted); border-color: #d0d0d6; }
+:root[data-terminal-theme="mac"] .zen-mode-button[aria-pressed="true"] { background: #eaeaea; color: var(--ink); border-color: #cfcfd4; }
