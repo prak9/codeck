@@ -225,6 +225,7 @@ CATALYST_PATTERNS = [
 # Short tickers that are also common English words must only match explicit ticker notation
 # (or the company's full name in `aliases`), never arbitrary lowercase words.
 AMBIGUOUS_SHORT_TICKERS = {'APP', 'ALL', 'NOW', 'LOW', 'CAR', 'RUN', 'FUN', 'MAN', 'NET', 'BOX', 'TWO', 'ONE'}
+NON_COMPANY_INVEST_SESSIONS = {'invest-lead', 'invest-director', 'invest-manager', 'invest-boss', 'invest-ops'}
 
 DEFAULT_WATCHLIST: dict[str, dict] = {
     'invest-adbe': {
@@ -425,7 +426,8 @@ def load_or_sync_watchlist(live_sessions: list[dict], watchlist_path: Path = WAT
 
     for s in sorted(live_sessions, key=lambda x: x['name'].lower()):
         sname = s['name']
-        if not sname.lower().startswith('invest-'):
+        low = sname.lower()
+        if not low.startswith('invest-') or low in NON_COMPANY_INVEST_SESSIONS:
             continue
         meta = merged.get(sname)
         if not meta:

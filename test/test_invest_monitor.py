@@ -52,6 +52,7 @@ def test_watchlist_discovers_new_invest_session_and_respects_disabled(tmp_path):
     wl.write_text('{"invest-intel": {"enabled": false}}', encoding='utf-8')
     live = [
         {'name': 'invest', 'agent': {'kind': 'agy', 'id': 'x'}},
+        {'name': 'invest-lead', 'agent': {'kind': 'agy', 'id': 'lead-1'}},
         {'name': 'invest-nvda', 'agent': {'kind': 'agy', 'id': 'y'}},
         {'name': 'invest-intel', 'agent': {'kind': 'agy', 'id': 'z'}},
         {'name': 'invest-meta', 'agent': {'kind': 'agy', 'id': 'm'}},
