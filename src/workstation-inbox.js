@@ -406,7 +406,7 @@ export function createWorkstationInbox({
         text,
         commandId,
       });
-      dispatchStatus = result?.submissionStatus === 'submitted' ? 'submitted' : 'unknown';
+      dispatchStatus = (result?.submissionStatus === 'submitted' || result?.inputReceived === true) ? 'submitted' : 'unknown';
       if (dispatchStatus === 'unknown') dispatchError = '投递结果待核实，请检查目标会话，勿重复发送';
     } catch (error) {
       dispatchStatus = 'unknown';

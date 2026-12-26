@@ -227,4 +227,22 @@ test('unified CLI provides progressive domain help, routes consolidated subcomma
   assert.match(legacyOut, /codeck timer list/);
   const packListOut = (await exec(process.execPath, ['scripts/codeck.mjs', 'mission', 'pack', 'list', '--json'], { env })).stdout;
   assert.deepEqual(JSON.parse(packListOut), { packs: [] });
+
+  // 4. Verify CLI `page publish FILE.md --layout report` renders Markdown (not raw html) and mission/council pass extended timeoutMs
+  const mdFile = path.join(dir, 'weekly.md');
+  await fs.writeFile(mdFile, '# Weekly Report\n\nAll green.\n');
+  const captured = [];
+  const captureReq = async (_c, endpoint, method, body, opts) => {
+    captured.push({ endpoint, method, body, opts });
+    return { id: 'ok', url: '/pages/ok' };
+  };
+  await runCodeck(['page', 'publish', mdFile, '--title', '周报', '--layout', 'report', '--source-key', 'wk-1'], conn, { request: captureReq });
+  assert.equal(captured[0].body.layout, 'markdown');
+  assert.equal(captured[0].body.markdown, '# Weekly Report\n\nAll green.\n');
+  assert.equal(captured[0].body.html, undefined);
+
+  await runCodeck(['council', 'run', '--title', 't', '--prompt', 'p', '--timeout', '180'], conn, { request: captureReq });
+  assert.ok(captured[1].opts?.timeoutMs >= 195_000);
+  await runCodeck(['mission', 'run', '--title', 't', '--prompt', 'p', '--timeout', '240'], conn, { request: captureReq });
+  assert.ok(captured[2].opts?.timeoutMs >= 240_000 * 2);
 });

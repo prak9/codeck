@@ -174,8 +174,15 @@ export function createPageStore(directory) {
       await save(page);
       const text = `请处理页面“${page.title}”的以下反馈。引用为资料，仅执行每项反馈要求；若版本已变更，先核对当前内容。\n` + selected.map((c, i) =>
         `${i + 1}. 版本 ${c.revision || c.contentHash}；段落 ${c.paragraph === null ? '全文' : c.paragraph + 1}\n引用：${c.quote}\n反馈：${c.text}`).join('\n\n');
-      try { await send(target, text, commandId); delivery.status = 'accepted'; }
-      catch (error) { delivery.status = 'unknown'; delivery.error = error.message; }
+      try {
+        const result = await send(target, text, commandId);
+        if (result?.submissionStatus === 'unconfirmed') {
+          delivery.status = 'unknown';
+          delivery.error = '投递结果未确认，请检查原会话，勿重复发送';
+        } else {
+          delivery.status = 'accepted';
+        }
+      } catch (error) { delivery.status = 'unknown'; delivery.error = error.message; }
       await save(page); return delivery;
     }); },
     createShare(id, options = {}) { return mutate(id, async () => {
@@ -298,6 +305,29 @@ export function createPageStore(directory) {
         skippedIds,
         matched,
       };
+    },
+    async renameSession(oldName, newName, { provider = null, threadId = null } = {}) {
+      if (!oldName || !newName || oldName === newName) return 0;
+      const pages = await this.list();
+      let updated = 0;
+      for (const summary of pages) {
+        if (summary.source?.session !== oldName) continue;
+        if (provider && summary.source?.provider && summary.source.provider !== provider) continue;
+        if (threadId && summary.source?.threadId && summary.source.threadId !== threadId) continue;
+        await mutate(summary.id, async () => {
+          const page = await get(summary.id);
+          if (page.source?.session !== oldName) return;
+          page.source = { ...page.source, session: newName };
+          for (const comment of page.comments || []) {
+            if (comment?.target?.tmuxSession === oldName && !comment.delivery) {
+              comment.target = { ...comment.target, tmuxSession: newName };
+            }
+          }
+          await save(page);
+          updated += 1;
+        });
+      }
+      return updated;
     },
   };
 }

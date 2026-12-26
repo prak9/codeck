@@ -1,6 +1,6 @@
 import { reconcileChildOrder } from './keyed-children.js?v=1';
 import { renderAutomations, workstationRunLabel } from './workstation-automations.js?v=4';
-import { renderInbox } from './workstation-inbox.js?v=11';
+import { renderInbox } from './workstation-inbox.js?v=12';
 import { safeInboxUrl } from './inbox-format.js?v=3';
 
 const base = '/api/workstation';
@@ -220,7 +220,9 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
 
   function stopView() {
     revision++; route = null; depth = 0;
-    panel.hidden = true; syncNavigation();
+    panel.hidden = true;
+    body.replaceChildren();
+    syncNavigation();
     for (const node of inerted) node.inert = false;
     inerted.clear();
     if (opener?.isConnected && opener.getBoundingClientRect().right > 0 && opener.getClientRects().length) opener.focus({ preventScroll: true });
@@ -626,26 +628,46 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
     const soulBody = el('div', null, 'station-setting-body');
     const soulForm = el('form'), soulInput = el('textarea'), soulMeta = el('p', '展开后加载 SOUL.md…', 'station-meta');
     soulInput.rows = 12;
+    soulInput.disabled = true;
     let soulLoaded = false;
+    let soulLoading = false;
+    const soulRetry = button('重新读取', () => void loadSoul());
+    soulRetry.hidden = true;
+    soulForm.append(field('SOUL.md 内容', soulInput));
+    submit(soulForm, '保存 SOUL.md', async () => {
+      if (!soulLoaded || soulLoading) throw new Error('SOUL.md 尚未加载完成，请稍候再试');
+      await request(base + '/bots/' + bot.id + '/soul', 'PUT', { content: soulInput.value, syncDb: true });
+      if (inflight) await inflight.catch(() => {});
+      await refresh();
+      if (current === revision) paint();
+    });
+    const soulSubmitButton = soulForm.querySelector('button[type="submit"]');
+    if (soulSubmitButton) soulSubmitButton.disabled = true;
     async function loadSoul() {
+      if (soulLoading) return;
+      soulLoading = true;
+      soulRetry.hidden = true;
+      soulInput.disabled = true;
+      if (soulSubmitButton) soulSubmitButton.disabled = true;
       soulMeta.textContent = '正在读取 SOUL.md…';
       try {
         const data = await request(base + '/bots/' + bot.id + '/soul');
         if (current !== revision || !rows.isConnected) return;
         soulInput.value = data.content || '';
+        soulInput.disabled = false;
+        if (soulSubmitButton) soulSubmitButton.disabled = false;
         soulMeta.textContent = data.exists ? '保存时会自动备份历史版本，并同步更新职责与偏好。' : '尚未创建 SOUL.md，保存后自动生成。';
         soulLoaded = true;
       } catch (error) {
-        if (current === revision && rows.isConnected) soulMeta.textContent = error.message || '读取 SOUL.md 失败';
+        if (current === revision && rows.isConnected) {
+          soulMeta.textContent = error.message || '读取 SOUL.md 失败';
+          soulRetry.hidden = false;
+        }
+      } finally {
+        soulLoading = false;
       }
     }
-    soulForm.append(field('SOUL.md 内容', soulInput));
-    submit(soulForm, '保存 SOUL.md', async () => {
-      await request(base + '/bots/' + bot.id + '/soul', 'PUT', { content: soulInput.value, syncDb: true });
-      await loadOverview();
-      if (current === revision) paint();
-    });
-    soulBody.append(soulMeta, soulForm);
+    soulBody.append(soulMeta, soulRetry, soulForm);
     soulSection.append(soulBody);
     soulSection.addEventListener('toggle', () => {
       if (soulSection.open && !soulLoaded) void loadSoul();
@@ -2028,7 +2050,7 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
     if (!route) return;
     const current = revision, view = route.view;
     const task = tasks.find(t => t.id === route.id), bot = bots.find(b => b.id === route.id);
-    heading.textContent = ({ inbox: 'Inbox', pages: 'Pages', automations: 'Automations', bind: '绑定 Bot', detail: task?.title || '任务详情', bot: bot?.name || 'Bot' })[view];
+    heading.textContent = ({ inbox: 'Inbox', pages: 'Outbox', automations: 'Automations', bind: '绑定 Bot', detail: task?.title || '任务详情', bot: bot?.name || 'Bot' })[view];
     tools.replaceChildren(button(depth < 2 ? '返回会话' : '返回', back));
     if (openDrawer) {
       const menu = button('☰', openDrawer);

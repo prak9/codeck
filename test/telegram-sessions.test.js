@@ -280,3 +280,17 @@ test('Telegram lists, selects, queries, and confirms newline-joined queued messa
   assert.ok(f.sent.some((m) => m.text.includes('已确认收到消息')));
   assert.ok(f.sent.some((m) => m.text.includes('焦炭今日模拟盈利 +680 元')));
 });
+
+test('Telegram treats inputReceived=true from AGY as confirmed attempt rather than unconfirmed', async t => {
+  const f = await fixture(t);
+  f.options.sessions.list = async () => [{ name: 'joelead', createdAt: 88, status: 'done', agent: { kind: 'agy', id: 'agy-joe' } }];
+  f.options.sessions.act = async (kind, tgt, args) => {
+    f.actions.push({ kind, target: tgt, args });
+    return { inputReceived: true };
+  };
+  f.snapshots.set('joelead', { thread: { tmux: { name: 'joelead', status: 'done', available: true }, turns: [] }, interactions: [] });
+  const bot = new TelegramSessions(f.options); await bot.load();
+  f.input('/use joelead'); await bot.tick();
+  f.input('发一下日报'); await bot.tick();
+  assert.match(f.sent.at(-1).text, /已尝试发送/);
+});

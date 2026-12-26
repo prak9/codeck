@@ -182,3 +182,31 @@ test('startUploadCleanup runs immediately on startup and stops cleanly', async (
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('resolveDownloadPath and saveUploadStream block symlink escapes outside upload root', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'codeck-upload-symlink-root-'));
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'codeck-upload-symlink-out-'));
+  try {
+    const secretFile = path.join(outside, 'secret.txt');
+    fs.writeFileSync(secretFile, 'top-secret');
+    const linkFile = path.join(root, 'escape.txt');
+    const linkDir = path.join(root, 'escape-dir');
+    fs.symlinkSync(secretFile, linkFile);
+    fs.symlinkSync(outside, linkDir);
+
+    assert.throws(() => resolveDownloadPath(linkFile, root), /非法下载路径/);
+    assert.throws(() => resolveDownloadPath(path.join(linkDir, 'secret.txt'), root), /非法下载路径/);
+    await assert.rejects(
+      saveUploadStream(Readable.from([Buffer.from('overwrite')]), { root, relativePath: 'escape-dir', fileName: 'pwn.txt' }),
+      /非法的上传路径/,
+    );
+    await assert.rejects(
+      saveUploadStream(Readable.from([Buffer.from('overwrite')]), { root, fileName: 'escape.txt' }),
+      /非法的上传路径/,
+    );
+    assert.equal(fs.readFileSync(secretFile, 'utf8'), 'top-secret');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(outside, { recursive: true, force: true });
+  }
+});

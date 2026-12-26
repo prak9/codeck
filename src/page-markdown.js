@@ -173,7 +173,7 @@ export function renderMarkdownDocument({
   const toc = headings.length >= 3
     ? `<aside class="toc-rail" aria-label="目录"><nav class="toc-sticky"><div class="toc-title">目录</div>${headings.map((h) => `<a class="toc-link" href="#${h.id}">${escape(h.text)}</a>`).join('')}</nav></aside>`
     : '';
-  const safeMarkdownPayload = String(markdown || '').replaceAll('</script', '<\\/script');
+  const safeMarkdownPayload = String(markdown || '').replace(/<\/script/giu, '<\\/script');
   const stamp = String(updatedAt || '').slice(0, 19).replace('T', ' ');
   const colophon = `<footer class="colophon"><span>生成方式：Codeck Markdown → Agent-HTML</span><span>${revision ? `版本 ${escape(revision)} · ` : ''}${escape(stamp)}</span></footer>`;
 

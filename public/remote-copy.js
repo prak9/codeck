@@ -1,4 +1,4 @@
-import { autonomyDisplayText } from './remote-autonomy.js?v=11';
+import { autonomyDisplayText } from './remote-autonomy.js?v=30';
 
 export function visibleOutput(text) {
   if (typeof text !== 'string') return '';

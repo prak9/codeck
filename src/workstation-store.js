@@ -338,37 +338,59 @@ export class WorkstationStore {
         this.db.prepare('UPDATE workstation_runs SET target = ?, updated_at = ? WHERE id = ?').run(nextTarget, now, row.id);
         runs += 1;
       }
+      let proposals = 0;
+      let timerChecks = 0;
       if (this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='timers'").get()) {
-        for (const row of this.db.prepare("SELECT id, session_name, payload_json FROM timers WHERE status IN ('active', 'paused')").all()) {
+        for (const row of this.db.prepare("SELECT id, scope_key, session_name, payload_json FROM timers WHERE status IN ('active', 'paused')").all()) {
           let payload;
           try { payload = JSON.parse(row.payload_json || '{}'); } catch { payload = {}; }
           const wsTarget = payload?.workstation?.target;
           const matchWs = matchesSession(wsTarget);
           const matchName = row.session_name === from && (!wsTarget || matchWs);
-          if (!matchWs && !matchName) continue;
+          const matchScope = row.scope_key === `session:${from}` && (!wsTarget || matchWs);
+          if (!matchWs && !matchName && !matchScope) continue;
           if (matchWs) payload.workstation.target = { ...wsTarget, session: to };
-          this.db.prepare('UPDATE timers SET session_name = ?, payload_json = ?, updated_at = ? WHERE id = ?')
-            .run(to, JSON.stringify(payload), now, row.id);
+          const nextScope = row.scope_key === `session:${from}` ? `session:${to}` : row.scope_key;
+          this.db.prepare('UPDATE timers SET scope_key = ?, session_name = ?, payload_json = ?, updated_at = ? WHERE id = ?')
+            .run(nextScope, to, JSON.stringify(payload), now, row.id);
           timers += 1;
         }
       }
       if (this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='events'").get()) {
-        for (const row of this.db.prepare("SELECT id, payload_json FROM events WHERE status IN ('pending', 'requeue')").all()) {
+        for (const row of this.db.prepare("SELECT id, scope_key, payload_json FROM events WHERE status IN ('pending', 'processing')").all()) {
           let payload;
           try { payload = JSON.parse(row.payload_json || '{}'); } catch { continue; }
           const wsTarget = payload?.workstation?.target;
           const matchWs = matchesSession(wsTarget);
           const matchName = payload?.sessionName === from && (!wsTarget || matchWs);
-          if (!matchWs && !matchName) continue;
+          const matchScope = row.scope_key === `session:${from}` && (!wsTarget || matchWs);
+          if (!matchWs && !matchName && !matchScope) continue;
           if (matchWs) payload.workstation.target = { ...wsTarget, session: to };
           if (payload.sessionName === from) payload.sessionName = to;
-          this.db.prepare('UPDATE events SET payload_json = ?, updated_at = ? WHERE id = ?')
-            .run(JSON.stringify(payload), now, row.id);
+          const nextScope = row.scope_key === `session:${from}` ? `session:${to}` : row.scope_key;
+          this.db.prepare('UPDATE events SET scope_key = ?, payload_json = ?, updated_at = ? WHERE id = ?')
+            .run(nextScope, JSON.stringify(payload), now, row.id);
           events += 1;
         }
       }
+      if (this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='workstation_proposals'").get()) {
+        for (const row of this.db.prepare("SELECT id, dispatch_config FROM workstation_proposals WHERE dispatch_mode = 'session' AND status IN ('pending', 'failed')").all()) {
+          let config;
+          try { config = JSON.parse(row.dispatch_config || '{}'); } catch { continue; }
+          if (!matchesSession(config?.target)) continue;
+          config.target = canonicalTarget({ ...config.target, session: to });
+          this.db.prepare('UPDATE workstation_proposals SET dispatch_config = ?, updated_at = ? WHERE id = ?')
+            .run(JSON.stringify(config), now, row.id);
+          proposals += 1;
+        }
+      }
+      if (this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='timer_checks'").get()) {
+        const changed = this.db.prepare("UPDATE timer_checks SET session_name = ? WHERE session_name = ? AND (dispatch_status IS NULL OR dispatch_status != 'confirmed')")
+          .run(to, from).changes;
+        timerChecks += changed;
+      }
       this.db.exec('COMMIT');
-      return { bots, tasks, runs, timers, events };
+      return { bots, tasks, runs, timers, events, proposals, timerChecks };
     } catch (error) {
       this.db.exec('ROLLBACK');
       throw error;
@@ -450,6 +472,8 @@ export class WorkstationStore {
           const collision = this.db.prepare('SELECT id FROM workstation_bots WHERE target = ? AND id != ?').get(nextStored, row.id);
           if (!collision) {
             this.db.prepare('UPDATE workstation_bots SET target = ? WHERE id = ?').run(nextStored, row.id);
+            this.db.prepare('UPDATE workstation_telegram SET revision = ?, changed_at = ? WHERE bot_id = ?')
+              .run(randomUUID(), now, row.id);
             reboundBots += 1;
             continue;
           }

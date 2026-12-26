@@ -53,6 +53,14 @@ test('an agent kind change changes the icon and so the signature', () => {
   assert.notEqual(sign(a), sign(b));
 });
 
+test('a checkpoint summary or attention change updates the terminal sidebar signature', () => {
+  const now = Date.now();
+  const summary = (s) => `${s?.checkpoint?.text || ''}|${s?.checkpoint?.attention?.id || ''}`;
+  const a = [{ name: 'a', status: 'done', activityAt: now, agent: { kind: 'agy' }, checkpoint: { text: '步骤1' } }];
+  const b = [{ name: 'a', status: 'done', activityAt: now, agent: { kind: 'agy' }, checkpoint: { text: '步骤2', attention: { id: 'att-1' } } }];
+  assert.notEqual(sign(a, { summary }), sign(b, { summary }));
+});
+
 test('remote thread sidebar signature ignores sub-second activity ticks and liveOutput churn', () => {
   const now = Date.now();
   const make = (overrides = {}) => ({

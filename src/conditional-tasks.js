@@ -132,6 +132,22 @@ export async function createConditionalTasks({ directory, send, idle, precheck =
       return result;
     }); },
     remove(id, version) { return serialize(async () => { if (version !== undefined) existing(id, version); const next = structuredClone(tasks); delete next[id]; await save(next); }); },
+    renameSession(oldName, newName, { provider = null, threadId = null } = {}) {
+      if (!oldName || !newName || oldName === newName) return Promise.resolve(0);
+      return serialize(async () => {
+        const next = structuredClone(tasks);
+        let updated = 0;
+        for (const task of Object.values(next)) {
+          if (task.session !== oldName) continue;
+          if (provider && task.provider && task.provider !== provider) continue;
+          if (threadId && task.threadId && task.threadId !== threadId) continue;
+          task.session = newName;
+          updated += 1;
+        }
+        if (updated) await save(next);
+        return updated;
+      });
+    },
     tick() { if (!ticking) ticking = serialize(() => run()).finally(() => { ticking = null; }); return ticking; },
   };
 }

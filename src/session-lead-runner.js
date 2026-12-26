@@ -117,9 +117,12 @@ export function createSessionLeadRunner({
 
     const target = sessionTarget(sessions, cleanName, { allowAgy: true });
     let beforeTurns = 0;
+    let beforeLastTurnId = null;
     try {
       const opened = await rpc(connection, { type: 'openThread', ...target, readOnly: true });
-      beforeTurns = (opened?.thread?.turns || []).length;
+      const initialTurns = opened?.thread?.turns || [];
+      beforeTurns = initialTurns.length;
+      beforeLastTurnId = initialTurns.at(-1)?.id ?? null;
     } catch {}
 
     const commandId = `${commandPrefix}-${crypto.randomUUID().slice(0, 12)}`;
@@ -143,7 +146,10 @@ export function createSessionLeadRunner({
         const opened = await rpc(connection, { type: 'openThread', ...target, readOnly: true });
         const thread = opened?.thread || {};
         const turns = thread.turns || [];
-        if (turns.length > beforeTurns) {
+        const latestTurn = turns.at(-1) || null;
+        const hasNewTurn = turns.length > beforeTurns
+          || (latestTurn?.id != null && latestTurn.id !== beforeLastTurnId);
+        if (hasNewTurn) {
           const reply = extractLatestAgentReply(thread);
           if (reply.text) {
             lastText = reply.text;

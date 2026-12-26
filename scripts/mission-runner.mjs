@@ -223,16 +223,6 @@ async function main() {
       }
       : null;
 
-    const pushInboxFn = connection
-      ? async (proposalInput) => {
-        const res = await clientRequest(connection, '/api/workstation/proposals', 'POST', {
-          ...proposalInput,
-          ...(effective.bot ? { bot: effective.bot } : {}),
-        });
-        return { id: res.id || res.proposal?.id || null, created: res.created !== false };
-      }
-      : null;
-
     let resolvedBot = null;
     let botSoulStore = null;
     let workstationShim = null;
@@ -255,6 +245,16 @@ async function main() {
         }
       } catch {}
     }
+
+    const pushInboxFn = connection
+      ? async (proposalInput) => {
+        const res = await clientRequest(connection, '/api/workstation/proposals', 'POST', {
+          ...proposalInput,
+          ...(resolvedBot?.id ? { botId: resolvedBot.id } : {}),
+        });
+        return { id: res.id || res.proposal?.id || null, created: res.created !== false };
+      }
+      : null;
 
     let missionRunner = undefined;
     let onComplete = null;

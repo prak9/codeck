@@ -2,7 +2,7 @@ import { bindWorkfiles, uploadWorkContext } from './workfiles.js?v=4';
 import { renderSessionProgress } from './session-progress.js?v=2';
 import { bindHistorySearch } from './history-search.js?v=2';
 import { bindAlwaysOnPanel } from './always-on-panel.js?v=4';
-import { bindWorkstation, workstationTarget } from './workstation.js?v=35';
+import { bindWorkstation, workstationTarget } from './workstation.js?v=36';
 import { sessionExecutionState, executionLabel, checkpointLabel } from './execution-status.js?v=3';
 import { createTerminalStream, decodeTerminalSocketMessage } from './terminal-stream.js?v=2';
 import { bindMobileScroll } from './mobile-scroll.js?v=2';
@@ -33,11 +33,11 @@ import {
   resetTerminalInput,
 } from './terminal-utils.js?v=22';
 import { createSpeechInput, mergeSpeechDraft } from './remote-speech.js?v=7';
-import { latestAgentOutputText, writeAgentOutputToClipboard } from './remote-copy.js?v=5';
+import { latestAgentOutputText, writeAgentOutputToClipboard } from './remote-copy.js?v=6';
 import { bindOutputHistory } from './terminal-output-history.js?v=1';
 import { acceptStreamCursor, acceptStreamFrame } from './stream-state.js?v=3';
 import { applySnapshotPatch } from './snapshot-patch.js?v=2';
-import { sessionsRenderSignature } from './session-render.js?v=2';
+import { sessionsRenderSignature } from './session-render.js?v=3';
 import { endsTerminalHandoff, terminalComposerKeyAction, terminalDraftForHandoff, terminalDraftForSend } from './terminal-compose.js?v=7';
 import { hideSharedCodexBackgroundFooter } from './terminal-output.js?v=1';
 import {
@@ -769,6 +769,7 @@ function renderSessions({ force = false } = {}) {
   const signature = sessionsRenderSignature(state.sessions, {
     status: session => `${resolveSessionStatus(session)}:${sessionExecutionLabel(session)}`,
     timeLabel: timeAgo,
+    summary: session => `${checkpointLabel(session?.checkpoint) || ''}|${session?.checkpoint?.attention?.id || ''}`,
     active: state.active || '',
     canManage: state.canManage,
     extra: [
@@ -1214,6 +1215,7 @@ function getSessionByIndex(index) {
 
 function switchToSession(sessionName) {
   if (!sessionName) return false;
+  if (workstation?.visible()) void workstation.close();
   if (state.active === sessionName) return true;
   connect(sessionName);
   return true;
@@ -1270,6 +1272,9 @@ function handleSidebarToggleKeydown(event) {
 }
 
 function handleQuickSwitchKeydown(event) {
+  if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || document.querySelector('dialog[open]')) {
+    return false;
+  }
   const digit = parseDigit(event);
   if (event.altKey && !event.metaKey && digit !== null) {
     event.preventDefault();
@@ -1675,7 +1680,15 @@ async function connect(session, { recovery = false } = {}) {
     syncTerminalAccess();
     if (displayReady) focusTerminalInput();
   };
+  let revealFallbackTimer = null;
+  const clearRevealFallback = () => {
+    if (revealFallbackTimer !== null) {
+      clearTimeout(revealFallbackTimer);
+      revealFallbackTimer = null;
+    }
+  };
   const revealGate = createTerminalRevealGate(() => {
+    clearRevealFallback();
     if (state.connectionId !== connectionId || state.active !== session
       || state.socket !== socket) return;
     // A short-lived PTY can close before xterm parses its last frame. Reveal that
@@ -1685,7 +1698,10 @@ async function connect(session, { recovery = false } = {}) {
     terminalElement.style.visibility = '';
     markConnected();
   }, { settleMs: 12, maxWaitMs: 60 });
-  state.cancelTerminalReveal = revealGate.cancel;
+  state.cancelTerminalReveal = () => {
+    clearRevealFallback();
+    revealGate.cancel();
+  };
   socket.onopen = reuseSocket ? null : () => {
     enableTerminalInput();
     markConnected();
@@ -1738,6 +1754,12 @@ async function connect(session, { recovery = false } = {}) {
         if (disconnected || socket.readyState !== WebSocket.OPEN) return;
         state.terminalInputReady = true;
         syncTerminalAccess();
+        if (!displayReady && revealFallbackTimer === null) {
+          revealFallbackTimer = setTimeout(() => {
+            revealFallbackTimer = null;
+            revealGate.parsed();
+          }, 250);
+        }
         return;
       }
       if (output === '\x1bc') return;
@@ -2178,6 +2200,7 @@ $('#handoffButton')?.addEventListener('click', () => {
   const currentProvider = currentSession?.agent?.kind || 'shell';
   const currentCwd = currentSession?.agent?.cwd || currentSession?.cwd || '';
   if (dialog && typeof dialog.showModal === 'function') {
+    dialog.dataset.source = source;
     $('#handoffSourceHint').textContent = `来源会话：${source}（当前 ${currentProvider}）。留空新会话名将原地重置并保留工作文件与进度。`;
     $('#handoffProviderSelect').value = '';
     $('#handoffTargetInput').value = '';
@@ -2190,27 +2213,29 @@ $('#handoffButton')?.addEventListener('click', () => {
     dialog.showModal();
     return;
   }
-  void executeTerminalHandoff({});
+  void executeTerminalHandoff({}, source);
 });
 
 $('#handoffDialogClose')?.addEventListener('click', () => $('#handoffDialog')?.close());
 $('#handoffCancelButton')?.addEventListener('click', () => $('#handoffDialog')?.close());
 $('#handoffForm')?.addEventListener('submit', async (event) => {
   event.preventDefault();
+  const dialog = $('#handoffDialog');
+  const source = dialog?.dataset?.source || state.active;
   const payload = normalizeHandoffRequest({
-    sourceProvider: state.sessions.find((s) => s.name === state.active)?.agent?.kind || 'shell',
+    sourceProvider: state.sessions.find((s) => s.name === source)?.agent?.kind || 'shell',
     targetProvider: $('#handoffProviderSelect')?.value || '',
     targetName: $('#handoffTargetInput')?.value || '',
     note: $('#handoffNoteInput')?.value || '',
     blackboard: $('#handoffBlackboardSelect')?.value || '',
     blackboardDoc: $('#handoffBlackboardDocInput')?.value || '',
   });
-  $('#handoffDialog')?.close();
-  await executeTerminalHandoff(payload);
+  dialog?.close();
+  await executeTerminalHandoff(payload, source);
 });
 
-async function executeTerminalHandoff(payload = {}) {
-  const source = state.active;
+async function executeTerminalHandoff(payload = {}, sourceOverride = '') {
+  const source = sourceOverride || state.active;
   const button = $('#handoffButton');
   if (!source || !state.canManage || button?.disabled) return;
   if (button) { button.disabled = true; button.textContent = '交接中…'; }
@@ -2332,7 +2357,7 @@ $('#switchList').addEventListener('click', (event) => {
   const row = event.target.closest('[data-switch-session]');
   if (!row) return;
   $('#switchDialog').close();
-  connect(row.dataset.switchSession);
+  switchToSession(row.dataset.switchSession);
 });
 
 $('#switchSearchInput')?.addEventListener('input', (event) => {
@@ -2340,6 +2365,7 @@ $('#switchSearchInput')?.addEventListener('input', (event) => {
 });
 
 $('#switchSearchInput')?.addEventListener('keydown', (event) => {
+  if (event.isComposing || event.keyCode === 229) return;
   const rows = [...$('#switchList').querySelectorAll('.switch-row')];
   if (event.key === 'Escape') {
     event.preventDefault();
@@ -2353,7 +2379,7 @@ $('#switchSearchInput')?.addEventListener('keydown', (event) => {
   } else if (event.key === 'Enter' && rows[0]?.dataset.switchSession) {
     event.preventDefault();
     $('#switchDialog').close();
-    connect(rows[0].dataset.switchSession);
+    switchToSession(rows[0].dataset.switchSession);
   }
 });
 
@@ -2500,6 +2526,7 @@ $('#terminalSearchInput')?.addEventListener('input', () => {
   runTerminalSearch('next', { incremental: true });
 });
 $('#terminalSearchInput')?.addEventListener('keydown', (event) => {
+  if (event.isComposing || event.keyCode === 229) return;
   if (event.key === 'Escape') {
     event.preventDefault();
     closeTerminalSearch();

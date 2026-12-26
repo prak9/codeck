@@ -1591,7 +1591,7 @@ export async function sendSessionMessage({ provider, sessionName, threadId, text
         if (!await verifyPane()) return { submissionStatus: 'unconfirmed' };
         const cursor = !command && await agyInputCursor(overrides.agyHistoryFile ?? `${homedir()}/.gemini/antigravity-cli/history.jsonl`);
         await execTmux(exitPaneModeThen(paneId, ['send-keys', '-t', paneId, 'Enter']));
-        if (cursor && await observedAgyInput(cursor, threadId, text)) return { inputReceived: true };
+        if (cursor && await observedAgyInput(cursor, threadId, text)) return { inputReceived: true, submissionStatus: 'submitted' };
         if (command) {
           const wait = overrides.waitForSlashOutput || (() => waitForPaste(SLASH_OUTPUT_DELAY_MS));
           for (let attempt = 0; attempt < MODEL_PICKER_CAPTURE_ATTEMPTS; attempt++) {
@@ -1753,7 +1753,9 @@ export async function sendSessionMessage({ provider, sessionName, threadId, text
         });
       }
       return {
-        ...(provider === 'codex' || provider === 'qodercli' ? { submissionStatus } : {}),
+        ...(provider === 'codex' || provider === 'qodercli'
+          ? { submissionStatus }
+          : (provider === 'claude' && submissionStatus === 'submitted' ? { submissionStatus } : {})),
         ...(terminalWorking ? { terminalWorking: true } : {}),
         ...(inputWasQueued() ? { inputWasQueued: true } : {}),
       };
@@ -2460,12 +2462,12 @@ export async function killSession(name) {
   if (!validateSessionName(name)) throw new Error('无效的会话名');
   sessionModeDirty.delete(name);
   scrollShellCache.delete(name);
-  await exec('tmux', ['kill-session', '-t', name]);
+  await exec('tmux', ['kill-session', '-t', `=${name}`]);
 }
 
 export async function renameSession(name, newName) {
   if (!validateSessionName(name) || !validateSessionName(newName)) throw new Error('无效的会话名');
-  await exec('tmux', ['rename-session', '-t', name, newName]);
+  await exec('tmux', ['rename-session', '-t', `=${name}`, newName]);
 }
 
 // "largest" sizes the window to the biggest attached client and clips every smaller one,

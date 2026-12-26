@@ -118,7 +118,7 @@ self.addEventListener('fetch', (event) => {
       if (cached) return cached;
       const response = await fetch(event.request);
       if (isCacheableStatic(response)) {
-        cache.put(event.request, response.clone()).then(async () => {
+        const writeAndPrune = cache.put(event.request, response.clone()).then(async () => {
           if (!/(?:^\?|&)v=[^&]+/.test(url.search)) return;
           const keys = await cache.keys();
           await Promise.all(keys
@@ -130,6 +130,7 @@ self.addEventListener('fetch', (event) => {
             })
             .map((req) => cache.delete(req)));
         }).catch(() => {});
+        event.waitUntil(writeAndPrune);
       }
       return response;
     })());

@@ -274,7 +274,7 @@ export function createWorkstationAutomations({ store, tracking, listSessions, se
       tracking.recordRun(task.id, { id: event.id, target: plan.target, status: 'unknown', summary: '已开始投递，等待回执' });
       const result = await send({ target, text, commandId });
       if (tracking.task(task.id).runs.find(run => run.id === event.id)?.status === 'confirmed') return { status: 'done' };
-      const status = result?.submissionStatus === 'submitted' ? 'submitted' : 'unknown';
+      const status = (result?.submissionStatus === 'submitted' || result?.inputReceived === true) ? 'submitted' : 'unknown';
       tracking.recordRun(task.id, { id: event.id, target: plan.target, status });
       store.db.prepare("UPDATE timer_checks SET dispatch_status=? WHERE event_id=? AND status='enqueued'").run(status, event.id);
       return status === 'unknown' ? { status, error: '投递结果未知，请检查原会话' } : { status: 'done' };

@@ -93,28 +93,60 @@ function understandWithAgy(context, { signal, proxy, spawnProcess = spawn }) {
       '-p', prompt,
     ], {
       cwd: os.tmpdir(),
-      stdio: ['ignore', 'pipe', 'ignore'],
+      stdio: ['ignore', 'pipe', 'pipe'],
       env: routerProxyEnv(proxy),
       signal,
     });
     let output = '';
+    let stderr = '';
+    let killTimer = null;
+    const onAbort = () => {
+      killTimer = setTimeout(() => {
+        try { child.kill?.('SIGKILL'); } catch {}
+      }, 3_000);
+      killTimer.unref?.();
+    };
+    if (signal) signal.addEventListener('abort', onAbort, { once: true });
+    const cleanup = () => {
+      if (killTimer) { clearTimeout(killTimer); killTimer = null; }
+      if (signal) signal.removeEventListener('abort', onAbort);
+    };
     child.stdout.setEncoding('utf8');
     child.stdout.on('data', (chunk) => { output += chunk; });
+    if (child.stderr) {
+      child.stderr.setEncoding('utf8');
+      child.stderr.on('data', (chunk) => {
+        if (stderr.length < 4096) stderr += chunk.slice(0, 4096 - stderr.length);
+      });
+    }
     child.on('error', (error) => {
+      cleanup();
       if (signal?.aborted) reject(new Error('任务理解超时或已取消，没有执行操作。'));
       else reject(new Error(`AGY 路由器不可用：${error.message}`));
     });
     child.on('close', (code) => {
+      cleanup();
       if (signal?.aborted) { reject(new Error('任务理解超时或已取消，没有执行操作。')); return; }
-      if (code !== 0) { reject(new Error('任务理解失败，未执行。')); return; }
+      if (code !== 0) {
+        if (stderr.trim()) console.warn(`AGY router exited (${code}): ${stderr.trim().slice(0, 400)}`);
+        reject(new Error('任务理解失败，未执行。'));
+        return;
+      }
+      let rawPlan;
       try {
         const envelope = JSON.parse(output.trim());
+        if (!envelope || typeof envelope !== 'object') throw new Error('invalid envelope');
         if (envelope.status && envelope.status !== 'SUCCESS') {
           reject(new Error('任务理解失败，未执行。'));
           return;
         }
-        const rawPlan = envelope.structured_output
+        rawPlan = envelope.structured_output
           ?? (typeof envelope.response === 'string' ? JSON.parse(envelope.response.trim()) : envelope);
+      } catch {
+        reject(new Error('任务理解返回格式无效，未执行。'));
+        return;
+      }
+      try {
         resolve(validateRoute(rawPlan, context));
       } catch (error) {
         reject(error instanceof Error ? error : new Error('任务理解返回格式无效，未执行。'));

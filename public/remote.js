@@ -2,7 +2,7 @@ import { bindWorkfiles, uploadWorkContext } from './workfiles.js?v=4';
 import { renderSessionProgress } from './session-progress.js?v=2';
 import { bindHistorySearch } from './history-search.js?v=2';
 import { bindAlwaysOnPanel } from './always-on-panel.js?v=4';
-import { bindWorkstation, sameWorkstationTarget, workstationTarget } from './workstation.js?v=35';
+import { bindWorkstation, sameWorkstationTarget, workstationTarget } from './workstation.js?v=36';
 import { turnStatusLabel, executionLabel, checkpointLabel } from './execution-status.js?v=3';
 import { filterSessionNames } from './session-search.js?v=1';
 import { filterQuickSwitchSessions } from './terminal-ux.js?v=1';
@@ -34,11 +34,11 @@ import {
   userMessageText,
 } from './agent-model.js?v=60';
 import { reconcileChildOrder } from './keyed-children.js?v=1';
-import { remoteThreadRenderFields, sessionsRenderSignature } from './session-render.js?v=2';
+import { remoteThreadRenderFields, sessionsRenderSignature } from './session-render.js?v=3';
 import { composerControlState, composerSubmitAction, createComposerRequestGate, draftAfterSuccessfulSend, sessionStatusAfterSend } from './remote-composer.js?v=7';
 import { attachmentMessage, validateAttachmentSelection } from './remote-attachments.js?v=2';
 import { deliveryAttemptKey, prepareDeliveryAttempt, shouldKeepDeliveryAttempt, dismissedDeliveryIds, rememberDismissedDeliveries, withoutDismissedDeliveries } from './remote-delivery.js?v=6';
-import { agentOutputText, visibleOutput, writeAgentOutputToClipboard } from './remote-copy.js?v=5';
+import { agentOutputText, visibleOutput, writeAgentOutputToClipboard } from './remote-copy.js?v=6';
 import { currentCommandOutput, setCommandOutput, normalizeSessionCommandOutput, parseModelCommandOutput, parseSkillsCommandOutput } from './remote-command-output.js?v=7';
 import {
   captureTranscriptAnchor,
@@ -320,9 +320,10 @@ function saveCurrentThreadScroll() {
     tmuxSession: state.thread?.tmux?.name || '',
   });
   if (!key || !(state.thread?.turns?.length > 0)) return;
+  if (state.pendingScrollRestore?.key === key) return;
   const transcript = $('#transcript');
   const turnContainer = $('#turns');
-  if (!transcript || !turnContainer) return;
+  if (!transcript || !turnContainer || turnContainer._codeckThreadKey !== key) return;
   const followBottom = transcriptFollow.shouldFollow(transcript);
   const anchor = !followBottom ? captureTranscriptAnchor(transcript, turnContainer) : null;
   state.threadScrollMemory.delete(key);
@@ -1047,17 +1048,20 @@ function openPendingThread(thread, { quiet = false, refresh = true } = {}) {
     truncated: previous?.truncated, oldestTurnId: previous?.oldestTurnId, historyCursor: previous?.historyCursor,
     turns: retained,
   });
+  state.pendingScrollRestore = null;
   state.thread.tmux = { ...thread.tmux };
   state.threadRefreshUntil = 0;
   if (!quiet) setLiveMessage('已连接当前终端会话，可直接参与。');
   renderThreadList();
-  scheduleThreadRender(false);
+  scheduleThreadRender(true);
   closeDrawer();
   if (refresh) loadThreads({ quiet: true }).catch((error) => setLiveMessage(error.message));
 }
 
 function openShellThread(thread, { quiet = false } = {}) {
   if (thread?.provider !== 'shell' || !thread.tmux?.name) return;
+  if (typeof saveCurrentThreadScroll === 'function') saveCurrentThreadScroll();
+  state.pendingScrollRestore = null;
   resetThreadHistory();
   state.threadHandoff = null;
   state.threadOpening = null;
@@ -1074,7 +1078,7 @@ function openShellThread(thread, { quiet = false } = {}) {
   state.threadRefreshUntil = 0;
   if (!quiet) setLiveMessage('已连接 Shell 会话，可直接输入命令。');
   renderThreadList();
-  scheduleThreadRender(false);
+  scheduleThreadRender(true);
   closeDrawer();
 }
 
@@ -1247,7 +1251,7 @@ async function openThread(threadId, {
     if (!result?.resumed) {
       rememberOpenedThread(streamTarget, result.thread);
       const opened = normalizeAgentThread(provider, result.thread);
-      state.thread = sameTarget
+      state.thread = (sameTarget || cachedView?.thread)
         ? reconcileAgentThreadRefresh(state.thread, opened) : opened;
     }
     if (latestTmux) state.thread.tmux = { ...latestTmux };
@@ -3679,7 +3683,8 @@ async function handoffCurrentSession() {
       const input = $('#composerInput');
       if (input) {
         input.value = result.brief;
-        autoResizeComposer();
+        resizeComposer();
+        renderComposerState();
         input.focus();
       }
       setLiveMessage(formatHandoffStatusMessage(result, sessionName));
@@ -4219,16 +4224,18 @@ function openQuickSwitcher() {
   else dialog.querySelector('.switch-row.active, .switch-row')?.focus();
 }
 
-$('#switchList')?.addEventListener('click', (event) => {
+$('#switchList')?.addEventListener('click', async (event) => {
   const row = event.target?.closest?.('.switch-row');
   if (!row?._codeckThread) return;
   $('#switchDialog')?.close();
+  if (workstation?.visible()) await workstation.close();
   openListedThread(row._codeckThread).catch((error) => setLiveMessage(error.message));
 });
 $('#switchSearchInput')?.addEventListener('input', (event) => {
   renderQuickSwitcherList(event.target.value);
 });
 $('#switchSearchInput')?.addEventListener('keydown', (event) => {
+  if (event.isComposing || event.keyCode === 229) return;
   const rows = [...($('#switchList')?.querySelectorAll('.switch-row') || [])];
   if (event.key === 'Escape') {
     $('#switchDialog')?.close();
@@ -4245,6 +4252,7 @@ $('#switchSearchInput')?.addEventListener('keydown', (event) => {
   }
 });
 $('#switchList')?.addEventListener('keydown', (event) => {
+  if (event.isComposing || event.keyCode === 229) return;
   const rows = [...($('#switchList')?.querySelectorAll('.switch-row') || [])];
   const current = rows.indexOf(document.activeElement);
   if (event.key === 'ArrowDown' && rows.length) {
@@ -4258,7 +4266,8 @@ $('#switchList')?.addEventListener('keydown', (event) => {
 });
 
 document.addEventListener('keydown', (event) => {
-  if (!event.defaultPrevented && !event.isComposing && !event.altKey
+  if (!event.defaultPrevented && !event.isComposing && event.keyCode !== 229
+    && !event.altKey && !event.shiftKey
     && (event.metaKey || event.ctrlKey)
     && (event.code === 'KeyK' || event.key?.toLowerCase() === 'k')
     && !document.querySelector('dialog[open]')) {

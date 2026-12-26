@@ -15,12 +15,16 @@ function normalizeTelegramThread(thread, session, provider) {
   if (provider !== 'agy' || !Array.isArray(thread.turns)) {
     return thread.tmux ? thread : { ...thread, tmux };
   }
-  const working = session.status === 'working';
-  const turns = thread.turns.map((turn, index) => (
-    turn?.status
-      ? turn
-      : { ...turn, status: working && index === thread.turns.length - 1 ? 'inProgress' : 'completed' }
-  ));
+  const active = session.status === 'working' || session.status === 'background';
+  const turns = thread.turns.map((turn, index) => {
+    if (turn?.status) return turn;
+    if (index === thread.turns.length - 1) {
+      const hasReplyOrError = Array.isArray(turn?.items)
+        && turn.items.some((item) => item?.type === 'agentMessage' || item?.type === 'agentError');
+      if (active || !hasReplyOrError) return { ...turn, status: 'inProgress' };
+    }
+    return { ...turn, status: 'completed' };
+  });
   return { ...thread, tmux, turns };
 }
 

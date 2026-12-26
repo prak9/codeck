@@ -26,7 +26,7 @@ const execTmuxFallback = (args) => execFileAsync('tmux', args);
 
 export function terminalAttachArgs(session, { readOnly = false, detachOtherClients = true } = {}) {
   const accessArgs = readOnly ? ['-r'] : detachOtherClients ? ['-d'] : [];
-  return ['attach-session', ...accessArgs, '-t', session];
+  return ['attach-session', ...accessArgs, '-t', `=${session}`];
 }
 
 function spawnTerminal(session, size, options) {

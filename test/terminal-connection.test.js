@@ -579,9 +579,9 @@ test('submissions queued during setup or flow recovery are delivered exactly onc
 });
 
 test('read-only clients attach without detaching the session owner', () => {
-  assert.deepEqual(terminalAttachArgs('shared', { readOnly: true }), ['attach-session', '-r', '-t', 'shared']);
-  assert.deepEqual(terminalAttachArgs('owner'), ['attach-session', '-d', '-t', 'owner']);
-  assert.deepEqual(terminalAttachArgs('collaborator', { detachOtherClients: false }), ['attach-session', '-t', 'collaborator']);
+  assert.deepEqual(terminalAttachArgs('shared', { readOnly: true }), ['attach-session', '-r', '-t', '=shared']);
+  assert.deepEqual(terminalAttachArgs('owner'), ['attach-session', '-d', '-t', '=owner']);
+  assert.deepEqual(terminalAttachArgs('collaborator', { detachOtherClients: false }), ['attach-session', '-t', '=collaborator']);
 });
 
 test('terminal output batches adjacent pty fragments into one repaint', () => {

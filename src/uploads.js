@@ -127,8 +127,21 @@ export async function saveUploadStream(request, { fileName, relativePath, conten
   const target = contentType
     ? resolveUploadPath('', `${Date.now()}-${crypto.randomUUID()}${EXTENSIONS.get(contentType)}`, root)
     : resolveUploadPath(relativePath, fileName, root);
+  await fs.promises.mkdir(root, { recursive: true, mode: 0o700 });
+  const realRoot = await fs.promises.realpath(root);
   await fs.promises.mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
-  const temporary = path.join(path.dirname(target), `.upload-${crypto.randomUUID()}.part`);
+  const realParent = await fs.promises.realpath(path.dirname(target));
+  const parentRel = path.relative(realRoot, realParent);
+  if (parentRel.startsWith('..') || path.isAbsolute(parentRel)) {
+    throw new Error('非法的上传路径');
+  }
+  try {
+    const existing = await fs.promises.lstat(target);
+    if (existing.isSymbolicLink()) throw new Error('非法的上传路径');
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+  }
+  const temporary = path.join(realParent, `.upload-${crypto.randomUUID()}.part`);
   let size = 0, header = Buffer.alloc(0);
   const limiter = new Transform({ transform(chunk, _encoding, callback) {
     size += chunk.length;
@@ -182,16 +195,45 @@ export function resolveUploadPath(relativePath, fileName, root = uploadRoot) {
   return target;
 }
 
+function isContainedInRoot(rootDir, targetPath) {
+  const relation = path.relative(rootDir, targetPath);
+  return relation !== '..' && !relation.startsWith(`..${path.sep}`) && !path.isAbsolute(relation);
+}
+
+function nearestExistingRealpath(targetPath) {
+  let cursor = targetPath;
+  while (true) {
+    if (fs.existsSync(cursor)) return fs.realpathSync(cursor);
+    const parent = path.dirname(cursor);
+    if (parent === cursor) return null;
+    cursor = parent;
+  }
+}
+
 export function resolveDownloadPath(rawPath, root = uploadRoot) {
   const rootDir = path.resolve(root);
   const normalized = String(rawPath || '').trim().replace(/^~\//, `${os.homedir()}/`);
   if (!normalized) throw new Error('下载路径不能为空');
   const target = path.isAbsolute(normalized) ? path.resolve(normalized) : path.resolve(rootDir, normalized);
-  const relation = path.relative(rootDir, target);
-  if (relation.startsWith('..') || relation === '..' || relation === '' && target !== rootDir) {
+  if (!isContainedInRoot(rootDir, target)) {
     throw new Error('非法下载路径');
   }
-  if (path.isAbsolute(relation)) throw new Error('非法下载路径');
+  if (fs.existsSync(rootDir)) {
+    const realRoot = fs.realpathSync(rootDir);
+    let targetLstat = null;
+    try { targetLstat = fs.lstatSync(target); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+    if (targetLstat) {
+      let realTarget;
+      try { realTarget = fs.realpathSync(target); }
+      catch { throw new Error('非法下载路径'); }
+      if (!isContainedInRoot(realRoot, realTarget)) throw new Error('非法下载路径');
+      return realTarget;
+    }
+    const existingAncestor = nearestExistingRealpath(path.dirname(target));
+    if (existingAncestor && !isContainedInRoot(realRoot, existingAncestor)) {
+      throw new Error('非法下载路径');
+    }
+  }
   return target;
 }
 

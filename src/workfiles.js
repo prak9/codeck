@@ -176,6 +176,26 @@ export function createWorkfiles(directory, { uploadRoot } = {}) {
     });
     queues.set(scope, operation);
     return operation.finally(() => { if (queues.get(scope) === operation) queues.delete(scope); });
+  }, async renameSession(oldSession, newName) {
+    if (!oldSession?.name || !newName || oldSession.name === newName) return 0;
+    const oldName = oldSession.name;
+    let files;
+    try { files = await fs.readdir(directory); }
+    catch (error) { if (error.code === 'ENOENT') return 0; throw error; }
+    let moved = 0;
+    for (const file of files) {
+      if (!/^[a-f\d]{64}\.json$/u.test(file)) continue;
+      const fullPath = path.join(directory, file);
+      let record;
+      try { record = JSON.parse(await fs.readFile(fullPath, 'utf8')); } catch { continue; }
+      if (record?.session?.name !== oldName) continue;
+      if (oldSession.createdAt != null && record.session.createdAt != null && record.session.createdAt !== oldSession.createdAt) continue;
+      const nextSession = { ...record.session, name: newName };
+      await save(nextSession, record.items || []);
+      if (fileFor(nextSession) !== fullPath) await fs.rm(fullPath, { force: true }).catch(() => {});
+      moved += 1;
+    }
+    return moved;
   }, async file(session, id, versionId) {
     const record = (await list(session)).find(item => item.id === id);
     const version = record?.versions.find(item => item.id === versionId);

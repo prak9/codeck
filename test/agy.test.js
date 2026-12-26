@@ -147,7 +147,9 @@ test('AGY acknowledges a queued submission from its new conversation-specific in
       if (++enter === 1) await fs.appendFile(file, row(threadId));
     },
   });
-  assert.equal((await send()).inputReceived, true);
+  const firstSend = await send();
+  assert.equal(firstSend.inputReceived, true);
+  assert.equal(firstSend.submissionStatus, 'submitted');
   assert.ok(!(await send()).inputReceived, 'a second identical send needs its own AGY record');
   assert.equal(enter, 2);
 });

@@ -3,12 +3,13 @@
 // 会持续拆重建节点（与 xterm 抢主线程，或在 Remote 侧栏吞点击/打断滚动）。
 // 侧栏真正显示的只有名字、状态、粗粒度相对时间、图标与便签摘要：相对时间是分桶的，
 // 秒级抖动多数根本不改变渲染结果。据此算签名，没变就跳过整轮 DOM 重建。
-export function sessionRenderFields(session, { status, timeLabel }) {
+export function sessionRenderFields(session, { status, timeLabel, summary = () => '' }) {
   return [
     session?.name || '',
     status(session),
     timeLabel(session?.activityAt),
     session?.agent?.kind || '',
+    summary(session) || '',
   ].join('\u001f');
 }
 
@@ -33,12 +34,12 @@ export function remoteThreadRenderFields(thread, {
 }
 
 export function sessionsRenderSignature(sessions, {
-  status, timeLabel, row, active = '', canManage = false, extra = '',
+  status, timeLabel, summary = () => '', row, active = '', canManage = false, extra = '',
 } = {}) {
   const rows = Array.isArray(sessions) ? sessions : [];
   const formatRow = typeof row === 'function'
     ? row
-    : (session) => sessionRenderFields(session, { status, timeLabel });
+    : (session) => sessionRenderFields(session, { status, timeLabel, summary });
   return [
     active, String(canManage), extra,
     ...rows.map(formatRow),

@@ -109,8 +109,8 @@ test('remote light theme uses the neutral floating surfaces from the supplied re
   assert.match(css, /:root\[data-theme="light"\] \.tool-card\s*\{[^}]*background:\s*#f7f7f8;/s);
   assert.match(css, /:root\[data-theme="light"\] \.composer\s*\{[^}]*border-radius:\s*29px;[^}]*background:\s*#fff;[^}]*box-shadow:\s*0 12px 36px #00000012/s);
   assert.match(css, /:root\[data-theme="light"\] \.sheet\s*\{[^}]*background:\s*#fff;/s);
-  assert.match(html, /\/remote\.css\?v=63/);
-  assert.match(html, /\/remote\.js\?v=228/);
+  assert.match(html, /\/remote\.css\?v=64/);
+  assert.match(html, /\/remote\.js\?v=229/);
 });
 
 test('a closed mobile drawer cannot cast a shadow over the conversation', () => {
@@ -329,8 +329,8 @@ test('an open Agent session has a labelled touch-sized progress shortcut above t
   assert.doesNotMatch(css, /progress-enabled/);
   assert.match(remoteJs, /const PROGRESS_PROMPT = AUTONOMY_PROGRESS_PROMPT/);
   assert.match(remoteJs, /progressButton'\)\.addEventListener\('click', askProgress\)/);
-  assert.match(html, /remote\.css\?v=63/);
-  assert.match(html, /remote\.js\?v=228/);
+  assert.match(html, /remote\.css\?v=64/);
+  assert.match(html, /remote\.js\?v=229/);
 });
 
 test('remote supports code block copy, scroll memory across thread switches, and Cmd/Ctrl+K quick switch', () => {
@@ -342,6 +342,22 @@ test('remote supports code block copy, scroll memory across thread switches, and
   assert.match(css, /\.reply-code-block\s*\{/);
   assert.match(css, /\.reply-code-copy\s*\{/);
   assert.match(css, /\.switch-row\s*\{/);
+  assert.match(css, /\.switch-dialog\s*\{[^}]*padding:\s*18px 20px/s);
+  assert.match(css, /\.switch-dialog \.sheet-head form\s*\{\s*padding:\s*0;\s*\}/s);
+  assert.match(css, /@media \(max-width: 430px\)[\s\S]*?grid-template-columns:\s*44px minmax\(0, 1fr\) auto/s);
+  assert.doesNotMatch(remoteJs, /autoResizeComposer\(/);
+  assert.match(html, /id="pagesButton"[^>]*>[\s\S]*?Outbox/);
+  assert.match(appHtml, /id="pagesButton"[^>]*>[\s\S]*?Outbox/);
+  const wsJs = fs.readFileSync(new URL('../public/workstation.js', import.meta.url), 'utf8');
+  const inboxJs = fs.readFileSync(new URL('../public/workstation-inbox.js', import.meta.url), 'utf8');
+  const copyJs = fs.readFileSync(new URL('../public/remote-copy.js', import.meta.url), 'utf8');
+  const swJs = fs.readFileSync(new URL('../public/sw.js', import.meta.url), 'utf8');
+  assert.doesNotMatch(wsJs, /\bloadOverview\(/);
+  assert.match(wsJs, /pages:\s*'Outbox'/);
+  assert.match(inboxJs, /view\.closest\('\[hidden\]'\)/);
+  assert.match(inboxJs, /\['codex', 'claude', 'qodercli', 'agy'\]\.includes\(u\.provider\)/);
+  assert.match(copyJs, /remote-autonomy\.js\?v=30/);
+  assert.match(swJs, /event\.waitUntil\(writeAndPrune\)/);
 });
 
 test('the load-earlier control is styled', () => {

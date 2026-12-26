@@ -194,4 +194,27 @@ test('one-to-one Telegram bindings are owner-only and survive restart, retries a
   assert.equal(timerAfter.session_name, 'joelead');
   assert.equal(JSON.parse(timerAfter.payload_json).workstation.target.session, 'joelead');
   assert.notEqual(reopened.telegramBinding(7).key, after.key);
+
+  // Also verify legacy session:<name> scope_key, proposals, timer_checks, and recordHandoff Telegram revision bump
+  const { proposal: prop } = f.store.createProposal({
+    title: '跟进 joelead',
+    prompt: '核查',
+    dispatchMode: 'session',
+    dispatchConfig: { target: { session: 'joelead', createdAt: 4000, provider: 'agy', threadId: 'agy-uuid-2' } },
+  });
+  f.store.db.prepare(`INSERT INTO timers(id, kind, scope_key, due_at, recurrence_ms, reason, session_name, provider, thread_id, cwd, check_cmd_json, payload_json, status, created_at, updated_at)
+    VALUES('legacy-scope-tmr', 'reminder', 'session:joelead', 999999, NULL, 'Ping', 'joelead', 'agy', 'agy-uuid-2', '/tmp', NULL, '{}', 'active', 1, 1)`).run();
+  const secondRename = f.store.recordSessionRename('joelead', 'joe-final', { createdAt: 4000 });
+  assert.equal(secondRename.proposals, 1);
+  assert.equal(f.store.db.prepare("SELECT scope_key FROM timers WHERE id = 'legacy-scope-tmr'").get().scope_key, 'session:joe-final');
+  assert.equal(f.store.proposal(prop.id).dispatchConfig.target.session, 'joe-final');
+
+  const beforeHandoffKey = reopened.telegramBinding(7).key;
+  const handoff = f.store.recordHandoff(
+    { name: 'joe-final', createdAt: 4000, agent: { kind: 'agy', id: 'agy-uuid-2' } },
+    { name: 'joe-final', createdAt: 5000, agent: { kind: 'agy', id: 'agy-uuid-3' } },
+    { fromProvider: 'agy', toProvider: 'agy', reset: true },
+  );
+  assert.equal(handoff.reboundBots, 1);
+  assert.notEqual(reopened.telegramBinding(7).key, beforeHandoffKey, 'recordHandoff bumps Telegram revision on Bot rebind');
 });

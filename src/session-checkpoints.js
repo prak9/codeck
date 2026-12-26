@@ -104,11 +104,20 @@ export async function createCheckpoints(file) {
       const item = entry(next, session);
       if (item.attention?.id === id && item.attention.kind !== 'question') item.attention = null;
     }); },
-    rename(oldName, newName) {
+    rename(oldName, newName, session = null) {
       if (!oldName || !newName || oldName === newName) return Promise.resolve();
       return change(next => {
-        if (!Object.hasOwn(next, oldName) || Object.hasOwn(next, newName)) return;
-        next[newName] = next[oldName];
+        if (!Object.hasOwn(next, oldName)) return;
+        const moving = next[oldName];
+        if (session && !sameSession(moving, session)) return;
+        if (Object.hasOwn(next, newName)) {
+          const existing = next[newName];
+          if (existing && existing.identity !== moving.identity) {
+            const archivedExisting = Object.fromEntries(Object.entries(existing).filter(([key]) => key !== 'archives'));
+            moving.archives = [...(moving.archives || []), archivedExisting];
+          }
+        }
+        next[newName] = moving;
         delete next[oldName];
       });
     },

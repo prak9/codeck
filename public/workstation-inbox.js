@@ -332,6 +332,8 @@ export async function renderInbox(host, { token, jump, jumpByName, openTask, onC
       window.removeEventListener('keydown', onQuickKeyDown);
       return;
     }
+    if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+    if (view.closest('[hidden]') || document.querySelector('dialog[open]')) return;
     if (viewMode !== 'inbox' || !activeDecisionDeck.length || !todosOpen) return;
     const action = resolveQuickDecisionShortcut(event);
     if (!action) return;
@@ -388,7 +390,7 @@ export async function renderInbox(host, { token, jump, jumpByName, openTask, onC
 
   function dispatchableSessions() {
     return (latestData?.updates || []).filter(u =>
-      u.target && ['codex', 'claude', 'qodercli'].includes(u.provider),
+      u.target && ['codex', 'claude', 'qodercli', 'agy'].includes(u.provider),
     );
   }
 

@@ -317,6 +317,7 @@ export async function runCodeck(argv, connection, { request = clientRequest, rpc
         ? options.providers.split(',').map((item) => item.trim()).filter(Boolean)
         : undefined;
       const timeoutMs = options.timeout ? Math.round(Number(options.timeout) * 1000) : undefined;
+      const requestTimeoutMs = Math.max(60_000, (Number.isFinite(timeoutMs) ? timeoutMs : 120_000) + 15_000);
       const result = await call('/api/council', 'POST', {
         title: options.title || name || '',
         prompt: promptText,
@@ -325,7 +326,7 @@ export async function runCodeck(argv, connection, { request = clientRequest, rpc
         ...(options.publish ? { publish: true } : {}),
         ...(options.folder ? { folder: options.folder } : {}),
         ...(Number.isFinite(timeoutMs) ? { timeoutMs } : {}),
-      });
+      }, { timeoutMs: requestTimeoutMs });
       return normalizePageResultUrl(result);
     }
     throw new Error('未知 council 命令');
@@ -347,6 +348,9 @@ export async function runCodeck(argv, connection, { request = clientRequest, rpc
       const objective = options.file ? await fs.readFile(options.file, 'utf8') : (options.prompt || '');
       if (!objective.trim() && !options.bot) throw new Error('执行 mission 需要 --prompt、--file 或 --bot');
       const timeoutMs = options.timeout ? Math.round(Number(options.timeout) * 1000) : undefined;
+      const maxRounds = options['max-rounds'] ? Math.max(1, Number(options['max-rounds']) || 2) : 2;
+      const perRoleMs = Number.isFinite(timeoutMs) ? timeoutMs : 300_000;
+      const requestTimeoutMs = Math.max(60_000, perRoleMs * (maxRounds * 2 + 2) + 30_000);
       const result = await call('/api/missions', 'POST', {
         title: options.title || name || '',
         ...(objective.trim() ? { objective } : {}),
@@ -360,7 +364,7 @@ export async function runCodeck(argv, connection, { request = clientRequest, rpc
         ...(options.folder ? { folder: options.folder } : {}),
         ...(Number.isFinite(timeoutMs) ? { timeoutMs } : {}),
         ...(options['dry-run'] ? { dryRun: true } : {}),
-      });
+      }, { timeoutMs: requestTimeoutMs });
       return normalizePageResultUrl(result);
     }
     throw new Error('未知 mission 命令');
@@ -582,13 +586,16 @@ export async function runCodeck(argv, connection, { request = clientRequest, rpc
       if (options.id && options['source-key']) throw new Error('--id 与 --source-key 请选择一个');
       if (!options['source-key'] && (options.session || options.revision)) throw new Error('来源信息需要 --source-key');
       const content = await fs.readFile(name, 'utf8');
-      const inferredLayout = options.layout || (/\.(?:md|markdown)$/i.test(name) ? 'markdown' : undefined);
-      const images = inferredLayout === 'markdown' ? await inlineLocalMarkdownImages(name, content) : undefined;
+      const isMarkdownFile = /\.(?:md|markdown)$/i.test(name);
+      const renderAsMarkdown = options.layout === 'markdown'
+        || (isMarkdownFile && (!options.layout || options.layout === 'report'));
+      const inferredLayout = renderAsMarkdown ? 'markdown' : options.layout;
+      const images = renderAsMarkdown ? await inlineLocalMarkdownImages(name, content) : undefined;
       const body = {
         title: options.title,
         ...(inferredLayout ? { layout: inferredLayout } : {}),
         ...(options.folder ? { folder: options.folder === '/' ? null : options.folder } : {}),
-        ...(inferredLayout === 'markdown' ? { markdown: content, ...(images ? { images } : {}) } : { html: content }),
+        ...(renderAsMarkdown ? { markdown: content, ...(images ? { images } : {}) } : { html: content }),
         ...(options.evidence ? { evidence: JSON.parse(await fs.readFile(options.evidence, 'utf8')) } : {}),
         ...(options['source-key'] ? { source: { key: options['source-key'], session: options.session, revision: options.revision } } : {}),
       };

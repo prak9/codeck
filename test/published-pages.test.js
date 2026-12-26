@@ -419,3 +419,35 @@ test('owner can delete from reader page and run dry-run/real batch cleanup by id
   });
   assert.match(formatClientResult(cliDel), /已删除页面 p-other/);
 });
+
+test('sendComments records unknown on unconfirmed delivery, renameSession cascades pages, and uppercase </SCRIPT> is escaped', async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'codeck-pages-review-fixes-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const store = createPageStore(dir);
+  const page = await store.publish({
+    title: 'Script Escape Test',
+    layout: 'markdown',
+    markdown: 'Example tag: </SCRIPT><script>alert(1)</script>',
+    source: { key: 'rename:test', session: 'old-sess', provider: 'agy', threadId: 'th-1' },
+  });
+  const full = await store.get(page.id);
+  const mdSourceBlock = full.html.match(/<script type="text\/plain" id="markdownSource">([\s\S]*?)<\/script>/)?.[1] || '';
+  assert.doesNotMatch(mdSourceBlock, /<\/script/i, 'case-insensitive closing script tag inside markdownSource must be escaped');
+  assert.match(mdSourceBlock, /<\\\/script/i);
+  const comment = await store.addComment(page.id, {
+    quote: 'Example tag',
+    text: 'Check this',
+    paragraph: 0,
+    contentHash: full.contentHash,
+  }, { provider: 'agy', threadId: 'th-1', tmuxSession: 'old-sess' });
+
+  const moved = await store.renameSession('old-sess', 'new-sess', { provider: 'agy', threadId: 'th-1' });
+  assert.equal(moved, 1);
+  const afterRename = await store.get(page.id);
+  assert.equal(afterRename.source.session, 'new-sess');
+  assert.equal(afterRename.comments[0].target.tmuxSession, 'new-sess');
+
+  const delivery = await store.sendComments(page.id, [comment.id], async () => ({ submissionStatus: 'unconfirmed' }));
+  assert.equal(delivery.status, 'unknown');
+  assert.match(delivery.error, /未确认/);
+});

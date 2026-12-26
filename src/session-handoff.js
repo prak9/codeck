@@ -234,6 +234,27 @@ export async function handoffSession({
     extraNote: note,
   });
 
+  let briefSent = false;
+  if (realizedProvider !== 'shell' && typeof submitBrief === 'function') {
+    let ready = typeof capturePane !== 'function';
+    if (!ready) {
+      const deadline = Date.now() + readyTimeoutMs;
+      while (Date.now() < deadline) {
+        const screen = await capturePane(resolvedTarget).catch(() => '');
+        if (isAgentPromptReady(screen, realizedProvider)) {
+          ready = true;
+          break;
+        }
+        await new Promise((resolve) => setTimeout(resolve, readyPollMs));
+      }
+    }
+    if (ready) {
+      await submitBrief(resolvedTarget, brief, { client: realizedProvider });
+      briefSent = true;
+      await invalidateSessions?.();
+    }
+  }
+
   let copiedWorkfiles = 0;
   const refreshed = await listSessions();
   const created = refreshed.find((s) => s.name === resolvedTarget)
@@ -260,27 +281,6 @@ export async function handoffSession({
       reset: inPlace,
     })
     : { reboundTasks: 0, reboundBots: 0, pendingBotRebinds: [] };
-
-  let briefSent = false;
-  if (realizedProvider !== 'shell' && typeof submitBrief === 'function') {
-    let ready = typeof capturePane !== 'function';
-    if (!ready) {
-      const deadline = Date.now() + readyTimeoutMs;
-      while (Date.now() < deadline) {
-        const screen = await capturePane(resolvedTarget).catch(() => '');
-        if (isAgentPromptReady(screen, realizedProvider)) {
-          ready = true;
-          break;
-        }
-        await new Promise((resolve) => setTimeout(resolve, readyPollMs));
-      }
-    }
-    if (ready) {
-      await submitBrief(resolvedTarget, brief, { client: realizedProvider });
-      briefSent = true;
-      await invalidateSessions?.();
-    }
-  }
 
   return {
     sourceSession: source.name,

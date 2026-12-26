@@ -254,8 +254,17 @@ export function createContextHub({
   async function inspectLegacyMemory() {
     if (!legacyMemoryStore) return { status: 'absent', customFiles: 0 };
     try {
-      const files = await legacyMemoryStore.listFiles();
-      const custom = files.filter((f) => !['instructions.md', 'index.md', 'reported.md'].includes(f.path));
+      const listed = await legacyMemoryStore.listFiles();
+      const files = Array.isArray(listed)
+        ? listed
+        : [
+          ...(listed?.baseline || []),
+          ...(listed?.notes || []),
+          ...(listed?.progress || []),
+          ...(listed?.archive || []),
+          ...(listed?.blueprints || []),
+        ];
+      const custom = files.filter((f) => !['instructions.md', 'index.md', 'reported.md'].includes(f?.path));
       return {
         status: 'frozen-compatibility',
         directory: legacyMemoryStore.directory,

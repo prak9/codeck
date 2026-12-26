@@ -246,6 +246,8 @@ test('Unified ContextHub searches across AGY history, Blackboard body+notes, Pag
   assert.equal(ov.layers.botSouls.withSoul, 1);
   assert.equal(ov.layers.legacyMemory.status, 'frozen-compatibility');
   assert.equal(ov.layers.legacyMemory.customFiles, 0);
+  assert.ok(ov.layers.legacyMemory.totalFiles >= 3, 'inspectLegacyMemory aggregates object file lists instead of silently failing');
+  assert.equal(ov.layers.legacyMemory.directory, legacyMemoryStore.directory);
   assert.match(formatClientResult(ov), /Codeck 白盒上下文总览/);
 
   // UI wiring sanity

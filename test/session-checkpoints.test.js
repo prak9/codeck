@@ -76,3 +76,19 @@ test('progress links reject unsafe schemes and needs-user survives ordinary runn
  await store.set(s,{text:'已选口径',progress:{verified:'验收口径已确认'}});
  assert.equal(store.get(s).progress.sourceTurnId, undefined);
 });
+
+test('rename preserves checkpoint even when target name has a stale dead entry', async t => {
+ const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'checkpoint-rename-'));
+ t.after(() => fs.rm(dir, { recursive: true, force: true }));
+ const file = path.join(dir, 'state.json');
+ const store = await createCheckpoints(file);
+ const deadTarget = { name: 'joelead', createdAt: 100, agent: { kind: 'codex', id: 'old-dead' } };
+ const activeSrc = { name: 'joe', createdAt: 200, agent: { kind: 'agy', id: 'live-agy' } };
+ await store.set(deadTarget, { text: '旧死会话便签' });
+ await store.set(activeSrc, { text: '活跃会话便签', progress: { goal: '盯期货日报' } });
+ await store.rename('joe', 'joelead', activeSrc);
+ const renamed = { ...activeSrc, name: 'joelead' };
+ assert.equal(store.get(renamed)?.text, '活跃会话便签');
+ assert.equal(store.get(renamed)?.progress?.goal, '盯期货日报');
+ assert.equal(store.get(activeSrc), null);
+});

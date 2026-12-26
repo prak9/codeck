@@ -264,7 +264,7 @@ export class TelegramSessions {
       try {
         if (chatSend) this.typing();
         const result = await this.sessions.act(kind, target, { ...args, commandId: `telegram-${this.botId}-${entry.id}` });
-        const status = result?.submissionStatus;
+        const confirmed = result?.submissionStatus === 'submitted' || result?.inputReceived === true;
         if (chatSend) {
           await this.change(s => { s.inbox.find(e => e.id === entry.id).status = 'done'; });
           this.nextScan = 0;
@@ -276,7 +276,7 @@ export class TelegramSessions {
           return;
         }
         await this.notice(entry, kind === 'send'
-          ? `[${target.tmuxSession}] ${status === 'submitted' ? '已尝试发送，等待会话回执；不要重复发送。' : '发送未确认，请检查终端；不会自动重发。'}`
+          ? `[${target.tmuxSession}] ${confirmed ? '已尝试发送，等待会话回执；不要重复发送。' : '发送未确认，请检查终端；不会自动重发。'}`
           : fixed && kind === 'stop' ? '已请求停止。' : `[${target.tmuxSession}] 操作已处理。`, target);
         if (kind === 'send') await this.change(s => { s.inbox.find(e => e.id === entry.id).delivery = { text: args.text, at: this.now(), confirmed: false }; });
         this.nextScan = 0;

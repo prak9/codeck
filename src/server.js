@@ -118,7 +118,11 @@ const parseClipboardJson = express.json({ limit: '512kb' });
 const parsePageJson = express.json({ limit: '20mb' });
 app.use((req, res, next) => {
   if (req.method === 'POST' && ['/api/uploads/images', '/api/uploads/files'].includes(req.path)) return next();
-  if (req.path === '/api/clipboards' || req.path.startsWith('/api/clipboards/') || req.path === '/api/blackboards' || req.path.startsWith('/api/blackboards/') || req.path.startsWith('/blackboards/')) return parseClipboardJson(req, res, next);
+  if (req.path === '/api/clipboards' || req.path.startsWith('/api/clipboards/')
+    || req.path === '/api/blackboards' || req.path.startsWith('/api/blackboards/') || req.path.startsWith('/blackboards/')
+    || (req.path.startsWith('/api/workstation/bots/') && req.path.endsWith('/soul'))) {
+    return parseClipboardJson(req, res, next);
+  }
   if (req.path === '/api/pages' || req.path.startsWith('/api/pages/') || req.path.startsWith('/pages/')) return parsePageJson(req, res, next);
   return parseJson(req, res, next);
 });
@@ -363,7 +367,7 @@ function flexibleSizeSupport() {
   return flexibleSizePromise;
 }
 
-async function sessionSnapshotForAuth(auth) {
+async function sessionSnapshotForAuth(auth, { includePaneId = false } = {}) {
   let [sessions, flexibleSize] = await Promise.all([sessionSnapshots.get(), flexibleSizeSupport()]);
   await checkpoints.observe(sessions.map(session => ({ ...session, status: resolveSessionStatus(session),
     pendingApprovalId: [...agentHub.pendingRequests.values()].find(({ provider, request }) =>
@@ -374,10 +378,11 @@ async function sessionSnapshotForAuth(auth) {
     // 有结构化会话的, pane 摘录走 thread 通道 (sessionPaneExcerpts), 不在这里广播。
     // 但 shell 会话与还没暴露 thread id 的 agent 会话从不开 thread, 会话列表是它们
     // 唯一的内容来源 —— 对这两类必须继续带上, 否则连最近的输出都看不到。
-    const { paneId: _paneId, liveOutput, ...publicSession } = session;
+    const { paneId, liveOutput, ...publicSession } = session;
     const threadless = !session.agent || !session.agent.id;
     return {
       ...publicSession,
+      ...(includePaneId && auth.owner && paneId ? { paneId } : {}),
       ...(auth.owner ? { checkpoint: checkpoints.get(session) } : {}),
       ...(auth.owner && threadless && liveOutput ? { liveOutput } : {}),
       agent: session.agent ? {
@@ -505,8 +510,22 @@ app.patch('/api/sessions/:name', ownerOnly, async (req, res, next) => {
     await renameSession(oldName, newName);
     try { workstation.recordSessionRename(oldName, newName, { createdAt: before?.createdAt ?? null }); }
     catch (error) { console.error('Session rename workstation sync:', error.message); }
-    try { await checkpoints.rename(oldName, newName); }
+    try { await checkpoints.rename(oldName, newName, before); }
     catch (error) { console.error('Session rename checkpoint sync:', error.message); }
+    try { if (before) await workfiles.renameSession(before, newName); }
+    catch (error) { console.error('Session rename workfiles sync:', error.message); }
+    try {
+      await pageStore.renameSession(oldName, newName, {
+        provider: before?.agent?.kind || null,
+        threadId: before?.agent?.id || null,
+      });
+    } catch (error) { console.error('Session rename pages sync:', error.message); }
+    try {
+      await conditionalTasks.renameSession(oldName, newName, {
+        provider: before?.agent?.kind || null,
+        threadId: before?.agent?.id || null,
+      });
+    } catch (error) { console.error('Session rename conditional tasks sync:', error.message); }
     invalidateSessionSnapshots().catch(() => {});
     res.json({ ok: true });
   } catch (error) { next(error); }
@@ -565,6 +584,7 @@ app.post('/api/uploads/files', ownerOnly, async (req, res, next) => {
 
 app.get('/api/download', ownerOnly, (req, res, next) => {
   try {
+    res.set('Cache-Control', 'private, no-store');
     const filePath = resolveDownloadPath(req.query.path, uploadRoot);
     if (!fs.existsSync(filePath)) return res.status(404).json({ error: '文件不存在' });
     const stat = fs.statSync(filePath);
@@ -927,7 +947,7 @@ server.on('close', () => {
 
 const sessionActions = createTelegramSessionAdapter({
   connection: { url: `https://127.0.0.1:${port}`, token: accessToken, ca: String(tls.cert) },
-  list: async () => (await sessionSnapshotForAuth({ owner: true })).sessions,
+  list: async () => (await sessionSnapshotForAuth({ owner: true }, { includePaneId: true })).sessions,
   read: async target => (await threadFeed.refresh(target))?.snapshot,
   pendingRequests: () => [...agentHub.pendingRequests.values()],
   create: async task => { const result = await createTelegramTask(task); await invalidateSessionSnapshots(); return result; },

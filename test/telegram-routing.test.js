@@ -79,7 +79,7 @@ test('understandTelegram supports explicit routerProvider=agy with proxy env and
   assert.deepEqual(seen.args.slice(0, 6), ['--disable-slash-commands', '--effort', 'low', '--output-format', 'json', '--json-schema']);
   assert.equal(seen.args[7], '-p');
   assert.match(seen.args[8], /quant-lead/);
-  assert.deepEqual(seen.options.stdio, ['ignore', 'pipe', 'ignore']);
+  assert.deepEqual(seen.options.stdio, ['ignore', 'pipe', 'pipe']);
   assert.equal(seen.options.env.HTTP_PROXY, 'http://127.0.0.1:7890');
   assert.equal(seen.options.env.HTTPS_PROXY, 'http://127.0.0.1:7890');
   assert.equal(route.clarification, null);
@@ -90,5 +90,21 @@ test('understandTelegram supports explicit routerProvider=agy with proxy env and
   await assert.rejects(
     understandTelegram(agyContext, { routerProvider: 'invalid' }),
     /不支持的 Telegram 路由 Provider/,
+  );
+  await assert.rejects(
+    understandTelegram(agyContext, {
+      routerProvider: 'agy',
+      spawnProcess: () => {
+        const child = new EventEmitter();
+        child.stdout = new PassThrough();
+        child.stderr = new PassThrough();
+        queueMicrotask(() => {
+          child.stdout.end('not valid json');
+          child.emit('close', 0);
+        });
+        return child;
+      },
+    }),
+    /任务理解返回格式无效，未执行。/,
   );
 });
