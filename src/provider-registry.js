@@ -174,7 +174,7 @@ const PROVIDER_ADAPTERS = Object.freeze({
     isAgent: true,
     supportsResume: true,
     supportsDispatch: false,
-    supportsTelegram: false,
+    supportsTelegram: true,
     supportsHandoff: true,
     supportsCouncil: true,
     binary: 'agy',

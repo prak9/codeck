@@ -124,7 +124,11 @@ export function startTelegramService({ configFile, directory, sessions, understa
             }
             const candidate = new TelegramSessions({ ...config, botId: identity.id,
               api: local ? (method, args) => method === 'getUpdates' ? readLocalUpdates(incoming, args, controller.signal) : api(method, args) : api, sessions, understand, signal: controller.signal,
-              binding: () => binding?.(identity.id) || (channel === primary ? null : { key: 'detached', target: null }),
+              binding: () => {
+                const resolved = binding?.(identity.id);
+                if (resolved?.target) return resolved;
+                return channel === primary ? null : (resolved || { key: 'detached', target: null });
+              },
               directory: path.join(directory, String(identity.id)) });
             try { await candidate.load(); }
             catch { throw safeError('Telegram 存档读取失败；未启动接入或覆盖旧记录', 'CONFIG'); }

@@ -2,13 +2,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { CodexAppServer } from './codex-app-server.js';
 import { sessionTarget } from './telegram-sessions.js';
+import { isTelegramProvider } from './provider-registry.js';
 
 export const ROUTE_SCHEMA = { type: 'object', additionalProperties: false, required: ['clarification', 'actions'], properties: {
   clarification: { type: ['string', 'null'] }, actions: { type: 'array', items: { type: 'object', additionalProperties: false,
     required: ['kind', 'session', 'text', 'cwd', 'provider'], properties: {
       kind: { enum: ['list', 'select', 'status', 'send', 'stop', 'create', 'watch', 'unwatch'] },
       session: { type: ['string', 'null'] }, text: { type: ['string', 'null'] }, cwd: { type: ['string', 'null'] },
-      provider: { enum: ['codex', 'claude', 'qodercli', null] },
+      provider: { enum: ['codex', 'claude', 'qodercli', 'agy', null] },
     } } },
 } };
 const INSTRUCTIONS = `你是 Codeck Telegram 的按需路由器，不是执行 Agent。只根据提供的数据理解当前用户请求并返回结构化路由，不执行任务，不调用工具，不读取文件或联网。
@@ -32,7 +33,7 @@ export function validateRoute(plan, context) {
     if (a.kind === 'create') {
       if (typeof a.text !== 'string' || !a.text.trim()) throw new Error('新任务缺少具体目标');
       const provider = a.provider || 'codex';
-      if (!['codex', 'claude', 'qodercli'].includes(provider)) throw new Error('不支持的 Agent 类型');
+      if (!isTelegramProvider(provider)) throw new Error('不支持的 Agent 类型');
       let cwd = a.cwd;
       if (cwd) {
         if (typeof cwd !== 'string') throw new Error('目录格式无效');
@@ -43,7 +44,7 @@ export function validateRoute(plan, context) {
       return { kind: 'create', text: a.text.trim(), provider, cwd };
     }
     if (a.kind === 'list') return { kind: 'list' };
-    const target = sessionTarget(context.sessions, a.session);
+    const target = sessionTarget(context.sessions, a.session, { allowAgy: true });
     if (a.kind === 'send' && (typeof a.text !== 'string' || !a.text.trim())) throw new Error('缺少要发送的任务');
     return { kind: a.kind, target, ...(a.kind === 'send' ? { text: a.text.trim() } : {}) };
   });

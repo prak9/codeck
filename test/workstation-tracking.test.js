@@ -156,4 +156,21 @@ test('one-to-one Telegram bindings are owner-only and survive restart, retries a
   f.store.removeBot(a.id);
   assert.equal(reopened.telegramBinding(7).target, null);
   assert.equal(reopened.telegramBinding(8).target.session, 'report');
+
+  // AGY bots can bind Telegram and updating a bot target bumps the binding revision
+  const agySession = { name: 'joe', createdAt: 3000, agent: { kind: 'agy', id: 'agy-uuid-1' } };
+  f.sessions.push(agySession);
+  const joe = f.store.createBot({ name: 'joe', target: { session: 'joe', createdAt: 3000, provider: 'agy', threadId: 'agy-uuid-1' } });
+  assert.equal((await assign(joe.id, '7')).status, 204);
+  const before = reopened.telegramBinding(7);
+  assert.equal(before.target.provider, 'agy');
+  const nextAgy = { name: 'joe', createdAt: 4000, agent: { kind: 'agy', id: 'agy-uuid-2' } };
+  f.sessions.push(nextAgy);
+  const patchRes = await f.request('/bots/' + joe.id, 'PATCH', {
+    target: { session: 'joe', createdAt: 4000, provider: 'agy', threadId: 'agy-uuid-2' },
+  });
+  assert.equal(patchRes.status, 200);
+  const after = reopened.telegramBinding(7);
+  assert.equal(after.target.threadId, 'agy-uuid-2');
+  assert.notEqual(after.key, before.key, 'retargetting a bound bot bumps Telegram revision');
 });

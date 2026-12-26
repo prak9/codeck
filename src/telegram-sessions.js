@@ -1,10 +1,12 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { sessionExecutionState, executionLabel, turnStatusLabel } from '../public/execution-status.js';
-import { userMessageText, threadExecutionState } from '../public/agent-model.js';
+import { userMessageMatchCount, userMessageText, threadExecutionState } from '../public/agent-model.js';
+import { isTelegramProvider } from './provider-registry.js';
 
 const HELP = '可以直接说：看看 research 的进展、让 report 继续，或新开任务研究 XX。\n也支持 /sessions、/use 会话名、/status、/stop。回复通知会回到原会话。';
 const key = t => JSON.stringify([t.provider, t.threadId, t.tmuxSession]);
+const isPendingThreadId = id => typeof id === 'string' && id.startsWith('tmux:');
 const terminal = status => ['completed', 'failed', 'errored', 'interrupted'].includes(status);
 export function sessionTarget(sessions, name, { allowAgy = false, allowPending = false } = {}) {
   const s = sessions.find(s => s.name === name);
@@ -130,11 +132,16 @@ export class TelegramSessions {
   }
   async liveTarget(target) {
     const sessions = await this.sessions.list();
-    const live = sessionTarget(sessions, target.tmuxSession);
+    const live = sessionTarget(sessions, target.tmuxSession, { allowAgy: true });
     const session = sessions.find(s => s.name === target.tmuxSession);
     this.requireCurrentBinding();
+    const sameCreated = target.createdAt != null && session.createdAt === target.createdAt;
+    const upgradedAgyPending = target.provider === 'agy' && live.provider === 'agy'
+      && isPendingThreadId(target.threadId) && sameCreated;
     if ((target.createdAt != null && session.createdAt !== target.createdAt) ||
-      (target.threadId ? key(live) !== key(target) : !target.paneId || session.paneId !== target.paneId || live.provider !== target.provider)) {
+      (target.threadId
+        ? (!upgradedAgyPending && key(live) !== key(target))
+        : !target.paneId || session.paneId !== target.paneId || live.provider !== target.provider)) {
       throw new Error('会话身份已变化，请重新选择；没有发送。');
     }
     return target.createdAt == null ? live : { ...live, createdAt: target.createdAt };
@@ -215,7 +222,7 @@ export class TelegramSessions {
       if (!fixed && this.understand && text && !text.startsWith('/') && !interaction && !entry.direct) return await this.route(entry);
       if (!text || ['/start', '/help'].includes(text)) return await this.notice(entry, HELP);
       if (text === '/sessions') {
-        const list = (await this.sessions.list()).filter(s => ['codex', 'claude', 'qodercli'].includes(s.agent?.kind));
+        const list = (await this.sessions.list()).filter(s => isTelegramProvider(s.agent?.kind));
         return await this.notice(entry, list.map(s => `${s.name} · ${executionLabel(sessionExecutionState(s))}`).join('\n') || '暂无 Agent 会话。');
       }
       const command = text.match(/^\/(use|watch|unwatch)\s+(.+)$/);
@@ -225,7 +232,7 @@ export class TelegramSessions {
           await this.change(s => { for (const [k, w] of Object.entries(s.watches)) if (w.target.tmuxSession === name) delete s.watches[k]; });
           return await this.notice(entry, `已取消 ${name} 的通知。`);
         }
-        const target = sessionTarget(await this.sessions.list(), name);
+        const target = sessionTarget(await this.sessions.list(), name, { allowAgy: true });
         if (!this.state.watches[key(target)]) await this.watch(target);
         if (verb === 'use') await this.change(s => { s.selected = target; });
         return await this.notice(entry, `${verb === 'use' ? '已选择并订阅' : '已订阅'} ${name}。`, target);
@@ -298,12 +305,13 @@ export class TelegramSessions {
       let snapshot;
       try {
         const live = await this.liveTarget(target);
-        if (!target.threadId) {
+        if (!target.threadId || (isPendingThreadId(target.threadId) && live.threadId !== target.threadId)) {
           const old = target;
           await this.change(s => {
             s.watches[key(live)] = { ...s.watches[key(old)], target: live }; delete s.watches[key(old)];
             if (s.selected && key(s.selected) === key(old)) s.selected = live;
             for (const b of Object.values(s.bindings)) if (b.target && key(b.target) === key(old)) b.target = live;
+            for (const e of s.inbox) if (e.target && key(e.target) === key(old)) e.target = live;
           });
           target = live;
         }
@@ -348,7 +356,8 @@ export class TelegramSessions {
             const d = e.delivery;
             if (!d.chat || d.finished) continue;
             const turn = thread.turns?.find(t => !t.deliveryOnly && !t.localOnly && ((d.turnId && t.id === d.turnId) ||
-              t.items?.some(i => i.type === 'userMessage' && !i.delivery && !String(i.id).startsWith('delivery:') && userMessageText(i) === d.text)));
+              t.items?.some(i => i.type === 'userMessage' && !i.delivery && !String(i.id).startsWith('delivery:')
+                && userMessageMatchCount(target.provider, userMessageText(i), d.text) > 0)));
             if (turn) {
               d.turnId = turn.id; d.confirmed = true;
               if (terminal(turn.status)) {
@@ -366,7 +375,8 @@ export class TelegramSessions {
             continue;
           }
           if (e.delivery.confirmed) continue;
-          const received = thread.turns?.some(t => t.items?.some(i => i.type === 'userMessage' && userMessageText(i) === e.delivery.text && !i.delivery));
+          const received = thread.turns?.some(t => t.items?.some(i => i.type === 'userMessage'
+            && userMessageMatchCount(target.provider, userMessageText(i), e.delivery.text) > 0 && !i.delivery));
           if (received) { e.delivery.confirmed = true; this.queue(s, `receipt:${e.id}`, `[${target.tmuxSession}] 已确认收到消息。`, target, e.messageId); }
         }
       });

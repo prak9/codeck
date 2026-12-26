@@ -16,6 +16,13 @@ test('new task starts via one tmux creation with an initial CLI prompt, not past
   assert.match(calls[0].args.at(-1), /codex --no-alt-screen/);
   await assert.rejects(createTelegramTask({ name: 'bad;name', provider: 'codex', cwd: os.tmpdir(), text: 'work' }));
   await assert.rejects(createTelegramTask({ name: 'fine', provider: 'shell', cwd: os.tmpdir(), text: 'work' }));
+
+  const agyCalls = [];
+  const agyResult = await createTelegramTask({ name: 'tg-456-0', provider: 'agy', cwd: os.tmpdir(), text: '调研标的' },
+    async (file, args) => { agyCalls.push({ file, args }); return { stdout: '%456\n' }; });
+  assert.equal(agyResult.provider, 'agy');
+  assert.equal(agyResult.paneId, '%456');
+  assert.match(agyCalls[0].args.at(-1), /agy --dangerously-skip-permissions --prompt-interactive '调研标的'/);
 });
 
 test('the startup shell preserves a multiline prompt as data, including shell substitutions and leading flags', async t => {

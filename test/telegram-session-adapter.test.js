@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createTelegramSessionAdapter } from '../src/telegram-session-adapter.js';
 
-for (const provider of ['codex', 'claude', 'qodercli']) test(`${provider} uses existing session commands and never creates a model thread`, async () => {
+for (const provider of ['codex', 'claude', 'qodercli', 'agy']) test(`${provider} uses existing session commands and never creates a model thread`, async () => {
   const calls = [];
   const target = { provider, threadId: 'thread', tmuxSession: 'work' };
   const adapter = createTelegramSessionAdapter({ connection: {},
@@ -55,4 +55,40 @@ test('workstation and Telegram identify the same live question without fetching 
   session.createdAt = 6;
   await assert.rejects(adapter.act('answer', target, { ...pending, answer: '季度' }), /变化|过期/);
   assert.equal(calls.length, 1);
+});
+
+test('AGY snapshots normalize tail turn status from live tmux status and expose native questions', async () => {
+  const session = {
+    name: 'quant-lead', createdAt: 100, status: 'working',
+    agent: { kind: 'agy', id: 'uuid-1', question: { id: 'q-agy', prompt: '批准方案？', options: ['同意', '拒绝'] } },
+  };
+  const target = { provider: 'agy', threadId: 'uuid-1', tmuxSession: 'quant-lead', createdAt: 100 };
+  const rawTurns = [
+    { id: '1', items: [{ id: 'agy-step-1', type: 'userMessage', content: [{ type: 'text', text: '旧问题' }] }, { id: 'agy-step-2', type: 'agentMessage', text: '旧回答' }] },
+    { id: '3', items: [{ id: 'agy-step-3', type: 'userMessage', content: [{ type: 'text', text: '新问题' }] }, { id: 'agy-step-4', type: 'agentMessage', text: '中间输出' }] },
+  ];
+  const adapter = createTelegramSessionAdapter({
+    connection: {},
+    list: async () => [session],
+    read: async () => ({ thread: { id: 'uuid-1', turns: rawTurns } }),
+    pendingRequests: () => [],
+    rpc: async () => ({}),
+  });
+
+  const whileWorking = await adapter.read(target);
+  assert.equal(whileWorking.thread.tmux.status, 'working');
+  assert.equal(whileWorking.thread.turns[0].status, 'completed');
+  assert.equal(whileWorking.thread.turns[1].status, 'inProgress');
+  assert.equal(whileWorking.interactions.length, 1);
+  assert.equal(whileWorking.interactions[0].id, 'q-agy');
+
+  const pending = await adapter.pending();
+  assert.equal(pending.length, 1);
+  assert.equal(pending[0].target.provider, 'agy');
+
+  session.status = 'done';
+  delete session.agent.question;
+  const afterDone = await adapter.read(target);
+  assert.equal(afterDone.thread.tmux.status, 'done');
+  assert.equal(afterDone.thread.turns[1].status, 'completed');
 });

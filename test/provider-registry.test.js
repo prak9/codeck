@@ -26,7 +26,7 @@ test('provider registry is the single source of truth for capabilities, launch c
   assert.deepEqual(CLIENT_IDS, ['shell', 'codex', 'claude', 'qodercli', 'agy']);
   assert.deepEqual(AGENT_PROVIDER_IDS, ['codex', 'claude', 'qodercli', 'agy']);
   assert.deepEqual(DISPATCH_PROVIDER_IDS, ['codex', 'claude', 'qodercli']);
-  assert.deepEqual(TELEGRAM_PROVIDER_IDS, ['codex', 'claude', 'qodercli']);
+  assert.deepEqual(TELEGRAM_PROVIDER_IDS, ['codex', 'claude', 'qodercli', 'agy']);
   assert.deepEqual(COUNCIL_PROVIDER_IDS, ['codex', 'claude', 'qodercli', 'agy']);
 
   assert.equal(isValidClient('agy'), true);
@@ -36,7 +36,7 @@ test('provider registry is the single source of truth for capabilities, launch c
   assert.equal(isDispatchProvider('agy'), false);
   assert.equal(isDispatchProvider('claude'), true);
   assert.equal(isTelegramProvider('qodercli'), true);
-  assert.equal(isTelegramProvider('agy'), false);
+  assert.equal(isTelegramProvider('agy'), true);
 
   assert.match(buildClientLaunchCommand('agy', 'new'), /HTTP_PROXY=http:\/\/127\.0\.0\.1:7890.*agy --dangerously-skip-permissions$/);
   assert.match(buildClientLaunchCommand('agy', 'resume'), /--continue$/);

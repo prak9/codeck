@@ -17,4 +17,16 @@ test('clarification performs no actions and new tasks cannot invent directories 
   assert.throws(() => validateRoute({ clarification: null, actions: [action('create', null, 'work', null, 'shell')] }, context));
   const route = validateRoute({ clarification: null, actions: [action('create', null, '研究 XX', '/work/research')] }, context);
   assert.equal(route.actions[0].provider, 'codex');
+  const agyCreate = validateRoute({ clarification: null, actions: [action('create', null, '用 AGY 看下', '/work/research', 'agy')] }, context);
+  assert.equal(agyCreate.actions[0].provider, 'agy');
+});
+
+test('routing resolves existing AGY sessions just like codex/claude/qodercli', () => {
+  const agyContext = {
+    text: '看看 quant-lead 进展',
+    sessions: [{ name: 'quant-lead', cwd: '/home/x/py', agent: { kind: 'agy', id: 'agy-uuid-1' } }],
+    selected: null,
+  };
+  const route = validateRoute({ clarification: null, actions: [action('status', 'quant-lead')] }, agyContext);
+  assert.deepEqual(route.actions[0].target, { provider: 'agy', threadId: 'agy-uuid-1', tmuxSession: 'quant-lead' });
 });

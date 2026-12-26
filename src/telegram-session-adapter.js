@@ -1,12 +1,43 @@
 import { sessionTarget } from './telegram-sessions.js';
 import { sessionRpc } from './session-rpc.js';
+import { isTelegramProvider } from './provider-registry.js';
+
+const isPendingThreadId = (id) => typeof id === 'string' && id.startsWith('tmux:');
+
+function normalizeTelegramThread(thread, session, provider) {
+  if (!thread || !session) return thread;
+  const tmux = thread.tmux || {
+    name: session.name,
+    status: session.status,
+    question: session.agent?.question || null,
+    available: true,
+  };
+  if (provider !== 'agy' || !Array.isArray(thread.turns)) {
+    return thread.tmux ? thread : { ...thread, tmux };
+  }
+  const working = session.status === 'working';
+  const turns = thread.turns.map((turn, index) => (
+    turn?.status
+      ? turn
+      : { ...turn, status: working && index === thread.turns.length - 1 ? 'inProgress' : 'completed' }
+  ));
+  return { ...thread, tmux, turns };
+}
 
 export function createTelegramSessionAdapter({ connection, list, read, pendingRequests, create, rpc = sessionRpc }) {
   async function validate(target) {
     const sessions = await list();
-    const current = sessionTarget(sessions, target.tmuxSession);
-    if (current.provider !== target.provider || current.threadId !== target.threadId ||
-      (target.createdAt != null && sessions.find(s => s.name === target.tmuxSession)?.createdAt !== target.createdAt)) throw new Error('会话身份已变化');
+    const current = sessionTarget(sessions, target.tmuxSession, { allowAgy: true });
+    const session = sessions.find(s => s.name === target.tmuxSession);
+    const sameCreated = target.createdAt == null || session?.createdAt === target.createdAt;
+    const upgradedAgyPending = target.provider === 'agy' && current.provider === 'agy'
+      && isPendingThreadId(target.threadId) && target.createdAt != null && session?.createdAt === target.createdAt;
+    if (current.provider !== target.provider
+      || (!upgradedAgyPending && current.threadId !== target.threadId)
+      || !sameCreated) {
+      throw new Error('会话身份已变化');
+    }
+    return { current, session };
   }
   function interactionsFor(session, requests) {
     const target = { session: session.name, createdAt: session.createdAt, provider: session.agent.kind, threadId: session.agent.id };
@@ -37,15 +68,16 @@ export function createTelegramSessionAdapter({ connection, list, read, pendingRe
     }));
   }
   async function snapshot(target) {
-    await validate(target);
-    const value = await read(target);
-    const session = (await list()).find(s => s.name === target.tmuxSession && s.agent?.kind === target.provider && s.agent?.id === target.threadId);
-    return { ...value, interactions: session ? interactionsFor(session, pendingRequests()) : [] };
+    const { current, session } = await validate(target);
+    const value = await read(current);
+    const liveSession = (await list()).find(s => s.name === current.tmuxSession && s.agent?.kind === current.provider && s.agent?.id === current.threadId) || session;
+    const thread = normalizeTelegramThread(value?.thread, liveSession, current.provider);
+    return { ...value, ...(thread ? { thread } : {}), interactions: liveSession ? interactionsFor(liveSession, pendingRequests()) : [] };
   }
   return { list, read: snapshot,
     async pending() {
       const requests = pendingRequests();
-      return (await list()).filter(s => ['codex', 'qodercli', 'claude'].includes(s.agent?.kind) && s.agent.id)
+      return (await list()).filter(s => isTelegramProvider(s.agent?.kind) && s.agent.id)
         .flatMap(s => interactionsFor(s, requests));
     },
     async create(task) {
@@ -54,18 +86,18 @@ export function createTelegramSessionAdapter({ connection, list, read, pendingRe
       return create(task);
     },
     async act(kind, target, args) {
-      await validate(target);
-      if (kind === 'send') return rpc(connection, { type: 'sendSessionMessage', ...target, text: args.text, commandId: args.commandId });
-      if (kind === 'stop') return rpc(connection, { type: 'interruptSession', ...target, scope: 'foreground', commandId: args.commandId });
-      const session = (await list()).find(s => s.name === target.tmuxSession && s.agent?.kind === target.provider && s.agent.id === target.threadId);
+      const { current } = await validate(target);
+      if (kind === 'send') return rpc(connection, { type: 'sendSessionMessage', ...current, text: args.text, commandId: args.commandId });
+      if (kind === 'stop') return rpc(connection, { type: 'interruptSession', ...current, scope: 'foreground', commandId: args.commandId });
+      const session = (await list()).find(s => s.name === current.tmuxSession && s.agent?.kind === current.provider && s.agent?.id === current.threadId);
       const live = session && interactionsFor(session, pendingRequests()).find(i => i.kind === (kind === 'approve' ? 'approval' : 'question')
         && String(i.id) === String(args.id) && (args.key == null || i.key === args.key));
       if (!live) throw new Error('询问已过期，不会回答另一个请求');
-      if (kind === 'approve') return rpc(connection, { type: 'resolveApproval', ...target, requestId: live.id, decision: args.decision });
+      if (kind === 'approve') return rpc(connection, { type: 'resolveApproval', ...current, requestId: live.id, decision: args.decision });
       if (kind !== 'answer') throw new Error('未知操作');
-      if (live.native) return rpc(connection, { type: 'answerSessionQuestion', ...target, questionId: live.id, answer: args.answer }, { subscribe: true });
+      if (live.native) return rpc(connection, { type: 'answerSessionQuestion', ...current, questionId: live.id, answer: args.answer }, { subscribe: true });
       if (!live.questionId) throw new Error('多项问题请在网页回答');
-      return rpc(connection, { type: 'resolveInteraction', ...target, requestId: live.id, answers: { [live.questionId]: [args.answer] } });
+      return rpc(connection, { type: 'resolveInteraction', ...current, requestId: live.id, answers: { [live.questionId]: [args.answer] } });
     },
   };
 }

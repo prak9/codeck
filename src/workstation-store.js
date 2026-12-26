@@ -279,9 +279,16 @@ export class WorkstationStore {
       const conflict = this.db.prepare('SELECT id FROM workstation_bots WHERE target = ? AND id != ?').get(nextTargetJson, id);
       if (conflict) throw workstationError(409, '此主对话已绑定其他 Bot');
     }
+    const targetChanged = target !== undefined && nextTargetJson !== JSON.stringify(existing.target);
     const edited = this.db.prepare(`UPDATE workstation_bots SET purpose=?, instructions=?, role=?, parent_bot_id=?, mission_config=?, target=?
       WHERE id=? RETURNING *`).get(nextPurpose, nextInstructions, nextRole, nextParent, nextMissionJson, nextTargetJson, id);
     if (!edited) throw workstationError(404, 'Bot 不存在');
+    if (targetChanged) {
+      // Bump Telegram binding revision so TelegramSessions.syncBinding() immediately
+      // switches its selected target and watches to the rebound live session.
+      this.db.prepare('UPDATE workstation_telegram SET revision=?, changed_at=? WHERE bot_id=?')
+        .run(randomUUID(), Date.now(), id);
+    }
     return botRecord(edited);
   }
 

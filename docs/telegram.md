@@ -28,16 +28,16 @@ Codeck 以执行 session 为中心，没有常驻总控 Agent、总控入口或�
 
 ## 绑定工作台 Bot
 
-1. 在侧栏 **Bots → 展开对应 Bot → 管理 Bot → Telegram** 选择已连接的 Telegram 用户名，点击 **绑定 Telegram**。普通与 Remote 模式均可操作。目前支持以 Codex、Claude、Qoder 为主会话的 Bot。
+1. 在侧栏 **Bots → 展开对应 Bot → 管理 Bot → Telegram** 选择已连接的 Telegram 用户名，点击 **绑定 Telegram**。普通与 Remote 模式均可操作。支持以 Codex、Claude、Qoder、AGY 为主会话的 Bot。
 2. 用配置中的 owner 账号私聊这只机器人。直接发任务，或发 `/status` 查进展、`/stop` 中断当前执行。待答或审批通知可直接回复。固定入口只向绑定的主会话发送，普通消息按原文作为任务传给 Agent。`/start` 会显示当前对应的工作台 Bot 及会话。
 3. 要同时使用第二个机器人，把它的 BotFather Token 单独保存为权限 0600 的文件，在原配置中加入 `"additionalTokenFiles": ["/home/x/.config/codeck/telegram-report-token"]`。普通模式 **设置 → 后台服务** 关闭再启用 Telegram 即可重新加载配置，然后在另一个工作台 Bot 下完成绑定。附加机器人共用 owner、代理和网页地址，各自保存消息、回执及订阅。
-4. 更换绑定时，先在原 Bot 的 **Telegram → 解除 Telegram 绑定** 操作，再到新 Bot 绑定。同一 Telegram 机器人和同一工作台 Bot 各最多有一个对应方。解绑或删除工作台 Bot 后，该机器人等待下一次绑定。先前通知和积压消息不会投到新主会话。
+4. 更换绑定时，先在原 Bot 的 **Telegram → 解除 Telegram 绑定** 操作，再到新 Bot 绑定。同一 Telegram 机器人和同一工作台 Bot 各最多有一个对应方。主配置中的机器人在解绑或删除工作台 Bot 后回到跨会话命令模式；附加机器人等待下一次绑定。先前通知和积压消息不会投到新主会话。
 
 固定绑定后，在 Telegram 私聊发一句话就会进入该 Bot 的主会话。等待时显示 Telegram 的输入提示，最终答复直接展示正文。技术回执留在本机存档。回复审批消息可写“同意”或“拒绝”，回复单项问题可直接写答案。
 
 已有本机服务接收同一机器人的更新时，可在配置中以字符串数组 `localInboxBotIds` 登记对应 Telegram ID。原服务继续接收 Telegram 更新，将授权私聊以 `<update_id>.json` 原子写入 `~/.codeck/telegram/<bot-id>/incoming/`。Codeck 持久化更新后才清理文件。普通的独占接入仍通过 Telegram long polling。
 
-主配置中的机器人在首次绑定前可继续用下面的跨会话命令。附加机器人从首次连接起等待绑定。
+主配置中的机器人在未绑定或解除绑定后均可使用下面的跨会话命令（覆盖 Codex、Claude、Qoder、AGY 会话）。附加机器人从首次连接起等待绑定。
 
 ## 使用
 
@@ -50,7 +50,7 @@ Codeck 以执行 session 为中心，没有常驻总控 Agent、总控入口或�
 
 明确目标时直接处理；会话或项目有实质歧义时简短追问，普通回复或回复该追问都可继续；“取消”取消尚未执行的澄清请求。查询进展不会转换为继续执行。
 
-新任务默认 Codex，沿用 Codeck 的 CLI 启动命令和现有权限配置；可明确指定 Claude 或 Qoder。项目目录匹配现有会话的 cwd 或用户明确提供的路径；未指定时继承当前明确会话的目录，否则使用 Codeck 服务工作目录。不会凭模型猜测创建目录。新 session 名为 `tg-消息ID-步骤`，任务通过 CLI 初始 prompt 参数启动，不经过粘贴/Enter。返回的 pane 与首次 thread 关联后才允许后续输入；启动尚未就绪时给出提示，不重复启动。
+新任务默认 Codex，沿用 Codeck 的 CLI 启动命令和现有权限配置；可明确指定 Claude、Qoder 或 AGY。项目目录匹配现有会话的 cwd 或用户明确提供的路径；未指定时继承当前明确会话的目录，否则使用 Codeck 服务工作目录。不会凭模型猜测创建目录。新 session 名为 `tg-消息ID-步骤`，任务通过 CLI 初始 prompt 参数启动，不经过粘贴/Enter。返回的 pane 与首次 thread 关联后才允许后续输入；启动尚未就绪时给出提示，不重复启动。
 
 内部路由 JSON 不发给用户。模型只获得请求、必要的澄清上下文与会话元数据，不获得全量对话历史；只读路由调用有 60 秒连接/执行超时，这不是用户任务的执行预算。理解失败不猜测执行，也不自动重试任务。
 

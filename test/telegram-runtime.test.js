@@ -125,3 +125,43 @@ test('two configured Telegram accounts deliver owner messages to separate fixed 
     assert.equal(saved.offset, 12); assert.equal(saved.selected.tmuxSession, names[id]);
   }
 });
+
+test('unbinding the primary Telegram bot restores cross-session mode while additional bots stay detached', { timeout: 6000 }, async t => {
+  const f = await fixture(t);
+  const extra = path.join(f.directory, 'second');
+  await fs.writeFile(extra, '8:extra_fixture_secret_0123456789', { mode: 0o600 });
+  const settings = JSON.parse(await fs.readFile(f.configFile, 'utf8'));
+  await fs.writeFile(f.configFile, JSON.stringify({ ...settings, additionalTokenFiles: [extra] }));
+  const replies = new Map();
+  const donePrimary = Promise.withResolvers();
+  const doneExtra = Promise.withResolvers();
+  const service = startTelegramService({
+    ...f,
+    logger: { info() {}, warn() {} },
+    sessions: {
+      list: async () => [{ name: 'quant-lead', createdAt: 22, status: 'done', agent: { kind: 'agy', id: 'uuid-q' } }],
+      read: async () => ({ thread: { turns: [] } }),
+      act: async () => ({ submissionStatus: 'submitted' }),
+    },
+    binding: (id) => ({ key: `detached:${id}`, since: 0, name: null, target: null }),
+    apiFactory: ({ token }, { signal }) => async (method, payload) => {
+      const id = Number(token.split(':')[0]);
+      if (method === 'getMe') return { id, username: id === 12345 ? 'primary_bot' : 'extra_bot' };
+      if (method === 'getWebhookInfo') return {};
+      if (method === 'sendMessage') {
+        replies.set(id, payload.text);
+        if (id === 12345) donePrimary.resolve();
+        if (id === 8) doneExtra.resolve();
+        return { message_id: 30 };
+      }
+      if (!payload.offset) {
+        return [{ update_id: 5, message: { date: 5, message_id: 5, text: '/sessions', from: { id: 42 }, chat: { type: 'private', id: 42 } } }];
+      }
+      return new Promise((_, reject) => signal.addEventListener('abort', () => reject(Error('stopped')), { once: true }));
+    },
+  });
+  t.after(async () => { service.stop(); await service.done; });
+  await Promise.all([donePrimary.promise, doneExtra.promise]);
+  assert.match(replies.get(12345), /quant-lead/, 'unbound primary returns to cross-session mode and lists AGY sessions');
+  assert.match(replies.get(8), /尚未绑定/, 'unbound additional bot stays detached');
+});

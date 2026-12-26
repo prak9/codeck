@@ -247,3 +247,36 @@ test('a fixed chat warns once on a missing receipt and can still deliver a late 
   f.snapshots.get('a').thread.turns = [{ id: 'late', status: 'completed', items: [{ type: 'userMessage', content: f.actions[0].text }, { type: 'agentMessage', text: '库存已核实。' }] }];
   await resumed.tick(); assert.equal(f.sent[1].text, '库存已核实。'); assert.equal(f.actions.length, 1);
 });
+
+test('Telegram lists, selects, queries, and confirms newline-joined queued messages on AGY sessions', async t => {
+  const f = await fixture(t);
+  const agySession = { name: 'quant-lead', createdAt: 77, status: 'done', agent: { kind: 'agy', id: 'agy-uuid-1' } };
+  f.options.sessions.list = async () => [agySession];
+  f.snapshots.set('quant-lead', {
+    thread: {
+      tmux: { name: 'quant-lead', status: 'done', available: true },
+      turns: [{ id: '1', status: 'completed', items: [{ type: 'agentMessage', text: '前瞻正常。' }] }],
+    },
+    interactions: [],
+  });
+  const bot = new TelegramSessions(f.options); await bot.load();
+  f.input('/sessions'); await bot.tick();
+  assert.match(f.sent[0].text, /quant-lead/);
+  f.input('/use quant-lead'); await bot.tick();
+  assert.equal(bot.state.selected.provider, 'agy');
+  f.input('/status'); await bot.tick();
+  assert.match(f.sent[2].text, /前瞻正常/);
+  f.input('查一下今天焦炭'); await bot.tick();
+  assert.equal(f.actions[0].target.provider, 'agy');
+  // Simulate AGY dequeuing two queued prompts into one newline-joined userMessage
+  f.snapshots.get('quant-lead').thread.turns.push({
+    id: '2', status: 'completed',
+    items: [
+      { type: 'userMessage', content: [{ type: 'text', text: `其他排队消息\n${f.actions[0].args.text}` }] },
+      { type: 'agentMessage', text: '焦炭今日模拟盈利 +680 元。' },
+    ],
+  });
+  f.advance(12000); await bot.tick();
+  assert.ok(f.sent.some((m) => m.text.includes('已确认收到消息')));
+  assert.ok(f.sent.some((m) => m.text.includes('焦炭今日模拟盈利 +680 元')));
+});
