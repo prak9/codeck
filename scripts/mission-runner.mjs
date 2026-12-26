@@ -211,9 +211,12 @@ async function main() {
     const publishPageFn = connection
       ? async (payload) => {
         const res = await clientRequest(connection, '/api/pages/publish', 'POST', payload);
+        const pageUrl = typeof res.url === 'string' && res.url.startsWith('/')
+          ? res.url
+          : `/pages/${encodeURIComponent(res.id)}`;
         return {
           id: res.id,
-          url: new URL(res.url, connection.url).href,
+          url: pageUrl,
           title: res.title,
           folder: res.folder || null,
         };

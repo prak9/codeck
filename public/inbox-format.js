@@ -24,6 +24,7 @@ const SOURCE_META = {
   daily_report: { label: '期货日报', tone: 'info', category: 'digest' },
   quant_weekly_reflection: { label: '周度复盘', tone: 'info', category: 'digest' },
   quant_researcher: { label: '量化研究', tone: 'accent', category: 'alert' },
+  invest_lead: { label: '投研主管', tone: 'accent', category: 'alert' },
   invest_monitor: { label: '投研监控', tone: 'accent', category: 'alert' },
   session_signal: { label: '会话信号', tone: 'accent', category: 'alert' },
   nightly_review: { label: '夜间复盘', tone: 'neutral', category: 'nightly' },
@@ -40,6 +41,22 @@ const SECTION_LABELS = new Map([
   ['异构 Critic', '异构盲审'],
 ]);
 
+function isCodeckInternalHost(hostname, origin = '') {
+  const host = String(hostname || '').toLowerCase().replace(/^\[|\]$/gu, '');
+  if (!host) return false;
+  if (typeof globalThis.location?.origin === 'string' && origin && origin === globalThis.location.origin) {
+    return true;
+  }
+  if (host === 'localhost' || host === '::1') return true;
+  if (/\.(?:local|lan|internal|home\.arpa)$/u.test(host)) return true;
+  if (/^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/u.test(host)) return true;
+  if (/^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/u.test(host)) return true;
+  if (/^192\.168\.\d{1,3}\.\d{1,3}$/u.test(host)) return true;
+  if (/^172\.(?:1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3}$/u.test(host)) return true;
+  if (/^100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}$/u.test(host)) return true;
+  return false;
+}
+
 export function safeInboxUrl(raw) {
   if (typeof raw !== 'string') return '';
   const trimmed = raw.trim();
@@ -47,7 +64,15 @@ export function safeInboxUrl(raw) {
   if (trimmed.startsWith('/') && !trimmed.startsWith('//')) return trimmed;
   try {
     const parsed = new URL(trimmed);
-    return ['http:', 'https:'].includes(parsed.protocol) ? parsed.href : '';
+    if (!['http:', 'https:'].includes(parsed.protocol)) return '';
+    // Keep Codeck report/blackboard links relative to the current browser origin so
+    // external port-forwarding / reverse-proxy access never breaks on a LAN IP host.
+    const isCodeckPath = /^\/(?:pages|blackboards)\/[a-zA-Z0-9._-]+(?:\/|$)/u.test(parsed.pathname);
+    const isCodeckSourcePage = /^\/pages\/source-[a-f0-9]{16,}(?:\/|$)/u.test(parsed.pathname);
+    if (isCodeckPath && (isCodeckSourcePage || isCodeckInternalHost(parsed.hostname, parsed.origin))) {
+      return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+    }
+    return parsed.href;
   } catch {
     return '';
   }

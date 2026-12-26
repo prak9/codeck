@@ -521,6 +521,12 @@ test('inbox-format transforms noisy titles, telemetry walls, inline lists, and r
   assert.deepEqual(ev.links, [{ label: '完整 PDF', url: 'https://192.168.1.16:3391/a.pdf' }]);
   assert.deepEqual(ev.notes, ['仓库底稿：~/py/journal/a.md']);
   assert.equal(safeInboxUrl('javascript:alert(1)'), '');
+  // LAN/Codeck page URLs must be relativized so external port-forwarded access resolves to the active browser origin.
+  assert.equal(safeInboxUrl('https://192.168.1.16:3392/pages/source-4d2211f6f860f8745983566bd95bfb00'), '/pages/source-4d2211f6f860f8745983566bd95bfb00');
+  assert.equal(safeInboxUrl('https://192.168.1.16:3392/pages/report-1?share=abc#top'), '/pages/report-1?share=abc#top');
+  assert.equal(safeInboxUrl('https://127.0.0.1:4310/blackboards/bb-py/view?doc=AGENTS.md'), '/blackboards/bb-py/view?doc=AGENTS.md');
+  assert.equal(safeInboxUrl('https://github.com/pages/getting-started'), 'https://github.com/pages/getting-started');
+  assert.equal(safeInboxUrl('https://www.sec.gov/Archives/edgar/data/1'), 'https://www.sec.gov/Archives/edgar/data/1');
 
   const nightly = formatNightlyDisplay({
     id: 'P1',
@@ -612,6 +618,17 @@ test('daily report proposals preserve page url via CLI and API while rejecting u
   const saved = await okRes.json();
   assert.equal(saved.source, 'daily_report');
   assert.equal(saved.dispatchConfig.url, '/pages/source-abc123');
+
+  // LAN host /pages/... URLs posted by scripts are stored as relative paths so port-forwarded access works.
+  const lanRes = await f.req('/proposals', 'POST', {
+    title: '投研简报 · 2026-12-26',
+    kind: 'finding',
+    source: 'invest_lead',
+    summary: '新机会深研',
+    url: 'https://192.168.1.16:3392/pages/source-4d2211f6f860f8745983566bd95bfb00?rev=2',
+  });
+  assert.equal(lanRes.status, 201);
+  assert.equal((await lanRes.json()).dispatchConfig.url, '/pages/source-4d2211f6f860f8745983566bd95bfb00?rev=2');
 
   const badRes = await f.req('/proposals', 'POST', {
     title: '恶意链接',

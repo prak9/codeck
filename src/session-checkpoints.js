@@ -26,9 +26,23 @@ function progressRecord(value) {
     if (!Array.isArray(value.evidence) || value.evidence.length > 30) throw new TypeError('成果链接格式无效');
     result.evidence = value.evidence.map(item => {
       if (typeof item?.label !== 'string' || !item.label.trim() || item.label.length > 200
-        || typeof item.url !== 'string' || item.url.length > 2000 || !/^(?:https:\/\/|\/pages\/)/u.test(item.url)
+        || typeof item.url !== 'string' || item.url.length > 2000 || !/^(?:https:\/\/|\/pages\/|\/blackboards\/)/u.test(item.url)
         || /[\s\\]/u.test(item.url)) throw new TypeError('成果链接仅支持HTTPS或本站发布页');
-      return { label: item.label.trim(), url: item.url, ...(typeof item.version === 'string' ? { version: item.version.slice(0, 256) } : {}) };
+      let cleanUrl = item.url;
+      if (cleanUrl.startsWith('https://')) {
+        try {
+          const parsed = new URL(cleanUrl);
+          const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/gu, '');
+          const isLocal = host === 'localhost' || host === '::1'
+            || /^(?:127\.|10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[0-1])\.|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/u.test(host)
+            || /\.(?:local|lan|internal|home\.arpa)$/u.test(host)
+            || /^\/pages\/source-[a-f0-9]{16,}(?:\/|$)/u.test(parsed.pathname);
+          if (isLocal && /^\/(?:pages|blackboards)\/[a-zA-Z0-9._-]+(?:\/|$)/u.test(parsed.pathname)) {
+            cleanUrl = `${parsed.pathname}${parsed.search}${parsed.hash}`;
+          }
+        } catch {}
+      }
+      return { label: item.label.trim(), url: cleanUrl, ...(typeof item.version === 'string' ? { version: item.version.slice(0, 256) } : {}) };
     });
   }
   return result;

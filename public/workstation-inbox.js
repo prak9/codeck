@@ -12,7 +12,7 @@ import {
   parseMessageSummary,
   parseProposalDisplay,
   safeInboxUrl,
-} from './inbox-format.js?v=1';
+} from './inbox-format.js?v=2';
 import { createSpeechInput, mergeSpeechDraft } from './remote-speech.js?v=7';
 
 const relativeTime = new Intl.RelativeTimeFormat('zh-CN', { numeric: 'auto' });

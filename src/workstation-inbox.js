@@ -65,6 +65,14 @@ function normalizeOptionalLink(value) {
   try {
     const parsed = new URL(trimmed);
     if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error('protocol');
+    if (/^\/(?:pages|blackboards)\/[a-zA-Z0-9._-]+(?:\/|$)/u.test(parsed.pathname)) {
+      const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/gu, '');
+      const localHost = host === 'localhost' || host === '::1'
+        || /^(?:127\.|10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[0-1])\.|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/u.test(host)
+        || /\.(?:local|lan|internal|home\.arpa)$/u.test(host)
+        || /^\/pages\/source-[a-f0-9]{16,}(?:\/|$)/u.test(parsed.pathname);
+      if (localHost) return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+    }
     return parsed.href;
   } catch {
     throw workstationError(400, '关联链接仅支持站内路径（如 /pages/...）或 http/https 地址');

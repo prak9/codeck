@@ -20,10 +20,33 @@ export function renderSessionProgress(host, record, { key = '', onRespond } = {}
     if (!record.stale && onRespond) { const button = el('button', '回到对话回答'); button.type = 'button'; button.onclick = onRespond; section.append(button); }
     body.append(section);
   }
+function normalizeEvidenceHref(raw) {
+  if (typeof raw !== 'string' || !raw.trim() || /[\s\\]/u.test(raw)) return '';
+  const trimmed = raw.trim();
+  if (/^\/(?:pages|blackboards)\//u.test(trimmed)) return trimmed;
+  if (!/^https?:\/\//u.test(trimmed)) return '';
+  try {
+    const parsed = new URL(trimmed);
+    if (/^\/(?:pages|blackboards)\/[a-zA-Z0-9._-]+(?:\/|$)/u.test(parsed.pathname)) {
+      const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/gu, '');
+      const localHost = host === 'localhost' || host === '::1'
+        || /^(?:127\.|10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[0-1])\.|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/u.test(host)
+        || /\.(?:local|lan|internal|home\.arpa)$/u.test(host)
+        || (typeof globalThis.location?.origin === 'string' && parsed.origin === globalThis.location.origin)
+        || /^\/pages\/source-[a-f0-9]{16,}(?:\/|$)/u.test(parsed.pathname);
+      if (localHost) return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+    }
+    return parsed.protocol === 'https:' ? parsed.href : '';
+  } catch {
+    return '';
+  }
+}
+
   const links = el('div', null, 'progress-links');
   for (const item of record.progress?.evidence || []) {
-    if (!/^(?:https:\/\/|\/pages\/)/u.test(item.url || '') || /[\s\\]/u.test(item.url)) continue;
-    const link = el('a', item.label + (item.version ? ` · ${item.version}` : '')); link.href = item.url; link.target = '_blank'; link.rel = 'noopener noreferrer'; links.append(link);
+    const href = normalizeEvidenceHref(item.url || '');
+    if (!href) continue;
+    const link = el('a', item.label + (item.version ? ` · ${item.version}` : '')); link.href = href; link.target = '_blank'; link.rel = 'noopener noreferrer'; links.append(link);
   }
   body.append(links);
   const time = el('time', null, 'progress-updated'); time.dateTime = record.updatedAt || '';
