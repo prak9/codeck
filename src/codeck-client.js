@@ -400,7 +400,10 @@ export async function runCodeck(argv, connection, { request = clientRequest, rpc
       });
     }
     if (!['read', 'send', 'checkpoint'].includes(action)) throw new Error('未知 session 命令');
-    const target = sessionTarget((await call('/api/sessions')).sessions, name, { allowAgy: action !== 'send' || Boolean(options['allow-agy']) });
+    const target = sessionTarget((await call('/api/sessions')).sessions, name, {
+      allowAgy: action !== 'send' || Boolean(options['allow-agy']),
+      allowPending: action === 'send',
+    });
     if (action === 'checkpoint') {
       if (Boolean(options.file) === Boolean(options.record)) throw new Error('进度需指定 --file NOTE.txt 或 --record NOTE.json');
       const value = options.record ? JSON.parse(await fs.readFile(options.record, 'utf8')) : { text: await fs.readFile(options.file, 'utf8') };

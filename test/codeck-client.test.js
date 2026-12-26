@@ -113,6 +113,13 @@ test('documented CLI journey uses authenticated HTTPS/AgentHub and publishes a s
   assert.equal(sends.length, 2);
   assert.equal(sends[1].provider, 'agy');
   assert.equal(sends[1].text, 'only this task\n$() is text');
+  sessions.push({ name: 'invest-new', createdAt: 303, agent: { kind: 'agy', id: null } });
+  await assert.rejects(cli('session', 'send', 'invest-new', '--file', prompt));
+  await cli('session', 'send', 'invest-new', '--file', prompt, '--allow-agy');
+  assert.equal(sends.length, 3);
+  assert.equal(sends[2].provider, 'agy');
+  assert.equal(sends[2].threadId, 'tmux:agy:invest-new');
+  assert.equal(sends[2].text, 'only this task\n$() is text');
   const taskFile = path.join(directory, 'task.json');
   await fs.writeFile(taskFile, JSON.stringify({ session: 'fixture', everyMinutes: 30, cwd: directory, check: ['/bin/true'], prompt: 'analyze' }));
   await cli('task', 'put', 'watch', '--file', taskFile);

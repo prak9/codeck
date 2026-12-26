@@ -6,12 +6,13 @@ import { userMessageText, threadExecutionState } from '../public/agent-model.js'
 const HELP = '可以直接说：看看 research 的进展、让 report 继续，或新开任务研究 XX。\n也支持 /sessions、/use 会话名、/status、/stop。回复通知会回到原会话。';
 const key = t => JSON.stringify([t.provider, t.threadId, t.tmuxSession]);
 const terminal = status => ['completed', 'failed', 'errored', 'interrupted'].includes(status);
-export function sessionTarget(sessions, name, { allowAgy = false } = {}) {
+export function sessionTarget(sessions, name, { allowAgy = false, allowPending = false } = {}) {
   const s = sessions.find(s => s.name === name);
   const kind = s?.agent?.kind;
   const supported = ['codex', 'claude', 'qodercli'].includes(kind) || (allowAgy && kind === 'agy');
-  if (!s?.agent?.id || !supported) throw new Error('会话不存在或尚未进入 Agent；不会向 Shell 发送。');
-  return { provider: s.agent.kind, threadId: s.agent.id, tmuxSession: s.name };
+  const threadId = s?.agent?.id || (allowPending && supported ? `tmux:${kind}:${s.name}` : '');
+  if (!threadId || !supported) throw new Error('会话不存在或尚未进入 Agent；不会向 Shell 发送。');
+  return { provider: s.agent.kind, threadId, tmuxSession: s.name };
 }
 export function splitTelegramText(text) {
   let rest = String(text || '本轮无文本输出，请查看网页。').toWellFormed();
