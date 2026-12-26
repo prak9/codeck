@@ -127,6 +127,15 @@ button, select, input, textarea { font: inherit; color: inherit; }
   width: 100%; height: 34px; padding: 0 10px; border: 1px solid var(--line); border-radius: 8px;
   background: var(--raised);
 }
+.section-pills {
+  display: flex; align-items: center; gap: 4px; flex-wrap: wrap;
+}
+.sec-pill {
+  padding: 2px 8px; border-radius: 999px; border: 1px solid var(--line); background: var(--raised);
+  font-size: 11px; font-weight: 600; color: var(--muted); cursor: pointer;
+}
+.sec-pill:hover { border-color: var(--accent); color: var(--ink); }
+.sec-pill.active { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
 .site-tree { flex: 1; overflow: auto; display: flex; flex-direction: column; gap: 8px; padding-right: 2px; }
 .tree-group > summary {
   cursor: pointer; font-size: 11.5px; font-weight: 700; color: var(--muted);
@@ -244,6 +253,7 @@ const els = {
   menuBtn: document.getElementById('menuBtn'),
   bbSelect: document.getElementById('bbSelect'),
   searchInput: document.getElementById('searchInput'),
+  sectionPills: document.getElementById('sectionPills'),
   treeHost: document.getElementById('treeHost'),
   crumbs: document.getElementById('docCrumbs'),
   metaTags: document.getElementById('docMetaTags'),
@@ -272,6 +282,7 @@ let liveReloadOn = true;
 let watchTimer = null;
 let searchTimer = null;
 let searchHits = null;
+let activeSection = '';
 let drawerOpen = false;
 let drawerTab = 'notes';
 let dispatchContext = null;
@@ -341,6 +352,50 @@ async function loadBlackboardList() {
   } catch {}
 }
 
+function renderSectionPills() {
+  els.sectionPills.replaceChildren();
+  if (!treeData) { els.sectionPills.hidden = true; return; }
+  const seen = new Set();
+  const buckets = [];
+  if (treeData.constitution?.length) {
+    seen.add('core');
+    buckets.push({ key: 'core', label: 'core', title: '项目宪法与核心规范' });
+  }
+  for (const g of (treeData.groups || [])) {
+    const key = g.sectionKey || '__other__';
+    if (seen.has(key)) continue;
+    seen.add(key);
+    buckets.push({
+      key,
+      label: g.sectionKey || '其他',
+      title: g.description || g.group,
+    });
+  }
+  const hasCanonical = buckets.some((b) => b.key !== '__other__');
+  if (!hasCanonical || buckets.length < 2) {
+    activeSection = '';
+    els.sectionPills.hidden = true;
+    return;
+  }
+  if (activeSection && !seen.has(activeSection)) activeSection = '';
+  els.sectionPills.hidden = false;
+  const allBtn = el('button', '全部', 'sec-pill' + (!activeSection ? ' active' : ''));
+  allBtn.type = 'button';
+  allBtn.onclick = () => { activeSection = ''; renderSectionPills(); renderTree(); };
+  els.sectionPills.append(allBtn);
+  for (const b of buckets) {
+    const btn = el('button', b.label, 'sec-pill' + (activeSection === b.key ? ' active' : ''));
+    btn.type = 'button';
+    btn.title = b.title;
+    btn.onclick = () => {
+      activeSection = activeSection === b.key ? '' : b.key;
+      renderSectionPills();
+      renderTree();
+    };
+    els.sectionPills.append(btn);
+  }
+}
+
 function renderTree() {
   els.treeHost.replaceChildren();
   if (!treeData) {
@@ -370,17 +425,23 @@ function renderTree() {
   }
 
   const sections = [];
-  if (treeData.constitution?.length) sections.push({ group: '项目宪法', files: treeData.constitution });
+  if (treeData.constitution?.length) {
+    sections.push({ group: '项目宪法', sectionKey: 'core', description: '项目愿景、全局规范与不可逾越的红线', files: treeData.constitution });
+  }
   for (const g of (treeData.groups || [])) sections.push(g);
 
   let shown = 0;
   for (const sec of sections) {
-    const matched = sec.files.filter(f => !q || (f.title + ' ' + f.path + ' ' + (f.tags || []).join(' ') + ' ' + (f.status || '')).toLowerCase().includes(q));
+    const secKey = sec.sectionKey || '__other__';
+    if (activeSection && secKey !== activeSection) continue;
+    const matched = sec.files.filter(f => !q || (f.title + ' ' + f.path + ' ' + (f.tags || []).join(' ') + ' ' + (f.status || '') + ' ' + (f.section || '')).toLowerCase().includes(q));
     if (!matched.length) continue;
     shown += matched.length;
     const det = el('details', null, 'tree-group');
     det.open = true;
-    det.append(el('summary', sec.group + '（' + matched.length + '）'));
+    const summary = el('summary', sec.group + '（' + matched.length + '）');
+    if (sec.description) summary.title = sec.description;
+    det.append(summary);
     const wrap = el('div', null, 'tree-items');
     for (const f of matched) {
       const btn = el('button', null, 'tree-item' + (f.path === currentPath ? ' active' : ''));
@@ -468,6 +529,7 @@ async function loadTree({ keepDoc = false } = {}) {
   for (const g of (treeData.groups || [])) for (const f of g.files) orderedFiles.push(f);
   const exists = currentPath && orderedFiles.some(f => f.path === currentPath);
   const target = (keepDoc && exists) ? currentPath : (exists ? currentPath : (orderedFiles[0]?.path || ''));
+  renderSectionPills();
   renderTree();
   if (target !== currentPath || !els.frame.getAttribute('src')) {
     selectDoc(target, { push: false });
@@ -752,6 +814,7 @@ watchTimer = setInterval(pollWatch, 3000);
     <div id="siteBody" class="site-body">
       <aside id="siteSidebar" class="site-sidebar" aria-label="项目文档目录">
         <input id="searchInput" class="site-search-box" type="search" placeholder="搜索标题、标签或正文… (按 / )" autocomplete="off">
+        <div id="sectionPills" class="section-pills" aria-label="按栏目筛选" hidden></div>
         <nav id="treeHost" class="site-tree"></nav>
       </aside>
       <main class="site-main">

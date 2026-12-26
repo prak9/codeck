@@ -5,7 +5,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import express from 'express';
-import { createBlackboardStore, mountBlackboardRoutes } from '../src/blackboards.js';
+import { createBlackboardStore, initBlackboardScaffold, mountBlackboardRoutes } from '../src/blackboards.js';
 import { createPageStore } from '../src/published-pages.js';
 import { createControlPlane } from '../src/control-plane.js';
 import { AlwaysOnStore } from '../src/always-on-store.js';
@@ -536,4 +536,124 @@ test('Built-in Docs Site enforces 5-layer security (secret blocklist, dual sandb
   assert.match(rawRes.headers.get('content-type') || '', /text\/plain/);
   const sessRes = await (await fetch(`${base}/blackboards/${bb.id}/data/sessions`, { headers: cookieHeaders })).json();
   assert.equal(sessRes.sessions[0].name, 'codeck');
+  assert.match(siteHtml, /id="sectionPills"/, 'Docs Site shell must render section filter pills container');
+});
+
+test('Blackboard 3-layer 6-section classification (frontmatter > sectionMap > standard dirs), semantic llms.txt, CLI update, and non-overwriting scaffold init', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'codeck-bb-sections-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+
+  // 1. Legacy + Hugo-hybrid repo to test all 3 classification layers without moving any existing files
+  const legacyRepo = path.join(root, 'legacy-proj');
+  await fs.mkdir(path.join(legacyRepo, 'docs'), { recursive: true });
+  await fs.mkdir(path.join(legacyRepo, 'spec', 'content', 'adr'), { recursive: true });
+  await fs.mkdir(path.join(legacyRepo, 'spec', 'idea'), { recursive: true });
+  await fs.mkdir(path.join(legacyRepo, 'journal'), { recursive: true });
+  await fs.mkdir(path.join(legacyRepo, 'misc'), { recursive: true });
+
+  await fs.writeFile(path.join(legacyRepo, 'AGENTS.md'), '# Legacy Constitution\n');
+  await fs.writeFile(path.join(legacyRepo, 'docs', 'architecture.md'), '---\ntitle: 架构现状\nstatus: accepted\n---\n# Arch\n');
+  await fs.writeFile(path.join(legacyRepo, 'docs', 'api.md'), '# API Spec\n');
+  // Frontmatter `section: ops` must override `sectionMap` (`docs -> spec`)!
+  await fs.writeFile(path.join(legacyRepo, 'docs', 'runbook.md'), '---\ntitle: 值守手册\nsection: ops\nstatus: active\n---\n# Ops\n');
+  // Hugo `spec/content/adr/` & `spec/idea/` auto-detected
+  await fs.writeFile(path.join(legacyRepo, 'spec', 'content', 'adr', '001-storage.md'), '---\ntitle: ADR-001 存储选型\nstatus: accepted\n---\n# ADR\n');
+  await fs.writeFile(path.join(legacyRepo, 'spec', 'idea', 'brainstorm.md'), '---\ntitle: 远期构想\nstatus: draft\n---\n# Idea\n');
+  await fs.writeFile(path.join(legacyRepo, 'journal', 'log.tsv'), 'ts\tmetric\n2026\tok\n');
+  await fs.writeFile(path.join(legacyRepo, 'misc', 'notes.md'), '# Unmapped Legacy Notes\n');
+
+  const store = createBlackboardStore(path.join(root, 'blackboards.json'));
+  const app = express();
+  app.use(express.json());
+  const ownerOnly = (req, res, next) => (req.headers.authorization === 'Bearer owner' ? next() : res.status(403).json({ error: 'forbidden' }));
+  mountBlackboardRoutes(app, { store, ownerOnly, pageAuth: ownerOnly });
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const reqShim = async (_c, endpoint, method = 'GET', body) => {
+    const res = await fetch(base + endpoint, {
+      method,
+      headers: {
+        Authorization: 'Bearer owner',
+        ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+      },
+      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+    });
+    const json = res.status === 204 ? {} : await res.json();
+    if (!res.ok) throw new Error(json.error || `HTTP ${res.status}`);
+    return json;
+  };
+
+  // Mount legacy repo including `misc`
+  const bb = await store.create({
+    name: 'LegacyProj',
+    rootPath: legacyRepo,
+    docPaths: ['AGENTS.md', 'docs', 'spec', 'journal', 'misc'],
+  });
+
+  // Invalid sectionMap is strictly rejected (bad section key & directory traversal)
+  await assert.rejects(() => store.update(bb.id, { sectionMap: { docs: 'unknown_sec' } }), /无效栏目/);
+  await assert.rejects(() => store.update(bb.id, { sectionMap: { '../escape': 'arch' } }), /越界目录穿越/);
+
+  // Apply external sectionMap via CLI `codeck blackboard update --section-map` (zero git mutation!)
+  const mapFile = path.join(root, 'section-map.json');
+  await fs.writeFile(mapFile, JSON.stringify({
+    docs: 'spec',
+    'docs/architecture.md': 'arch',
+  }));
+  const updated = await runCodeck(['blackboard', 'update', bb.id, '--section-map', mapFile], { url: base }, { request: reqShim });
+  assert.equal(updated.sectionMap['docs/architecture.md'], 'arch');
+  assert.match(formatClientResult(updated), /sectionMap:2条/);
+
+  // Verify 3-layer classification & canonical semantic order:
+  // arch -> adr -> spec -> idea -> ops -> journal -> misc (unmapped legacy dir last)
+  const tree = await store.tree(bb.id);
+  const byPath = new Map(tree.files.map((f) => [f.path, f]));
+  assert.equal(byPath.get('AGENTS.md').section, 'core');
+  assert.equal(byPath.get('docs/architecture.md').section, 'arch', 'specific file sectionMap rule beats broader dir rule');
+  assert.equal(byPath.get('docs/api.md').section, 'spec', 'directory prefix sectionMap rule classifies legacy docs');
+  assert.equal(byPath.get('docs/runbook.md').section, 'ops', 'frontmatter section overrides sectionMap');
+  assert.equal(byPath.get('spec/content/adr/001-storage.md').section, 'adr', 'Hugo spec/content/<sec>/ auto-detected');
+  assert.equal(byPath.get('spec/idea/brainstorm.md').section, 'idea', 'spec/<sec>/ auto-detected');
+  assert.equal(byPath.get('journal/log.tsv').section, 'journal', 'journal/ auto-detected');
+  assert.equal(byPath.get('misc/notes.md').section, '', 'unmapped legacy folder keeps empty canonical section');
+
+  const groupKeys = tree.groups.map((g) => g.sectionKey || g.group);
+  assert.deepEqual(groupKeys, ['arch', 'adr', 'spec', 'idea', 'ops', 'journal', 'misc']);
+
+  // llms.txt includes Spec-Anchored Cycle, section descriptions, and [status] tags
+  const llms = await store.renderLlmsTxt(bb.id);
+  assert.match(llms, /Spec-Anchored Cycle/);
+  assert.match(llms, /## arch · 架构\n> 系统现在长什么样/);
+  assert.match(llms, /\[accepted\]/);
+  assert.match(llms, /\[active\]/);
+
+  // 2. Optional scaffold init strictly preserves pre-existing files & mounts cleanly via CLI
+  const freshRepo = path.join(root, 'fresh-proj');
+  await fs.mkdir(freshRepo, { recursive: true });
+  const existingAgents = '# Existing Custom AGENTS — DO NOT OVERWRITE\n';
+  await fs.writeFile(path.join(freshRepo, 'AGENTS.md'), existingAgents);
+
+  const initRes = await runCodeck(
+    ['blackboard', 'init', freshRepo, '--name', 'FreshProj', '--mount', '--desc', '全新六栏目项目'],
+    { url: base },
+    { request: reqShim },
+  );
+  assert.equal(initRes.initializedBlackboard, true);
+  assert.deepEqual(initRes.skipped, ['AGENTS.md'], 'pre-existing AGENTS.md must never be overwritten');
+  assert.equal(initRes.created.length, 6, 'all 6 canonical section starter files must be created');
+  assert.equal(await fs.readFile(path.join(freshRepo, 'AGENTS.md'), 'utf8'), existingAgents);
+  assert.equal(initRes.mounted?.id, 'bb-freshproj');
+  assert.match(formatClientResult(initRes), /已初始化 Spec-Anchored 黑板骨架：FreshProj/);
+  assert.match(formatClientResult(initRes), /已挂载黑板：bb-freshproj/);
+
+  // Re-running initBlackboardScaffold is 100% idempotent (0 created, 7 skipped)
+  const secondInit = await initBlackboardScaffold(freshRepo, { name: 'FreshProj' });
+  assert.equal(secondInit.created.length, 0);
+  assert.equal(secondInit.skipped.length, 7);
+
+  // Mounted fresh project immediately groups into all 6 canonical sections
+  const freshTree = await store.tree(initRes.mounted.id);
+  assert.deepEqual(freshTree.groups.map((g) => g.sectionKey), ['core', 'arch', 'adr', 'spec', 'idea', 'ops']);
 });

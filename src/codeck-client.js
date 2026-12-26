@@ -9,6 +9,7 @@ import { sessionTarget } from './telegram-sessions.js';
 import { runBotCommand } from './codeck-bot-client.js';
 import { extractLocalImageRefs } from './page-markdown.js';
 import { isAgentProvider, isValidClient } from './provider-registry.js';
+import { initBlackboardScaffold } from './blackboards.js';
 
 const IMAGE_MIMES = {
   '.png': 'image/png',
@@ -103,7 +104,9 @@ export const CLI_HELP = `Codeck：复用现有服务、授权和会话
   codeck clipboard update ID [--title TITLE] [--text TEXT | --file FILE] [--pinned]
   codeck clipboard delete ID
   codeck blackboard list
-  codeck blackboard add NAME --root /project [--id bb-proj] [--docs AGENTS.md,docs,spec] [--desc TEXT]
+  codeck blackboard add NAME --root /project [--id bb-proj] [--docs AGENTS.md,docs,spec] [--desc TEXT] [--section-map FILE.json]
+  codeck blackboard update ID [--name NAME] [--docs AGENTS.md,docs,spec] [--desc TEXT] [--section-map FILE.json]
+  codeck blackboard init DIR [--name NAME] [--mount] [--id bb-proj] [--desc TEXT]
   codeck blackboard remove ID
   codeck blackboard tree ID
   codeck blackboard read ID --path REL_PATH
@@ -159,8 +162,8 @@ export async function runCodeck(argv, connection, { request = clientRequest, rpc
     action = 'show';
   }
   const positional = [], options = {};
-  const allowed = new Set(['layout', 'folder', 'file', 'record', 'repo', 'commit', 'evidence', 'provider', 'providers', 'fallback', 'worktree', 'cwd', 'title', 'id', 'source-key', 'session', 'purpose', 'role', 'parent', 'mission-file', 'lead', 'worker', 'critic', 'max-rounds', 'escalation', 'escalated-only', 'dry-run', 'older-than-days', 'keep-latest', 'text', 'pinned', 'telegram', 'revision', 'in', 'at', 'reason', 'to', 'note', 'ttl', 'out', 'kind', 'summary', 'prompt', 'bot', 'dedupe-key', 'url', 'source', 'source-session', 'allow-agy', 'refresh', 'publish', 'timeout', 'apply-soul', 'root', 'docs', 'desc', 'path', 'goal', 'focus', 'model', 'diff', 'blackboard', 'doc', 'note-id', 'scope']);
-  const booleanFlags = new Set(['allow-agy', 'refresh', 'publish', 'apply-soul', 'escalated-only', 'dry-run', 'pinned', 'diff']);
+  const allowed = new Set(['layout', 'folder', 'file', 'record', 'repo', 'commit', 'evidence', 'provider', 'providers', 'fallback', 'worktree', 'cwd', 'title', 'id', 'source-key', 'session', 'purpose', 'role', 'parent', 'mission-file', 'lead', 'worker', 'critic', 'max-rounds', 'escalation', 'escalated-only', 'dry-run', 'older-than-days', 'keep-latest', 'text', 'pinned', 'telegram', 'revision', 'in', 'at', 'reason', 'to', 'note', 'ttl', 'out', 'kind', 'summary', 'prompt', 'bot', 'dedupe-key', 'url', 'source', 'source-session', 'allow-agy', 'refresh', 'publish', 'timeout', 'apply-soul', 'root', 'docs', 'desc', 'path', 'goal', 'focus', 'model', 'diff', 'blackboard', 'doc', 'note-id', 'scope', 'section-map', 'name', 'mount']);
+  const booleanFlags = new Set(['allow-agy', 'refresh', 'publish', 'apply-soul', 'escalated-only', 'dry-run', 'pinned', 'diff', 'mount']);
   for (let i = 0; i < args.length; i++) {
     if (!args[i].startsWith('--')) { positional.push(args[i]); continue; }
     const key = args[i].slice(2);
@@ -193,7 +196,7 @@ export async function runCodeck(argv, connection, { request = clientRequest, rpc
     'review:list': [], 'review:run': [], 'review:show': [], 'review:approve': ['id', 'apply-soul', 'note'], 'review:reject': ['id', 'note'],
     'page:list': ['folder'], 'page:read': [], 'page:export': ['out'], 'page:publish': ['layout', 'folder', 'title', 'id', 'source-key', 'session', 'revision', 'evidence'], 'page:share': ['ttl'], 'page:revoke': [], 'page:delete': [], 'page:cleanup': ['folder', 'older-than-days', 'keep-latest', 'dry-run'],
     'clipboard:list': [], 'clipboard:get': [], 'clipboard:add': ['title', 'text', 'file', 'pinned'], 'clipboard:update': ['title', 'text', 'file', 'pinned'], 'clipboard:delete': [],
-    'blackboard:list': [], 'blackboard:add': ['root', 'id', 'docs', 'desc'], 'blackboard:remove': [], 'blackboard:tree': [], 'blackboard:read': ['path'], 'blackboard:search': ['text'], 'blackboard:llms': [], 'blackboard:anchor': ['path', 'goal'], 'blackboard:note': ['text', 'file', 'path'], 'blackboard:review': ['path', 'provider', 'model', 'focus', 'diff', 'publish', 'folder', 'timeout'], 'blackboard:dispatch': ['session', 'path', 'note-id', 'text'],
+    'blackboard:list': [], 'blackboard:add': ['root', 'id', 'docs', 'desc', 'section-map'], 'blackboard:update': ['name', 'docs', 'desc', 'section-map'], 'blackboard:init': ['name', 'mount', 'id', 'desc'], 'blackboard:remove': [], 'blackboard:tree': [], 'blackboard:read': ['path'], 'blackboard:search': ['text'], 'blackboard:llms': [], 'blackboard:anchor': ['path', 'goal'], 'blackboard:note': ['text', 'file', 'path'], 'blackboard:review': ['path', 'provider', 'model', 'focus', 'diff', 'publish', 'folder', 'timeout'], 'blackboard:dispatch': ['session', 'path', 'note-id', 'text'],
   }[area + ':' + action];
   if (!commandOptions || Object.keys(options).some(key => !commandOptions.includes(key))) throw new Error('未知命令或该命令不支持此参数');
   const name = positional[0];
@@ -547,21 +550,60 @@ export async function runCodeck(argv, connection, { request = clientRequest, rpc
     throw new Error('未知 clipboard 命令');
   }
   if (area === 'blackboard') {
+    const readSectionMapFile = async (file) => {
+      if (!file) return undefined;
+      let parsed;
+      try {
+        parsed = JSON.parse(await fs.readFile(file, 'utf8'));
+      } catch (error) {
+        throw new Error(`无法读取或解析 sectionMap 文件（${file}）：${error.message}`);
+      }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error('sectionMap JSON 必须是 { 相对路径或前缀: 栏目 } 对象');
+      }
+      return parsed;
+    };
     if (action === 'list') return call('/api/blackboards');
     if (action === 'add') {
       if (!options.root) throw new Error('挂载项目黑板需提供 --root /abs/path');
       const docPaths = options.docs
         ? options.docs.split(',').map((s) => s.trim()).filter(Boolean)
         : undefined;
+      const sectionMap = await readSectionMapFile(options['section-map']);
       return call('/api/blackboards', 'POST', {
         ...(name ? { name } : {}),
         ...(options.id ? { id: options.id } : {}),
         rootPath: options.root,
         ...(docPaths ? { docPaths } : {}),
+        ...(sectionMap ? { sectionMap } : {}),
         ...(options.desc ? { description: options.desc } : {}),
       });
     }
+    if (action === 'init') {
+      if (!name) throw new Error('初始化黑板骨架需指定目标目录，例如：codeck blackboard init /abs/path [--name 项目名] [--mount]');
+      const absDir = path.resolve(name);
+      const scaffold = await initBlackboardScaffold(absDir, { name: options.name || '' });
+      if (options.mount) {
+        const mounted = await call('/api/blackboards', 'POST', {
+          name: scaffold.name,
+          rootPath: scaffold.rootPath,
+          ...(options.id ? { id: options.id } : {}),
+          ...(options.desc ? { description: options.desc } : {}),
+        });
+        return { ...scaffold, mounted };
+      }
+      return scaffold;
+    }
     if (!name) throw new Error('请指定项目黑板 ID');
+    if (action === 'update') {
+      const patch = {};
+      if (options.name) patch.name = options.name;
+      if (options.docs) patch.docPaths = options.docs.split(',').map((s) => s.trim()).filter(Boolean);
+      if (options.desc !== undefined) patch.description = options.desc;
+      if (options['section-map']) patch.sectionMap = await readSectionMapFile(options['section-map']);
+      if (!Object.keys(patch).length) throw new Error('请至少提供 --name / --docs / --desc / --section-map 之一');
+      return call(`/api/blackboards/${encodeURIComponent(name)}`, 'PATCH', patch);
+    }
     if (action === 'remove') {
       await call(`/api/blackboards/${encodeURIComponent(name)}`, 'DELETE');
       return { deletedBlackboard: true, id: name };
@@ -742,6 +784,19 @@ export function formatClientResult(value) {
   }
   if (value.deletedClipboard && value.id) return `已删除剪贴板 ${value.id}`;
   if (value.deletedBlackboard && value.id) return `已移除项目黑板 ${value.id}`;
+  if (value.initializedBlackboard && value.rootPath) {
+    const lines = [
+      `已初始化 Spec-Anchored 黑板骨架：${value.name}（${value.rootPath}）`,
+      `- 新建（${(value.created || []).length}）：${(value.created || []).join(', ') || '无'}`,
+      ...((value.skipped || []).length ? [`- 已跳过（保留既有文件，${value.skipped.length}）：${value.skipped.join(', ')}`] : []),
+      ...(value.mounted ? [`- 已挂载黑板：${value.mounted.id}（/blackboards/${value.mounted.id}/）`] : []),
+    ];
+    return lines.join('\n');
+  }
+  if (value.id && value.rootPath && Array.isArray(value.docPaths) && !value.files) {
+    const mapCount = value.sectionMap ? Object.keys(value.sectionMap).length : 0;
+    return `${value.id}\t${value.name}\t${value.rootPath}\tdocs:${value.docPaths.join(',')}\tsectionMap:${mapCount}条\t/blackboards/${value.id}/`;
+  }
   if (value.blackboards) {
     return value.blackboards.map((b) => `${b.id}\t${b.name}\t${b.rootPath}\t批注:${b.noteCount || 0}\t/blackboards/${b.id}/`).join('\n') || '暂无已挂载的项目黑板';
   }

@@ -34,8 +34,43 @@ const CONSTITUTION_FILES = new Set([
 
 const DEFAULT_DISCOVERY_CANDIDATES = Object.freeze([
   'AGENTS.md', 'CLAUDE.md', 'RESEARCH.md', 'ARCHITECTURE.md', 'README.md',
-  'docs', 'spec', 'specs', 'adr', 'adrs', 'journal', 'plans', '.plan',
+  'docs', 'spec', 'specs', 'arch', 'adr', 'adrs', 'idea', 'ops', 'journal', 'plans', '.plan',
 ]);
+
+export const CANONICAL_SECTIONS = Object.freeze([
+  Object.freeze({ key: 'core', label: 'core · 宪章', description: '项目愿景、全局规范与不可逾越的红线', order: 0 }),
+  Object.freeze({ key: 'arch', label: 'arch · 架构', description: '系统现在长什么样（分层、模块边界与数据流）', order: 1 }),
+  Object.freeze({ key: 'adr', label: 'adr · 决策', description: '重大技术选型与为什么这样选（含淘汰方案）', order: 2 }),
+  Object.freeze({ key: 'spec', label: 'spec · 规格', description: '要做什么、接口契约与验收边界', order: 3 }),
+  Object.freeze({ key: 'idea', label: 'idea · 研究', description: '探索构想、可行性推演与方案原型', order: 4 }),
+  Object.freeze({ key: 'ops', label: 'ops · 运维', description: 'CLI 手册、部署排障与值守指南', order: 5 }),
+  Object.freeze({ key: 'journal', label: 'journal · 账本', description: '实验记录、评测台账与阶段性日志', order: 6 }),
+]);
+
+const CANONICAL_SECTION_MAP = new Map(CANONICAL_SECTIONS.map((s) => [s.key, s]));
+
+const SECTION_ALIASES = Object.freeze({
+  core: 'core', constitution: 'core', charter: 'core',
+  arch: 'arch', architecture: 'arch',
+  adr: 'adr', adrs: 'adr', decision: 'adr', decisions: 'adr',
+  spec: 'spec', specs: 'spec', plan: 'spec', plans: 'spec',
+  idea: 'idea', ideas: 'idea', research: 'idea', rfc: 'idea',
+  ops: 'ops', op: 'ops', runbook: 'ops', guide: 'ops', cli: 'ops',
+  journal: 'journal', journals: 'journal', log: 'journal', logs: 'journal',
+});
+
+export function normalizeSectionKey(raw, { strict = false } = {}) {
+  const cleaned = String(raw || '').trim().toLowerCase().replace(/[^a-z0-9_-]+/gu, '');
+  if (!cleaned) {
+    if (strict) throw bbError(400, `无效栏目（支持：${CANONICAL_SECTIONS.map((s) => s.key).join(', ')}）`);
+    return '';
+  }
+  const canonical = SECTION_ALIASES[cleaned] || '';
+  if (!canonical && strict) {
+    throw bbError(400, `无效栏目：${raw}（支持：${CANONICAL_SECTIONS.map((s) => s.key).join(', ')}）`);
+  }
+  return canonical;
+}
 
 const READABLE_EXTS = new Set([
   '.md', '.markdown', '.txt', '.tsv', '.csv', '.json', '.yaml', '.yml', '.toml',
@@ -73,6 +108,10 @@ export function parseFrontmatter(raw) {
     const unquote = (s) => s.replace(/^["']|["']$/gu, '').trim();
     if (key === 'title' && rawVal) meta.title = unquote(rawVal).slice(0, 120);
     else if ((key === 'weight' || key === 'order') && /^-?\d+(?:\.\d+)?$/u.test(rawVal)) meta.weight = Number(rawVal);
+    else if (key === 'section' && rawVal) {
+      const sec = normalizeSectionKey(unquote(rawVal));
+      if (sec) meta.section = sec;
+    }
     else if (key === 'status' && rawVal) meta.status = unquote(rawVal).slice(0, 32);
     else if (key === 'date' && rawVal) meta.date = unquote(rawVal).slice(0, 32);
     else if ((key === 'summary' || key === 'description') && rawVal) meta.summary = unquote(rawVal).slice(0, 200);
@@ -159,6 +198,82 @@ function normalizeDocPaths(docPaths) {
   return out;
 }
 
+function normalizeSectionMap(raw) {
+  if (raw === undefined || raw === null) return {};
+  if (typeof raw !== 'object' || Array.isArray(raw)) {
+    throw bbError(400, 'sectionMap 必须是 { 相对路径或前缀: 栏目 } 对象');
+  }
+  const entries = Object.entries(raw);
+  if (entries.length > 100) throw bbError(400, 'sectionMap 最多配置 100 条映射规则');
+  const out = {};
+  for (const [rawKey, rawVal] of entries) {
+    const trimmed = String(rawKey || '').trim().replace(/\\/gu, '/').replace(/^\/+|\/+$/gu, '');
+    if (!trimmed) continue;
+    const cleanPath = sanitizeRelPath(trimmed);
+    const secKey = normalizeSectionKey(rawVal, { strict: true });
+    out[cleanPath] = secKey;
+  }
+  return out;
+}
+
+function resolveFileSection(relPath, mdMeta, sectionMap, isConstitution) {
+  // Layer 1: Frontmatter `section:` has highest precedence (explicit per-doc intent).
+  const fmKey = normalizeSectionKey(mdMeta?.section);
+  if (fmKey) {
+    const meta = CANONICAL_SECTION_MAP.get(fmKey);
+    return { section: meta.key, sectionLabel: meta.label, sectionDesc: meta.description, sectionOrder: meta.order };
+  }
+
+  // Layer 2: Blackboard config `sectionMap` (longest exact-path or directory-prefix match, zero repo mutation).
+  if (sectionMap && typeof sectionMap === 'object') {
+    let bestKey = '';
+    let bestLen = -1;
+    for (const [pattern, targetSec] of Object.entries(sectionMap)) {
+      if (relPath === pattern || relPath.startsWith(`${pattern}/`)) {
+        if (pattern.length > bestLen) {
+          const sec = normalizeSectionKey(targetSec);
+          if (sec) {
+            bestKey = sec;
+            bestLen = pattern.length;
+          }
+        }
+      }
+    }
+    if (bestKey) {
+      const meta = CANONICAL_SECTION_MAP.get(bestKey);
+      return { section: meta.key, sectionLabel: meta.label, sectionDesc: meta.description, sectionOrder: meta.order };
+    }
+  }
+
+  // Layer 3: Automatic convention detection (root constitution + standard 6-section / Hugo directories).
+  if (isConstitution) {
+    const meta = CANONICAL_SECTION_MAP.get('core');
+    return { section: meta.key, sectionLabel: meta.label, sectionDesc: meta.description, sectionOrder: meta.order };
+  }
+
+  const segs = String(relPath || '').split('/');
+  let detected = '';
+  if (segs.length >= 4 && (segs[0] === 'spec' || segs[0] === 'docs') && segs[1] === 'content') {
+    detected = normalizeSectionKey(segs[2]);
+  } else if (segs.length >= 3 && segs[0] === 'content') {
+    detected = normalizeSectionKey(segs[1]);
+  } else if (segs.length >= 3 && (segs[0] === 'spec' || segs[0] === 'specs' || segs[0] === 'docs')) {
+    detected = normalizeSectionKey(segs[1]);
+  }
+  if (!detected && segs.length >= 2) {
+    if (segs[0] === '.plan') detected = 'spec';
+    else detected = normalizeSectionKey(segs[0]);
+  }
+
+  if (detected) {
+    const meta = CANONICAL_SECTION_MAP.get(detected);
+    return { section: meta.key, sectionLabel: meta.label, sectionDesc: meta.description, sectionOrder: meta.order };
+  }
+
+  const fallbackDir = relPath.includes('/') ? relPath.split('/')[0] : '根目录';
+  return { section: '', sectionLabel: fallbackDir, sectionDesc: '', sectionOrder: 999 };
+}
+
 async function resolveRootDir(rootPath) {
   const raw = String(rootPath || '').trim();
   if (!raw || !path.isAbsolute(raw)) {
@@ -210,13 +325,14 @@ async function extractMarkdownMeta(absPath, fallbackName) {
     return {
       title: title || fallbackName,
       weight: Number.isFinite(meta.weight) ? meta.weight : null,
+      section: meta.section || '',
       status: meta.status || '',
       tags: Array.isArray(meta.tags) ? meta.tags : [],
       date: meta.date || '',
       summary: meta.summary || '',
     };
   } catch {
-    return { title: fallbackName, weight: null, status: '', tags: [], date: '', summary: '' };
+    return { title: fallbackName, weight: null, section: '', status: '', tags: [], date: '', summary: '' };
   } finally {
     await fh?.close().catch(() => {});
   }
@@ -436,6 +552,7 @@ export function createBlackboardStore(filePath, {
       name: bb.name,
       rootPath: bb.rootPath,
       docPaths: Array.isArray(bb.docPaths) ? bb.docPaths : [],
+      sectionMap: bb.sectionMap && typeof bb.sectionMap === 'object' ? bb.sectionMap : {},
       description: bb.description || '',
       noteCount: Array.isArray(bb.notes) ? bb.notes.length : 0,
       createdAt: bb.createdAt,
@@ -482,7 +599,7 @@ export function createBlackboardStore(filePath, {
     return best;
   }
 
-  function create({ id = '', name = '', rootPath, docPaths = null, description = '' } = {}) {
+  function create({ id = '', name = '', rootPath, docPaths = null, sectionMap = undefined, description = '' } = {}) {
     return serialized(async () => {
       const realRoot = await resolveRootDir(rootPath);
       const cleanName = String(name || path.basename(realRoot)).replace(/\s+/gu, ' ').trim().slice(0, 80);
@@ -511,6 +628,7 @@ export function createBlackboardStore(filePath, {
       const normalizedDocs = Array.isArray(docPaths) && docPaths.length
         ? normalizeDocPaths(docPaths)
         : await discoverDefaultDocPaths(realRoot);
+      const normalizedSectionMap = normalizeSectionMap(sectionMap);
 
       const stamp = new Date(now()).toISOString();
       const created = {
@@ -518,6 +636,7 @@ export function createBlackboardStore(filePath, {
         name: cleanName,
         rootPath: realRoot,
         docPaths: normalizedDocs,
+        sectionMap: normalizedSectionMap,
         description: String(description || '').trim().slice(0, 400),
         notes: [],
         createdAt: stamp,
@@ -548,12 +667,16 @@ export function createBlackboardStore(filePath, {
           ? normalizeDocPaths(patch.docPaths)
           : await discoverDefaultDocPaths(nextRoot))
         : cur.docPaths;
+      const nextSectionMap = patch.sectionMap !== undefined
+        ? normalizeSectionMap(patch.sectionMap)
+        : (cur.sectionMap && typeof cur.sectionMap === 'object' ? cur.sectionMap : {});
 
       const updated = {
         ...cur,
         name: nextName,
         rootPath: nextRoot,
         docPaths: nextDocPaths,
+        sectionMap: nextSectionMap,
         description: patch.description !== undefined ? String(patch.description || '').trim().slice(0, 400) : cur.description,
         updatedAt: new Date(now()).toISOString(),
       };
@@ -677,16 +800,17 @@ export function createBlackboardStore(filePath, {
       const isConstitution = !item.rel.includes('/') && CONSTITUTION_FILES.has(base);
       const mdMeta = (item.ext === '.md' || item.ext === '.markdown')
         ? await extractMarkdownMeta(item.absReal, base)
-        : { title: base, weight: null, status: '', tags: [], date: '', summary: '' };
-      const group = isConstitution
-        ? '项目宪法'
-        : (item.rel.includes('/') ? item.rel.split('/')[0] : '根目录');
+        : { title: base, weight: null, section: '', status: '', tags: [], date: '', summary: '' };
+      const sec = resolveFileSection(item.rel, mdMeta, bb.sectionMap, isConstitution);
+      const group = isConstitution ? '项目宪法' : sec.sectionLabel;
       collected.push({
         path: item.rel,
         absPath: item.absReal,
         name: base,
         title: mdMeta.title,
         weight: mdMeta.weight,
+        section: sec.section,
+        sectionLabel: sec.sectionLabel,
         status: mdMeta.status,
         tags: mdMeta.tags,
         date: mdMeta.date,
@@ -697,6 +821,8 @@ export function createBlackboardStore(filePath, {
         bytes: item.stat.size,
         updatedAt: item.stat.mtime.toISOString(),
         noteCount: notesByDoc.get(item.rel) || 0,
+        _sectionOrder: sec.sectionOrder,
+        _sectionDesc: sec.sectionDesc,
       });
     }
 
@@ -704,24 +830,42 @@ export function createBlackboardStore(filePath, {
     const rest = collected.filter((f) => !f.isConstitution);
     const groupMap = new Map();
     for (const f of rest) {
-      if (!groupMap.has(f.group)) groupMap.set(f.group, []);
-      groupMap.get(f.group).push(f);
+      const bucketKey = f.section ? `sec:${f.section}` : `dir:${f.group}`;
+      if (!groupMap.has(bucketKey)) {
+        groupMap.set(bucketKey, {
+          group: f.group,
+          sectionKey: f.section || null,
+          description: f._sectionDesc || '',
+          order: f._sectionOrder,
+          files: [],
+        });
+      }
+      groupMap.get(bucketKey).files.push(f);
     }
-    const groups = [...groupMap.entries()].map(([group, files]) => ({
-      group,
-      files: files.sort((a, b) => {
-        const aw = a.weight !== null && a.weight !== undefined;
-        const bw = b.weight !== null && b.weight !== undefined;
-        if (aw && bw && a.weight !== b.weight) return a.weight - b.weight;
-        if (aw !== bw) return aw ? -1 : 1;
-        return b.updatedAt.localeCompare(a.updatedAt) || a.path.localeCompare(b.path);
-      }),
-    }));
 
+    const stripInternal = ({ _sectionOrder, _sectionDesc, ...pub }) => pub;
+    const groups = [...groupMap.values()]
+      .sort((a, b) => (a.order - b.order) || a.group.localeCompare(b.group))
+      .map((entry) => ({
+        group: entry.group,
+        sectionKey: entry.sectionKey,
+        description: entry.description,
+        files: entry.files
+          .sort((a, b) => {
+            const aw = a.weight !== null && a.weight !== undefined;
+            const bw = b.weight !== null && b.weight !== undefined;
+            if (aw && bw && a.weight !== b.weight) return a.weight - b.weight;
+            if (aw !== bw) return aw ? -1 : 1;
+            return b.updatedAt.localeCompare(a.updatedAt) || a.path.localeCompare(b.path);
+          })
+          .map(stripInternal),
+      }));
+
+    const cleanConstitution = constitution.map(stripInternal);
     return {
       realRoot,
-      files: [...constitution, ...rest],
-      constitution,
+      files: [...cleanConstitution, ...groups.flatMap((g) => g.files)],
+      constitution: cleanConstitution,
       groups,
       truncated: totalAvailable > MAX_TREE_FILES,
     };
@@ -869,6 +1013,7 @@ export function createBlackboardStore(filePath, {
   async function renderLlmsTxt(id) {
     const data = await tree(id);
     const bb = data.blackboard;
+    const hasCanonical = data.groups.some((g) => Boolean(g.sectionKey));
     const lines = [
       `# ${bb.name} — Project Blackboard (llms.txt)`,
       '',
@@ -876,22 +1021,26 @@ export function createBlackboardStore(filePath, {
       ...(bb.description ? [`> Summary: ${bb.description}`] : []),
       `> Mounted Doc Paths: ${bb.docPaths.join(', ')}`,
       `> Files Indexed: ${data.stats.totalFiles} | Human Notes: ${data.stats.noteCount}`,
+      ...(hasCanonical ? ['> Spec-Anchored Cycle: 先核对 Constitution/arch/spec → 再实现 → 完成后回写对应 spec/arch/adr/ops'] : []),
       '',
     ];
 
     if (data.constitution.length) {
       lines.push('## Constitution (Read First)');
       for (const f of data.constitution) {
-        lines.push(`- [${f.title}](${f.absPath}) — \`${f.path}\` (${f.updatedAt.slice(0, 10)})`);
+        const statusTag = f.status ? ` [${f.status}]` : '';
+        lines.push(`- [${f.title}](${f.absPath}) — \`${f.path}\` (${f.updatedAt.slice(0, 10)})${statusTag}`);
       }
       lines.push('');
     }
 
     for (const grp of data.groups) {
       lines.push(`## ${grp.group}`);
+      if (grp.description) lines.push(`> ${grp.description}`);
       for (const f of grp.files) {
+        const statusTag = f.status ? ` [${f.status}]` : '';
         const noteTag = f.noteCount ? ` [${f.noteCount} note(s)]` : '';
-        lines.push(`- [${f.title}](${f.absPath}) — \`${f.path}\` (${f.updatedAt.slice(0, 10)})${noteTag}`);
+        lines.push(`- [${f.title}](${f.absPath}) — \`${f.path}\` (${f.updatedAt.slice(0, 10)})${statusTag}${noteTag}`);
       }
       lines.push('');
     }
@@ -939,7 +1088,7 @@ export function createBlackboardStore(filePath, {
       }
     }
     if (goal) lines.push(`- **本次目标**：${String(goal).trim()}`);
-    lines.push('- **协作约定**：以黑板文件为唯一事实来源（Single Source of Truth）；关键架构决定、验证证据与遗留问题请直接更新回黑板文档。');
+    lines.push('- **Spec-Anchored 协作纪律**：先核对宪法与相关 `arch / spec / adr` 再动手；完成后把关键架构变更、选型理由、契约更新或运维要点回写对应栏目（`arch`=现状、`adr`=选型理由、`spec`=规格契约、`ops`=运维手册）。');
     return lines.join('\n');
   }
 
@@ -1133,7 +1282,7 @@ export function createBlackboardStore(filePath, {
     }
     lines.push(
       '',
-      '请先阅读上述黑板宪法与相关文档，逐项核实并处理；完成后把关键结论或更新写回黑板对应文档。',
+      '请先阅读上述黑板宪法与相关 `arch / spec / adr` 文档，逐项核实并处理；完成后把关键架构结论、契约变更或运维更新写回黑板对应栏目。',
     );
     return {
       blackboardId: bb.id,
@@ -1266,6 +1415,185 @@ export function createBlackboardStore(filePath, {
   };
 }
 
+export async function initBlackboardScaffold(targetDir, { name = '' } = {}) {
+  const raw = String(targetDir || '').trim();
+  if (!raw || !path.isAbsolute(raw)) {
+    throw bbError(400, '初始化黑板骨架需要绝对路径目录');
+  }
+  await fs.mkdir(raw, { recursive: true });
+  const realRoot = await fs.realpath(raw);
+  const projectName = String(name || path.basename(realRoot)).replace(/\s+/gu, ' ').trim().slice(0, 80) || 'Project';
+  const today = new Date().toISOString().slice(0, 10);
+
+  const templates = [
+    [
+      'AGENTS.md',
+      `# ${projectName} · 项目宪法（AGENTS.md）
+
+> 本文件是 ${projectName} 的最高协作入口（Spec-Anchored Blackboard）。任何原生 Agent（Codex / Claude Code / Antigravity / QoderCLI）在修改本仓库前请先阅读本文件与 \`spec/\` 对应栏目。
+
+## 一、目录结构与仓库拓扑
+
+- \`AGENTS.md\`：项目宪法与协作红线（唯一顶层入口）
+- \`spec/\`：内部研发黑板（按六栏目正交分层：\`core / arch / adr / spec / idea / ops\`）
+- \`docs/\`：面向外部用户或调用方的公开文档（如有）
+- \`src/\` / \`test/\`：核心源码与自动化测试（请按实际项目目录补充）
+
+## 二、目标与明确非目标（Goals & Non-Goals）
+
+### 核心目标
+- （请补充：本仓库要解决的核心问题与北极星指标）
+
+### 明确非目标（绝不做）
+- 绝不在未经 ADR 论证的情况下引入平行的重复状态机或框架私货。
+- 绝不跳过自动化测试或用口头宣称替代实机验证。
+
+## 三、工程价值观与测试节奏
+
+1. **简单胜过聪明**：优先使用清晰的数据结构与最小边界，定期清理历史熵增。
+2. **明确失败，绝不静默降级**：错误必须携带上下文显式暴露。
+3. **两阶段测试纪律**：
+   - 开发迭代期：快速跑通定向单测与核心路径，不阻塞小步验证。
+   - 合并发布期：必须 100% 通过全量测试与实机冒烟验证。
+
+## 四、Spec-Anchored 公共黑板工作流
+
+先核对规格与架构 → 再编写代码与测试 → 完成后将变更同步回写黑板：
+
+- **\`spec/core/\`**（宪章）：愿景、全局规范与不可逾越的红线
+- **\`spec/arch/\`**（架构）：系统现在长什么样（分层、模块边界与数据流）
+- **\`spec/adr/\`**（决策）：重大选型、为什么这样选以及为何淘汰备选方案
+- **\`spec/spec/\`**（规格）：要做什么、接口契约与验收标准
+- **\`spec/idea/\`**（研究）：探索构想、实验推演与方案原型
+- **\`spec/ops/\`**（运维）：部署、CLI 用法、排障与日常值守手册
+`,
+    ],
+    [
+      'spec/core/00-charter.md',
+      `---
+title: 项目宪章与设计原则
+section: core
+weight: 10
+status: active
+date: ${today}
+---
+
+# ${projectName} · 项目宪章与设计原则
+
+记录项目的长期目标、核心权衡与不可妥协的架构红线。
+`,
+    ],
+    [
+      'spec/arch/00-overview.md',
+      `---
+title: 系统架构总览
+section: arch
+weight: 10
+status: draft
+date: ${today}
+---
+
+# ${projectName} · 系统架构总览
+
+> 描述**系统现在长什么样**：核心分层、模块职责边界、关键数据流与安全信任边界。
+`,
+    ],
+    [
+      'spec/adr/00-template.md',
+      `---
+title: ADR 模板：架构决策记录
+section: adr
+weight: 10
+status: active
+date: ${today}
+---
+
+# ADR-000：架构决策记录模板
+
+- **背景（Context）**：遇到了什么问题或约束？
+- **备选方案（Alternatives）**：考虑过哪些方案，各自代价是什么？
+- **决定（Decision）**：最终拍板了什么？
+- **后果与退出条件（Consequences）**：引入了哪些折中，什么情况下应该推翻重做？
+`,
+    ],
+    [
+      'spec/spec/00-index.md',
+      `---
+title: 功能规格与契约索引
+section: spec
+weight: 10
+status: active
+date: ${today}
+---
+
+# ${projectName} · 功能规格与契约索引
+
+> 描述**要做什么**：对外接口契约、状态机定义、边界条件与可证伪验收标准。
+`,
+    ],
+    [
+      'spec/idea/00-backlog.md',
+      `---
+title: 研究探索与方案池
+section: idea
+weight: 10
+status: draft
+date: ${today}
+---
+
+# ${projectName} · 研究探索与方案池
+
+记录尚未拍板的新点子、可行性推演、实验结果与参考案例；成熟后升级为 \`spec/\` 或 \`adr/\`。
+`,
+    ],
+    [
+      'spec/ops/00-runbook.md',
+      `---
+title: 运维与排障手册
+section: ops
+weight: 10
+status: draft
+date: ${today}
+---
+
+# ${projectName} · 运维与排障手册
+
+记录本地开发启动、测试验证命令、发布部署、监控告警与常见故障排障步骤。
+`,
+    ],
+  ];
+
+  const created = [];
+  const skipped = [];
+  for (const [relPath, content] of templates) {
+    const absPath = path.resolve(realRoot, relPath);
+    const parentDir = path.dirname(absPath);
+    await fs.mkdir(parentDir, { recursive: true });
+    const realParent = await fs.realpath(parentDir);
+    if (!isContained(realRoot, realParent)) {
+      throw bbError(403, `拒绝写入黑板目录之外的路径：${relPath}`);
+    }
+    try {
+      await fs.writeFile(absPath, content, { encoding: 'utf8', flag: 'wx' });
+      created.push(relPath);
+    } catch (error) {
+      if (error?.code === 'EEXIST') {
+        skipped.push(relPath);
+      } else {
+        throw error;
+      }
+    }
+  }
+
+  return {
+    initializedBlackboard: true,
+    rootPath: realRoot,
+    name: projectName,
+    created,
+    skipped,
+  };
+}
+
 export function mountBlackboardRoutes(app, {
   store,
   ownerOnly,
@@ -1297,6 +1625,7 @@ export function mountBlackboardRoutes(app, {
       name: body.name,
       rootPath: body.rootPath,
       docPaths: Array.isArray(body.docPaths) ? body.docPaths : null,
+      sectionMap: body.sectionMap,
       description: body.description,
     });
     res.status(201).json(created);
