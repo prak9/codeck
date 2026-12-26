@@ -55,7 +55,7 @@ import {
   saveSessionFolderPrefixes,
   setSessionFolderExpanded,
   sortSessionsStable,
-} from './session-visibility.js?v=4';
+} from './session-visibility.js?v=5';
 import {
   SIDEBAR_HIDDEN_STORAGE_KEY,
   applySidebarHidden,
@@ -630,7 +630,7 @@ function syncSessionVisibilityButton(hiddenCount = sessionVisibilityPartition().
   count.hidden = !ruleCount;
   count.textContent = ruleCount > 99 ? '99+' : String(ruleCount);
   const label = ruleCount
-    ? `设置会话显示，${folderRuleCount} 个文件夹前缀，${hiddenRuleCount} 个隐藏前缀，当前隐藏 ${hiddenCount} 个会话`
+    ? `设置会话显示，${folderRuleCount} 条文件夹规则，${hiddenRuleCount} 条隐藏规则，当前隐藏 ${hiddenCount} 个会话`
     : '设置会话显示';
   button.setAttribute('aria-label', label);
   button.title = label;

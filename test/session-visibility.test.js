@@ -10,6 +10,7 @@ import {
   isSessionVisible,
   loadHiddenSessionPrefixes,
   loadSessionFolderPrefixes,
+  matchesSessionRule,
   normalizeSessionPrefixes,
   parseSessionPrefixInput,
   partitionSessionsByPrefix,
@@ -131,6 +132,117 @@ test('folder prefixes and expanded folders persist only in browser storage', () 
   assert.equal(storage.getItem(SESSION_FOLDER_EXPANSION_STORAGE_KEY), null);
 });
 
+test('wildcard rules support * and ? with literal escaping, Unicode safety and linear time', () => {
+  // Plain prefix compatibility (no wildcards)
+  assert.equal(matchesSessionRule('project-api', 'project-'), true);
+  assert.equal(matchesSessionRule('my-project-api', 'project-'), false);
+  assert.equal(matchesSessionRule('', '*'), false);
+  assert.equal(matchesSessionRule('abc', '  '), false);
+
+  // * wildcard (0 or more chars, anchored full-string)
+  assert.equal(matchesSessionRule('api-prod', '*-prod'), true);
+  assert.equal(matchesSessionRule('-prod', '*-prod'), true);
+  assert.equal(matchesSessionRule('api-prod-2', '*-prod'), false);
+  assert.equal(matchesSessionRule('my-invest-lead', '*invest*'), true);
+  assert.equal(matchesSessionRule('invest', '*invest*'), true);
+  assert.equal(matchesSessionRule('work-ui', 'work-*'), true);
+  assert.equal(matchesSessionRule('a-mid-b-tail-c', 'a*b*c'), true);
+  assert.equal(matchesSessionRule('a-mid-b-tail-d', 'a*b*c'), false);
+  assert.equal(matchesSessionRule('anything', '*'), true);
+  assert.equal(matchesSessionRule('work-api', 'work-**'), true);
+
+  // ? wildcard (single Unicode character)
+  assert.equal(matchesSessionRule('agent-1234', 'agent-????'), true);
+  assert.equal(matchesSessionRule('agent-123', 'agent-????'), false);
+  assert.equal(matchesSessionRule('agent-12345', 'agent-????'), false);
+  assert.equal(matchesSessionRule('研究-1', '研究-?'), true);
+  assert.equal(matchesSessionRule('🚀-1', '?-1'), true);
+
+  // Case sensitivity
+  assert.equal(matchesSessionRule('API-PROD', '*-prod'), false);
+  assert.equal(matchesSessionRule('API-PROD', '*-PROD'), true);
+
+  // Regex metacharacters remain literal
+  assert.equal(matchesSessionRule('v1.2[prod]+(a)', 'v1.2[*]+(a)'), true);
+  assert.equal(matchesSessionRule('v1X2[prod]+(a)', 'v1.2[*]+(a)'), false);
+  assert.equal(matchesSessionRule('^foo$bar\\baz', '^foo*\\baz'), true);
+
+  // ReDoS-free pathological backtracking input completes rapidly
+  const start = performance.now();
+  assert.equal(matchesSessionRule(`${'a'.repeat(500)}x`, '*a*a*a*a*a*a*b'), false);
+  assert.ok(performance.now() - start < 100);
+});
+
+test('wildcard rules work for hiding and folder grouping with deterministic specificity', () => {
+  const sessions = [
+    { name: 'work-ui' },
+    { name: 'work-api-prod' },
+    { name: 'quant-prod' },
+    { name: 'agent-1024' },
+    { name: 'agent-v2' },
+    { name: 'tmp-1' },
+    { name: 'tmp-12' },
+    { name: 'misc' },
+  ];
+
+  // Hiding with mixed plain prefix + glob wildcards
+  const partitioned = partitionSessionsByPrefix(sessions, ['tmp-?', '*-unused']);
+  assert.deepEqual(partitioned.hidden.map((s) => s.name), ['tmp-1']);
+  assert.equal(partitioned.visible.some((s) => s.name === 'tmp-12'), true);
+
+  // Specificity:
+  // - `work-api-*` (9 literals) beats `work-` (5 literals) and `*-prod` (5 literals)
+  // - `work-` (5 literals, non-wildcard) beats `work-*` (5 literals, wildcard)
+  // - `agent-????` (6 literals, 0 stars) beats `agent-*` (6 literals, 1 star)
+  // - `*-prod` (5 literals) beats `*` (0 literals)
+  const grouped = groupSessionsByPrefix(
+    partitioned.visible,
+    ['*', 'work-*', 'work-', '*-prod', 'work-api-*', 'agent-*', 'agent-????'],
+  );
+  assert.deepEqual(
+    grouped.map((entry) => [entry.prefix, entry.items.map((item) => item.name)]),
+    [
+      ['work-', ['work-ui']],
+      ['work-api-*', ['work-api-prod']],
+      ['*-prod', ['quant-prod']],
+      ['agent-????', ['agent-1024']],
+      ['agent-*', ['agent-v2']],
+      ['*', ['tmp-12', 'misc']],
+    ],
+  );
+
+  // Equal-specificity rules fall back to user-declared order
+  assert.deepEqual(
+    groupSessionsByPrefix([{ name: 'ab' }], ['a*', '*b']).map((entry) => entry.prefix),
+    ['a*'],
+  );
+  assert.deepEqual(
+    groupSessionsByPrefix([{ name: 'ab' }], ['*b', 'a*']).map((entry) => entry.prefix),
+    ['*b'],
+  );
+
+  // Remote tmux threads also support wildcard folder grouping and hiding
+  const threads = [
+    { id: '1', tmux: { name: 'invest-us' } },
+    { id: '2', tmux: { name: 'my-invest-hk' } },
+    { id: '3', tmux: { name: 'debug-test' } },
+    { id: '4', tmux: { name: 'codeck' } },
+  ];
+  const { visible: visibleThreads, hidden: hiddenThreads } = partitionSessionsByPrefix(
+    threads,
+    ['*-test'],
+    (thread) => thread.tmux?.name,
+  );
+  assert.deepEqual(hiddenThreads.map((t) => t.id), ['3']);
+  assert.deepEqual(
+    groupSessionsByPrefix(visibleThreads, ['*invest*'], (thread) => thread.tmux?.name),
+    [
+      { type: 'folder', prefix: '*invest*', items: [threads[0], threads[1]] },
+      { type: 'session', item: threads[3] },
+    ],
+  );
+});
+
 test('both sidebars expose accessible browser-local visibility and folder controls', () => {
   for (const html of [appHtml, remoteHtml]) {
     assert.match(html, /id="sessionVisibilityButton"[^>]*aria-haspopup="dialog"[^>]*aria-controls="sessionVisibilityDialog"/);
@@ -138,6 +250,7 @@ test('both sidebars expose accessible browser-local visibility and folder contro
     assert.match(html, /<label for="folderSessionPrefixesInput">折叠为文件夹的 session 前缀<\/label>/);
     assert.match(html, /id="folderSessionPrefixesInput"[^>]*autocomplete="off"/);
     assert.match(html, /<label for="hiddenSessionPrefixesInput">隐藏的 session 前缀<\/label>/);
+    assert.match(html, /<code>\*<\/code>[^<]*<code>\?<\/code>/);
     assert.match(html, /id="sessionVisibilitySummary"[^>]*role="status"[^>]*aria-live="polite"/);
     assert.match(html, /id="showAllSessionsButton"[^>]*type="button"/);
   }

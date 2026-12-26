@@ -183,13 +183,13 @@
   <dialog class="session-visibility-dialog sheet" id="sessionVisibilityDialog" aria-labelledby="sessionVisibilityTitle">
     <form method="dialog" id="sessionVisibilityForm">
       <div class="dialog-head sheet-head"><div><p class="eyebrow">SIDEBAR</p><h2 id="sessionVisibilityTitle">会话显示</h2></div><button class="icon-button" value="cancel" formnovalidate aria-label="关闭">×</button></div>
-      <p>按名称前缀把 session 收进文件夹，或从当前浏览器隐藏。每行一个前缀，区分大小写。</p>
+      <p>按名称前缀或通配符（<code>*</code> 任意字符、<code>?</code> 单字符）把 session 收进文件夹，或从当前浏览器隐藏。每行一条规则，区分大小写。</p>
       <label for="folderSessionPrefixesInput">折叠为文件夹的 session 前缀</label>
-      <textarea class="session-prefix-input" id="folderSessionPrefixesInput" name="folderPrefixes" rows="4" maxlength="4096" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="project-&#10;client-"></textarea>
+      <textarea class="session-prefix-input" id="folderSessionPrefixesInput" name="folderPrefixes" rows="4" maxlength="4096" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="project-&#10;*-prod&#10;*invest*"></textarea>
       <label for="hiddenSessionPrefixesInput">隐藏的 session 前缀</label>
-      <textarea class="session-prefix-input" id="hiddenSessionPrefixesInput" name="hiddenPrefixes" rows="4" maxlength="4096" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="tmp-&#10;archive-"></textarea>
+      <textarea class="session-prefix-input" id="hiddenSessionPrefixesInput" name="hiddenPrefixes" rows="4" maxlength="4096" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="tmp-&#10;*-test&#10;agent-????"></textarea>
       <p class="session-visibility-summary" id="sessionVisibilitySummary" role="status" aria-live="polite"></p>
-      <p class="session-visibility-note">例如文件夹前缀 <code>project-</code> 会收纳 <code>project-api</code>；匹配多个规则时使用最长前缀。配置只保存在当前浏览器，不会修改或结束服务器上的 tmux 会话。</p>
+      <p class="session-visibility-note">不含通配符时按前缀匹配（如 <code>project-</code> 匹配 <code>project-api</code>）；含 <code>*</code> / <code>?</code> 时按完整名称通配符匹配（如 <code>*-prod</code>、<code>*invest*</code>）；匹配多条时优先最具体规则。配置只保存在当前浏览器，不会修改服务器上的 tmux 会话。</p>
       <div class="dialog-actions"><button class="secondary-button show-all-sessions-button" id="showAllSessionsButton" type="button">清除规则</button><button class="secondary-button" value="cancel" formnovalidate>取消</button><button class="primary-button" id="saveSessionVisibilityButton" value="default">保存</button></div>
     </form>
   </dialog>
@@ -311,6 +311,6 @@
   <script src="/vendor/web-links/addon-web-links.js"></script>
   <script src="/vendor/search/addon-search.js"></script>
   <script src="/vendor/unicode11/addon-unicode11.js"></script>
-    <script type="module" src="/app.js?v=225"></script>
+    <script type="module" src="/app.js?v=226"></script>
 </body>
 </html>

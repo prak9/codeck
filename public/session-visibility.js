@@ -23,9 +23,77 @@ export function parseSessionPrefixInput(value) {
   return normalizeSessionPrefixes(String(value || '').split(/\r?\n/));
 }
 
+function hasWildcard(pattern) {
+  return pattern.includes('*') || pattern.includes('?');
+}
+
+function matchGlob(text, pattern) {
+  const chars = Array.from(text);
+  const pat = Array.from(pattern);
+  let ti = 0;
+  let pi = 0;
+  let starIdx = -1;
+  let matchIdx = 0;
+  while (ti < chars.length) {
+    if (pi < pat.length && (pat[pi] === '?' || pat[pi] === chars[ti])) {
+      ti += 1;
+      pi += 1;
+    } else if (pi < pat.length && pat[pi] === '*') {
+      starIdx = pi;
+      matchIdx = ti;
+      pi += 1;
+    } else if (starIdx !== -1) {
+      pi = starIdx + 1;
+      matchIdx += 1;
+      ti = matchIdx;
+    } else {
+      return false;
+    }
+  }
+  while (pi < pat.length && pat[pi] === '*') pi += 1;
+  return pi === pat.length;
+}
+
+// Match a session name against either a plain prefix (e.g. `work-`) or a glob pattern
+// containing `*` (0+ chars) and `?` (single char), case-sensitive and ReDoS-free.
+export function matchesSessionRule(sessionName, rule) {
+  const name = String(sessionName || '');
+  const pattern = String(rule || '').trim();
+  if (!name || !pattern) return false;
+  if (!hasWildcard(pattern)) return name.startsWith(pattern);
+  return matchGlob(name, pattern);
+}
+
+function ruleSpecificity(rule, index) {
+  let literals = 0;
+  let stars = 0;
+  let length = 0;
+  for (const ch of rule) {
+    length += 1;
+    if (ch === '*') stars += 1;
+    else if (ch !== '?') literals += 1;
+  }
+  return {
+    rule,
+    literals,
+    wildcard: hasWildcard(rule) ? 1 : 0,
+    stars,
+    length,
+    index,
+  };
+}
+
+function compareRuleSpecificity(left, right) {
+  return right.literals - left.literals
+    || left.wildcard - right.wildcard
+    || left.stars - right.stars
+    || right.length - left.length
+    || left.index - right.index;
+}
+
 export function isSessionVisible(sessionName, hiddenPrefixes) {
   const name = String(sessionName || '');
-  return !hiddenPrefixes.some((prefix) => name.startsWith(prefix));
+  return !hiddenPrefixes.some((rule) => matchesSessionRule(name, rule));
 }
 
 export function partitionSessionsByPrefix(items, hiddenPrefixes, getName = (item) => item?.name) {
@@ -84,14 +152,16 @@ export function groupSessionsByPrefix(
   getName = (item) => item?.name,
   getTime = null,
 ) {
-  const prefixes = normalizeSessionPrefixes(folderPrefixes)
-    .sort((left, right) => right.length - left.length);
+  const rules = normalizeSessionPrefixes(folderPrefixes)
+    .map((rule, index) => ruleSpecificity(rule, index))
+    .sort(compareRuleSpecificity)
+    .map((entry) => entry.rule);
   const dynamicSort = typeof getTime === 'function';
   const folders = new Map();
   const sessions = [];
   for (const [index, item] of (items || []).entries()) {
     const name = String(getName(item) || '');
-    const prefix = prefixes.find((candidate) => name.startsWith(candidate));
+    const prefix = rules.find((candidate) => matchesSessionRule(name, candidate));
     const time = dynamicSort ? (Number(getTime(item)) || 0) : 0;
     if (!prefix) {
       sessions.push({ type: 'session', item, time, index });
