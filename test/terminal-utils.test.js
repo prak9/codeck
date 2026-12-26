@@ -4,13 +4,16 @@ import {
   activateTerminalWebgl,
   bindTerminalRenderWatchdog,
   clampTerminalGrid,
+  createSequencedOutputAcknowledger,
   createTerminalRevealGate,
   createTerminalResizeGate,
   createTerminalOutputAcknowledger,
   createTerminalWriteQueue,
   createTerminalWheelScroller,
   fitTerminalGrid,
+  isTerminalBrowserRefreshShortcut,
   isTerminalCopyShortcut,
+  registerTerminalOsc52Clipboard,
   resetTerminalInput,
   wheelScrollLines,
 } from '../public/terminal-utils.js';
@@ -430,6 +433,17 @@ test('copy shortcuts leave Ctrl+C as SIGINT when the terminal has no selection',
   assert.equal(isTerminalCopyShortcut({ type: 'keydown', key: 'v', ctrlKey: true }, true), false);
 });
 
+test('browser refresh shortcuts bypass xterm without stealing bare Ctrl+R', () => {
+  assert.equal(isTerminalBrowserRefreshShortcut({ type: 'keydown', key: 'F5', code: 'F5' }), true);
+  assert.equal(isTerminalBrowserRefreshShortcut({ type: 'keydown', key: 'F5', code: 'F5', ctrlKey: true }), true);
+  assert.equal(isTerminalBrowserRefreshShortcut({ type: 'keydown', key: 'F5', code: 'F5', shiftKey: true }), true);
+  assert.equal(isTerminalBrowserRefreshShortcut({ type: 'keydown', key: 'R', code: 'KeyR', ctrlKey: true, shiftKey: true }), true);
+  assert.equal(isTerminalBrowserRefreshShortcut({ type: 'keydown', key: 'r', code: 'KeyR', metaKey: true }), true);
+  assert.equal(isTerminalBrowserRefreshShortcut({ type: 'keydown', key: 'r', code: 'KeyR', ctrlKey: true }), false);
+  assert.equal(isTerminalBrowserRefreshShortcut({ type: 'keydown', key: 'F5', code: 'F5', altKey: true }), false);
+  assert.equal(isTerminalBrowserRefreshShortcut({ type: 'keyup', key: 'F5', code: 'F5' }), false);
+});
+
 test('a short readable viewport adds rows without exploding its column count', () => {
   const harness = sizingHarness(460, 18);
   const result = fitTerminalGrid(harness.terminal, harness.fit, { baseFontSize: 16 });
@@ -658,4 +672,75 @@ test('fit cache never reuses unmeasured, hidden, or unspecified layouts', () => 
   harness.fit.proposeDimensions = propose;
   fitTerminalGrid(harness.terminal, harness.fit, options);
   assert.equal(harness.repaints.length, 2, 'fallback dimensions before font measurement cannot seed a cache');
+});
+
+test('sequenced output acknowledger coalesces per-frame ACKs and flushes resets and large bursts immediately', () => {
+  const scheduled = [];
+  const sent = [];
+  const acker = createSequencedOutputAcknowledger((msg) => sent.push(msg), '5', {
+    immediateChars: 100,
+    schedule: (callback, delay) => {
+      const task = { callback, delay, cancelled: false };
+      scheduled.push(task);
+      return task;
+    },
+    cancel: (task) => { task.cancelled = true; },
+  });
+
+  acker.acknowledge({ type: 'outputAck', flowId: '5', epoch: 1, seq: 2 }, 2, { immediate: true });
+  assert.deepEqual(sent, [{ type: 'outputAck', flowId: '5', epoch: 1, seq: 2 }]);
+
+  acker.acknowledge({ type: 'outputAck', flowId: '5', epoch: 1, seq: 10 }, 8);
+  acker.acknowledge({ type: 'outputAck', flowId: '5', epoch: 1, seq: 25 }, 15);
+  assert.equal(sent.length, 1);
+  assert.equal(scheduled.length, 1);
+  assert.equal(scheduled[0].delay, 16);
+  scheduled[0].callback();
+  assert.deepEqual(sent.at(-1), { type: 'outputAck', flowId: '5', epoch: 1, seq: 25 });
+
+  acker.acknowledge({ type: 'outputAck', flowId: '5', epoch: 1, seq: 150 }, 125);
+  assert.deepEqual(sent.at(-1), { type: 'outputAck', flowId: '5', epoch: 1, seq: 150 });
+
+  acker.acknowledge({ type: 'outputAck', flowId: '5', epoch: 1, seq: 160 }, 10);
+  acker.cancel();
+  scheduled.at(-1).callback();
+  assert.equal(sent.length, 3, 'cancelled acknowledger cannot emit stale ACKs');
+});
+
+test('OSC 52 clipboard writes decoded UTF-8 text and refuses clipboard read queries', async () => {
+  let oscHandler;
+  const terminal = {
+    parser: {
+      registerOscHandler(id, cb) {
+        assert.equal(id, 52);
+        oscHandler = cb;
+        return { dispose() {} };
+      },
+    },
+  };
+  const written = [];
+  const copied = [];
+  let allowed = true;
+  registerTerminalOsc52Clipboard(terminal, {
+    isAllowed: () => allowed,
+    writeText: async (text) => { written.push(text); },
+    onCopy: (text) => { copied.push(text); },
+    maxBytes: 32,
+  });
+
+  // Read query '?' must be silently refused
+  assert.equal(oscHandler('c;?'), true);
+  // Valid UTF-8 CJK + emoji payload
+  const sample = '你好 Codeck 🚀';
+  assert.equal(oscHandler(`c;${Buffer.from(sample, 'utf8').toString('base64')}`), true);
+  // Oversized payload must be ignored
+  assert.equal(oscHandler(`c;${Buffer.from('x'.repeat(64), 'utf8').toString('base64')}`), true);
+  // Disallowed (e.g. shared guest) must be ignored
+  allowed = false;
+  assert.equal(oscHandler(`c;${Buffer.from('blocked', 'utf8').toString('base64')}`), true);
+
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.deepEqual(written, [sample]);
+  assert.deepEqual(copied, [sample]);
 });

@@ -112,7 +112,7 @@ test('decision council runs heterogeneous providers in parallel, reports failure
       return record;
     },
   });
-  assert.match(cliOut.page.url, /^https:\/\/127\.0\.0\.1:4310\/pages\//);
+  assert.match(cliOut.page.url, /^\/pages\//);
   assert.match(formatClientResult(cliOut), /2\/3 完成/);
   assert.match(renderCouncilMarkdown(record), /盲区提示/);
 });

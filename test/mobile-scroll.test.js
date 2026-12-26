@@ -152,3 +152,61 @@ test('ordinary swipes still scroll and cancellation discards a queued scroll', a
   await new Promise((resolve) => setTimeout(resolve, 15));
   assert.deepEqual(gesture.mouseEvents, []);
 });
+
+test('fast vertical swipe glides with momentum after touchend and stops immediately on touchstart', async (t) => {
+  let clock = 100;
+  const frames = new Map();
+  let nextFrame = 1;
+  const scrolls = [];
+  const container = new EventTarget();
+  container.querySelector = () => ({ clientHeight: 200 });
+  const terminal = {
+    rows: 10, options: { fontSize: 16 },
+    clearSelection() {}, getSelection: () => '', hasSelection: () => false,
+  };
+  const prevRaf = Object.getOwnPropertyDescriptor(globalThis, 'requestAnimationFrame');
+  const prevCaf = Object.getOwnPropertyDescriptor(globalThis, 'cancelAnimationFrame');
+  Object.defineProperty(globalThis, 'requestAnimationFrame', {
+    configurable: true,
+    value: (cb) => { const id = nextFrame++; frames.set(id, cb); return id; },
+  });
+  Object.defineProperty(globalThis, 'cancelAnimationFrame', {
+    configurable: true,
+    value: (id) => frames.delete(id),
+  });
+  const cancel = bindMobileScroll(container, terminal, (rows) => scrolls.push(rows), {
+    isMobile: () => true, getViewportScale: () => 1, longPressMs: 50, now: () => clock,
+  });
+  t.after(() => {
+    cancel();
+    if (prevRaf) Object.defineProperty(globalThis, 'requestAnimationFrame', prevRaf);
+    else delete globalThis.requestAnimationFrame;
+    if (prevCaf) Object.defineProperty(globalThis, 'cancelAnimationFrame', prevCaf);
+    else delete globalThis.cancelAnimationFrame;
+  });
+
+  const stepFrame = (advanceMs) => {
+    clock += advanceMs;
+    const pending = [...frames.entries()];
+    frames.clear();
+    for (const [, cb] of pending) cb();
+  };
+
+  container.dispatchEvent(touchEvent('touchstart', [{ clientX: 20, clientY: 100 }]));
+  clock += 16;
+  container.dispatchEvent(touchEvent('touchmove', [{ clientX: 20, clientY: 140 }]));
+  clock += 16;
+  container.dispatchEvent(touchEvent('touchmove', [{ clientX: 20, clientY: 180 }]));
+  container.dispatchEvent(touchEvent('touchend', []));
+  assert.ok(scrolls.length >= 1, 'drag rows flush immediately on lift');
+  const beforeInertia = scrolls.reduce((sum, n) => sum + n, 0);
+  assert.ok(frames.size > 0, 'fast swipe schedules inertial animation');
+  stepFrame(16);
+  stepFrame(16);
+  const afterTwoFrames = scrolls.reduce((sum, n) => sum + n, 0);
+  assert.ok(afterTwoFrames > beforeInertia, 'momentum emits additional scroll rows');
+
+  // Touching down again immediately cancels remaining inertia.
+  container.dispatchEvent(touchEvent('touchstart', [{ clientX: 20, clientY: 180 }]));
+  assert.equal(frames.size, 0, 'touchstart cancels active momentum immediately');
+});

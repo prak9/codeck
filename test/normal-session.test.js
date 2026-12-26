@@ -155,3 +155,13 @@ test('normal mode exposes one-click latest reply and a history picker on desktop
   assert.match(stylesCss, /\.mobile-agent-copy[^}]*min-height:\s*44px/s,
     'the mobile copy action keeps a full touch target');
 });
+
+test('normal terminal preserves Courier New font while enabling protocol v2, OSC 52 and crisp WebGL glyphs', () => {
+  assert.match(appJs, /fontFamily:\s*'"Courier New", "Noto Sans SC Variable", monospace'/);
+  assert.match(appJs, /customGlyphs:\s*true/);
+  assert.match(appJs, /rescaleOverlappingGlyphs:\s*true/);
+  assert.match(appJs, /outputProtocol:\s*'2'/);
+  assert.match(appJs, /createSequencedOutputAcknowledger/);
+  assert.match(appJs, /registerTerminalOsc52Clipboard/);
+  assert.match(appJs, /isTerminalBrowserRefreshShortcut\(event\)/);
+});

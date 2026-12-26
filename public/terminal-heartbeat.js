@@ -1,3 +1,5 @@
+const heartbeatDecoder = new TextDecoder();
+
 // Application-level probes work in browsers and keep idle proxy connections alive.
 // They never enter the PTY, replay input, or take ownership of another client's pane.
 export function bindTerminalHeartbeat(socket, onTimeout, {
@@ -28,9 +30,16 @@ export function bindTerminalHeartbeat(socket, onTimeout, {
     }, timeoutMs);
   };
   const receive = event => {
-    if (textFrames ? typeof event.data !== 'string' : !(event.data instanceof ArrayBuffer)) return;
+    if (pending === null) return;
+    if (textFrames) {
+      if (typeof event.data !== 'string') return;
+    } else {
+      if (!(event.data instanceof ArrayBuffer) || event.data.byteLength < 2) return;
+      // Only decode JSON control frames (`{...}`); skip binary terminal output frames in O(1).
+      if (new Uint8Array(event.data, 0, 1)[0] !== 0x7b) return;
+    }
     let message;
-    try { message = JSON.parse(textFrames ? event.data : new TextDecoder().decode(event.data)); } catch { return; }
+    try { message = JSON.parse(textFrames ? event.data : heartbeatDecoder.decode(event.data)); } catch { return; }
     if (message.type !== 'pong' || message.id !== pending) return;
     pending = null;
     arm();

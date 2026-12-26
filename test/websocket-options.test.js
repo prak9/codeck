@@ -34,7 +34,7 @@ test('Agent WebSocket negotiates bounded per-message compression for large trans
 });
 
 test('terminal WebSocket negotiates bounded per-message compression for large repaints', async (t) => {
-  assert.equal(TERMINAL_WEBSOCKET_OPTIONS.perMessageDeflate.threshold, 4 * 1024);
+  assert.equal(TERMINAL_WEBSOCKET_OPTIONS.perMessageDeflate.threshold, 1024);
   assert.equal(TERMINAL_WEBSOCKET_OPTIONS.perMessageDeflate.serverNoContextTakeover, true);
   assert.equal(TERMINAL_WEBSOCKET_OPTIONS.perMessageDeflate.clientNoContextTakeover, true);
 

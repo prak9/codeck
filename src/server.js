@@ -849,15 +849,21 @@ server.on('upgrade', (req, socket, head) => {
   const outputFlowId = url.searchParams.get('flowId');
   const outputFlowControl = url.searchParams.get('flowControl') === '1'
     && /^[1-9]\d{0,15}$/.test(outputFlowId || '');
+  const rawOutputProtocol = Number(url.searchParams.get('outputProtocol'));
+  const outputProtocol = rawOutputProtocol === 2 ? 2 : rawOutputProtocol === 1 ? 1 : 0;
   const terminalAccess = {
     ...terminalAccessForAuth(auth, { recovery: url.searchParams.get('recovery') === '1' }),
     canSwitchSession: auth.owner,
-    outputProtocol: url.searchParams.get('outputProtocol') === '1' ? 1 : 0,
+    outputProtocol,
     outputFlowControl,
     outputFlowId: outputFlowControl ? outputFlowId : null,
     onSessionActivity: () => invalidateSessionSnapshots().catch(() => {}),
   };
-  wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, session, viewport, terminalAccess));
+  socket.setNoDelay?.(true);
+  wss.handleUpgrade(req, socket, head, (ws) => {
+    ws._socket?.setNoDelay?.(true);
+    wss.emit('connection', ws, session, viewport, terminalAccess);
+  });
 });
 
 wss.on('connection', (ws, session, viewport, terminalAccess) => handleTerminalConnection(ws, session, viewport, terminalAccess));

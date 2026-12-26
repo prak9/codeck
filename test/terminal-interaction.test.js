@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createTerminalStream } from '../public/terminal-stream.js';
+import { createTerminalStream, decodeTerminalSocketMessage } from '../public/terminal-stream.js';
 import * as terminalUtils from '../public/terminal-utils.js';
 import { latestAgentOutputText } from '../public/remote-copy.js';
 import { clipboardFiles, readClipboardPayload } from '../public/clipboard-files.js';
@@ -55,7 +55,7 @@ function fixture() {
         context.location.hash = url.hash;
       },
     },
-    ...terminalUtils, createTerminalStream,
+    ...terminalUtils, createTerminalStream, decodeTerminalSocketMessage,
     bindTerminalHeartbeat: () => () => {},
     bindTerminalRecovery: () => ({ recover() {}, stop() {} }),
     ensureTerminal: () => state.terminal,

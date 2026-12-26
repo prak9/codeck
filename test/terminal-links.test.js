@@ -130,3 +130,41 @@ test('history URL endpoint enforces owner/share session scope and disables respo
     else assert.equal(status, 403);
   }
 });
+
+test('terminal links cache per-revision URL scans and skip hover probes during high-speed output bursts', async () => {
+  const previousAddon = globalThis.WebLinksAddon;
+  let provider, written, lineReads = 0, readRequests = 0, clock = 1000;
+  const terminal = {
+    rows: 2, cols: 80, loadAddon() {}, hasSelection: () => false,
+    onWriteParsed: (fn) => { written = fn; }, onResize() {},
+    registerLinkProvider: (value) => { provider = value; },
+    buffer: { active: { viewportY: 0, getLine: () => ({
+      translateToString: () => { lineReads += 1; return 'plain text without urls'; },
+    }) } },
+  };
+  globalThis.WebLinksAddon = { WebLinksAddon: class {} };
+  const probe = () => new Promise((resolve) => provider.provideLinks(1, resolve));
+  try {
+    enableTerminalLinks(terminal, {
+      getContext: () => ({ session: 's1' }),
+      readHistoryLinks: async () => { readRequests += 1; return { urls: [] }; },
+      now: () => clock,
+    });
+    assert.deepEqual(await probe(), []);
+    assert.equal(lineReads, 2);
+    // Repeated hovers on the same revision reuse the cached scan without re-reading buffer lines
+    assert.deepEqual(await probe(), []);
+    assert.equal(lineReads, 2);
+    // Rapid output burst triggers brief hover cooldown
+    written(); written(); written(); written();
+    assert.deepEqual(await probe(), []);
+    assert.equal(lineReads, 2, 'burst cooldown skips scanning mid-burst');
+    clock += 100;
+    assert.deepEqual(await probe(), []);
+    assert.equal(lineReads, 4, 'scanning resumes cleanly once burst settles');
+    assert.equal(readRequests, 0);
+  } finally {
+    if (previousAddon === undefined) delete globalThis.WebLinksAddon;
+    else globalThis.WebLinksAddon = previousAddon;
+  }
+});

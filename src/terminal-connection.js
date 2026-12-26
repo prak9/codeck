@@ -1,17 +1,28 @@
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import pty from 'node-pty';
 import { terminalDiagnostics } from './terminal-diagnostics.js';
+import { createTmuxControlChannel } from './tmux-control.js';
 import {
+  canWriteTerminalInputDirectly,
   clampViewport,
   clickSessionTranscript,
   getLinkedWindowSessions,
   getSessionSize,
+  markTerminalInputActivity,
   preferLatestClientSize,
+  prepareTerminalAttach,
+  refreshTerminalClient,
   scrollSession,
   submitTerminalInput,
+  switchTerminalClient,
   writeTerminalInput,
   validateSessionName,
   withoutTmuxEnvironment,
 } from './tmux.js';
+
+const execFileAsync = promisify(execFile);
+const execTmuxFallback = (args) => execFileAsync('tmux', args);
 
 export function terminalAttachArgs(session, { readOnly = false, detachOtherClients = true } = {}) {
   const accessArgs = readOnly ? ['-r'] : detachOtherClients ? ['-d'] : [];
@@ -29,19 +40,53 @@ function spawnTerminal(session, size, options) {
 }
 
 const defaultDependencies = {
+  canWriteTerminalInputDirectly,
   clampViewport,
   clickSessionTranscript,
+  createControlChannel: ({ getSession }) => createTmuxControlChannel({
+    getSession,
+    execFallback: execTmuxFallback,
+    env: withoutTmuxEnvironment(process.env),
+  }),
   createTerminal: spawnTerminal,
   getLinkedWindowSessions,
   getSessionSize,
+  markTerminalInputActivity,
   preferLatestClientSize,
+  prepareTerminalAttach,
+  refreshTerminalClient,
   scrollSession,
   submitTerminalInput,
+  switchTerminalClient,
   writeTerminalInput,
   validateSessionName,
 };
 
 const TERMINAL_OUTPUT_HIGH_WATERMARK = 256 * 1024;
+export const BINARY_OUTPUT_FRAME_TAG = 1;
+const BINARY_OUTPUT_HEADER_BYTES = 18;
+const MAX_UINT32 = 0xffff_ffff;
+const INCOMPLETE_ANSI_TAIL = /(?:\x1b|\x1b\[[\x30-\x3f]*[\x20-\x2f]*|\x1b\][^\x07\x1b]*|\x1b[PX^_][^\x1b]*)$/u;
+
+export function encodeBinaryOutputFrame({ flowId, epoch, seq, data, reset = false }) {
+  const numericFlowId = Number(flowId);
+  if (!Number.isInteger(numericFlowId) || numericFlowId < 1 || numericFlowId > MAX_UINT32
+    || !Number.isInteger(epoch) || epoch < 1 || epoch > MAX_UINT32
+    || !Number.isSafeInteger(seq) || seq < 0) {
+    return Buffer.from(JSON.stringify({
+      type: 'terminalOutput', flowId, epoch, seq, data, ...(reset ? { reset: true } : {}),
+    }));
+  }
+  const payloadBytes = Buffer.byteLength(data, 'utf8');
+  const frame = Buffer.allocUnsafe(BINARY_OUTPUT_HEADER_BYTES + payloadBytes);
+  frame[0] = BINARY_OUTPUT_FRAME_TAG;
+  frame[1] = reset ? 1 : 0;
+  frame.writeUInt32BE(numericFlowId, 2);
+  frame.writeUInt32BE(epoch, 6);
+  frame.writeDoubleBE(seq, 10);
+  if (payloadBytes > 0) frame.write(data, BINARY_OUTPUT_HEADER_BYTES, 'utf8');
+  return frame;
+}
 // xterm answers terminal queries on the same channel as keystrokes. Merely
 // opening a terminal must not be mistaken for taking over an autonomous task.
 // DECRPM replies (e.g. CSI ? 2026 ; 0 $ y) belong to the tmux client too.
@@ -62,10 +107,18 @@ function validOutputFlowId(value) {
 // node-pty can split one tmux repaint across adjacent data callbacks. Sending each
 // fragment as a WebSocket message lets xterm render a half-written screen between them.
 // A tiny bounded window joins those fragments while keeping terminal-query latency below
-// one display frame; a session switch can also discard the pending old frame.
+// one display frame; right after human input, tiny complete echoes flush immediately,
+// while sustained heavy output aligns to ~60fps to avoid overwhelming browser parsing.
 export function createTerminalOutputBatcher(send, {
   settleMs = 2,
   maxWaitMs = 8,
+  interactiveWindowMs = 60,
+  interactiveMaxBytes = 128,
+  burstThresholdBytes = 4096,
+  burstWindowMs = 32,
+  burstSettleMs = 4,
+  burstMaxWaitMs = 16,
+  now = Date.now,
   schedule = setTimeout,
   cancel = clearTimeout,
 } = {}) {
@@ -73,6 +126,9 @@ export function createTerminalOutputBatcher(send, {
   let settleTimer = null;
   let maxWaitTimer = null;
   let stopped = false;
+  let lastInputAt = 0;
+  let lastFlushAt = 0;
+  let burstBytes = 0;
 
   const clearTimers = () => {
     if (settleTimer !== null) cancel(settleTimer);
@@ -80,29 +136,53 @@ export function createTerminalOutputBatcher(send, {
     settleTimer = null;
     maxWaitTimer = null;
   };
+  const recordSent = (length, timestamp) => {
+    if (lastFlushAt && timestamp - lastFlushAt <= burstWindowMs) burstBytes += length;
+    else burstBytes = length;
+    lastFlushAt = timestamp;
+  };
+  const isBursting = (timestamp) => (
+    burstBytes >= burstThresholdBytes && lastFlushAt > 0 && timestamp - lastFlushAt <= burstWindowMs
+  );
   const flush = () => {
     clearTimers();
     if (stopped || !pending) return;
     const output = pending;
     pending = '';
+    recordSent(output.length, now());
     send(output);
+  };
+  const markInput = () => {
+    lastInputAt = now();
   };
   const write = (data) => {
     if (stopped || !data) return false;
+    const currentNow = now();
+    const bursting = isBursting(currentNow);
+    if (!pending && !bursting && lastInputAt > 0
+      && currentNow - lastInputAt <= interactiveWindowMs
+      && data.length <= interactiveMaxBytes
+      && !INCOMPLETE_ANSI_TAIL.test(data)) {
+      recordSent(data.length, currentNow);
+      send(data);
+      return true;
+    }
     pending += data;
+    const effectiveSettle = bursting ? burstSettleMs : settleMs;
+    const effectiveMaxWait = bursting ? burstMaxWaitMs : maxWaitMs;
     if (settleTimer !== null) cancel(settleTimer);
     const settle = schedule(() => {
       if (settleTimer !== settle) return;
       settleTimer = null;
       flush();
-    }, settleMs);
+    }, effectiveSettle);
     settleTimer = settle;
     if (maxWaitTimer === null) {
       const maximum = schedule(() => {
         if (maxWaitTimer !== maximum) return;
         maxWaitTimer = null;
         flush();
-      }, maxWaitMs);
+      }, effectiveMaxWait);
       maxWaitTimer = maximum;
     }
     return true;
@@ -113,7 +193,7 @@ export function createTerminalOutputBatcher(send, {
     clearTimers();
   };
 
-  return { write, flush, cancel: stop };
+  return { write, flush, markInput, cancel: stop };
 }
 
 export async function handleTerminalConnection(ws, session, viewport, overrides = {}) {
@@ -129,12 +209,21 @@ export async function handleTerminalConnection(ws, session, viewport, overrides 
     ...dependencyOverrides
   } = overrides;
   const dependencies = { ...defaultDependencies, ...dependencyOverrides };
+  const useDirectWriteFastPath = !('writeTerminalInput' in dependencyOverrides);
+  const useCombinedAttach = !('getLinkedWindowSessions' in dependencyOverrides)
+    && !('preferLatestClientSize' in dependencyOverrides)
+    && !('getSessionSize' in dependencyOverrides);
+  const useControlChannel = !('createTerminal' in dependencyOverrides)
+    || ('createControlChannel' in dependencyOverrides);
   const flowControlEnabled = outputFlowControl && validOutputFlowId(outputFlowId);
-  const framedOutput = flowControlEnabled && outputProtocol === 1;
+  const binaryOutput = flowControlEnabled && outputProtocol === 2;
+  const framedOutput = flowControlEnabled && (outputProtocol === 1 || outputProtocol === 2);
   let outputSequence = 0, acknowledgedSequence = 0;
   const highWaterMark = Number.isFinite(outputHighWaterMark)
     ? Math.max(1, Math.floor(outputHighWaterMark))
     : TERMINAL_OUTPUT_HIGH_WATERMARK;
+  const lowWaterMark = Math.floor(highWaterMark / 4);
+  const hardWaterMark = Math.max(highWaterMark * 4, highWaterMark + 1);
   let activeSession = session;
   let activeViewport = viewport;
   let activeFlowId = flowControlEnabled ? outputFlowId : null;
@@ -142,8 +231,13 @@ export async function handleTerminalConnection(ws, session, viewport, overrides 
   let terminalOutput = null;
   let terminalGrid = '';
   let unacknowledgedOutput = 0;
+  let ptyPaused = false;
   let resyncPending = false;
+  let switchingTerminal = false;
   let outputDrainTimer = null;
+  const controlChannel = useControlChannel && typeof dependencies.createControlChannel === 'function'
+    ? dependencies.createControlChannel({ getSession: () => activeSession })
+    : null;
   const cancelOutputDrainTimer = () => {
     clearTimeout(outputDrainTimer);
     outputDrainTimer = null;
@@ -188,12 +282,21 @@ export async function handleTerminalConnection(ws, session, viewport, overrides 
       }
       if (message.type === 'scroll') {
         inputMode = 'history';
-        return dependencies.scrollSession(targetSession, message.lines, { isCurrent, readOnly });
+        return dependencies.scrollSession(targetSession, message.lines, {
+          isCurrent,
+          readOnly,
+          ...(controlChannel && !('scrollSession' in dependencyOverrides)
+            ? { execTmux: controlChannel.exec, allowScrollCache: true }
+            : {}),
+        });
       }
       if (raw) {
         await dependencies.writeTerminalInput(targetSession, message.data, {
-          isCurrent, write: data => {
+          isCurrent,
+          skipCopyModeExit: inputMode === 'live',
+          write: data => {
             if (!terminal) throw new Error('终端正在重新连接，输入未发送');
+            if (!isPointerReport(message)) terminalOutput?.markInput?.();
             terminal.write(data);
           },
         });
@@ -224,10 +327,29 @@ export async function handleTerminalConnection(ws, session, viewport, overrides 
   const killTerminal = () => {
     const attached = terminal;
     terminal = null;
+    ptyPaused = false;
+    switchingTerminal = false;
     terminalOutput?.cancel();
     terminalOutput = null;
     terminalGrid = '';
     attached?.kill();
+  };
+  const armOutputDrainWatchdog = () => {
+    if (outputDrainTimer !== null) return;
+    // A responsive WebSocket is not proof that xterm is parsing output. Bound
+    // this wait instead of retaining invisible keystrokes indefinitely. Closing
+    // uses the existing client reconnect UI; never replay input or steal an attach.
+    outputDrainTimer = setTimeout(() => {
+      outputDrainTimer = null;
+      if ((!resyncPending && !ptyPaused) || !isOpen()) return;
+      ptyPaused = false;
+      terminalDiagnostics.record(activeSession, 'output-drain-timeout', { chars: unacknowledgedOutput });
+      inputGeneration += 1;
+      inputOperation = null;
+      pending.length = 0;
+      ws.close(1011, '终端显示同步超时，排队输入已取消；请重新连接');
+    }, outputDrainTimeoutMs);
+    outputDrainTimer.unref?.();
   };
   const reattachAfterDrain = () => {
     if (!resyncPending || unacknowledgedOutput || !isOpen()) return;
@@ -236,6 +358,13 @@ export async function handleTerminalConnection(ws, session, viewport, overrides 
     attachTerminal(activeSession, activeViewport, true).catch((error) => {
       if (isOpen()) ws.close(1011, error.message || 'tmux resynchronization failed');
     });
+  };
+  const resumeAfterDrain = () => {
+    if (!ptyPaused || !terminal || !isOpen() || unacknowledgedOutput > lowWaterMark) return;
+    cancelOutputDrainTimer();
+    ptyPaused = false;
+    terminalDiagnostics.record(activeSession, 'output-resume', { chars: unacknowledgedOutput });
+    terminal.resume();
   };
   const acknowledgeOutput = (message) => {
     if (!flowControlEnabled || message.flowId !== activeFlowId) return;
@@ -248,36 +377,39 @@ export async function handleTerminalConnection(ws, session, viewport, overrides 
       if (!Number.isSafeInteger(message.chars) || message.chars <= 0) return;
       unacknowledgedOutput = Math.max(0, unacknowledgedOutput - message.chars);
     }
+    resumeAfterDrain();
     reattachAfterDrain();
   };
   const sendOutput = (data, attached, reset = false) => {
     if (!data || terminal !== attached || !isOpen()) return false;
     outputSequence += data.length;
-    ws.send(framedOutput ? Buffer.from(JSON.stringify({ type: 'terminalOutput', flowId: activeFlowId,
-      epoch: attachSequence, seq: outputSequence, data, ...(reset ? { reset: true } : {}),
-    })) : data);
+    ws.send(binaryOutput
+      ? encodeBinaryOutputFrame({ flowId: activeFlowId, epoch: attachSequence, seq: outputSequence, data, reset })
+      : framedOutput
+        ? Buffer.from(JSON.stringify({ type: 'terminalOutput', flowId: activeFlowId,
+          epoch: attachSequence, seq: outputSequence, data, ...(reset ? { reset: true } : {}),
+        }))
+        : data);
     if (!flowControlEnabled) return true;
     unacknowledgedOutput += data.length;
     if (unacknowledgedOutput > highWaterMark && !resyncPending) {
-      // Do not let an output-heavy TUI build an ever-growing browser queue. Detaching
-      // only this tmux client leaves the session and its history alive; once the browser
-      // parses what it already received, a fresh attach redraws the current screen.
-      resyncPending = true;
-      terminalDiagnostics.record(activeSession, 'output-backpressure', { chars: unacknowledgedOutput });
-      killTerminal();
-      // A responsive WebSocket is not proof that xterm is parsing output. Bound
-      // this wait instead of retaining invisible keystrokes indefinitely. Closing
-      // uses the existing client reconnect UI; never replay input or steal an attach.
-      outputDrainTimer = setTimeout(() => {
-        outputDrainTimer = null;
-        if (!resyncPending || !isOpen()) return;
-        terminalDiagnostics.record(activeSession, 'output-drain-timeout', { chars: unacknowledgedOutput });
-        inputGeneration += 1;
-        inputOperation = null;
-        pending.length = 0;
-        ws.close(1011, '终端显示同步超时，排队输入已取消；请重新连接');
-      }, outputDrainTimeoutMs);
-      outputDrainTimer.unref?.();
+      const canPause = typeof attached.pause === 'function' && typeof attached.resume === 'function';
+      if (canPause && !ptyPaused) {
+        // Apply native kernel PTY backpressure first so heavy logs (cat/build/find)
+        // throttle cleanly without detaching tmux or flashing \x1bc screen clears.
+        ptyPaused = true;
+        terminalDiagnostics.record(activeSession, 'output-pause', { chars: unacknowledgedOutput });
+        attached.pause();
+        armOutputDrainWatchdog();
+      } else if (!canPause || unacknowledgedOutput > hardWaterMark) {
+        // Fallback when PTY pause is unavailable or in-flight bursts exceed hard cap:
+        // detach this tmux client and reattach cleanly after browser drain.
+        ptyPaused = false;
+        resyncPending = true;
+        terminalDiagnostics.record(activeSession, 'output-backpressure', { chars: unacknowledgedOutput });
+        killTerminal();
+        armOutputDrainWatchdog();
+      }
     }
     return true;
   };
@@ -292,6 +424,7 @@ export async function handleTerminalConnection(ws, session, viewport, overrides 
     inputGeneration += 1;
     inputOperation = null;
     pending.length = 0;
+    controlChannel?.close();
     killTerminal();
   });
 
@@ -332,6 +465,7 @@ export async function handleTerminalConnection(ws, session, viewport, overrides 
         pending.length = 0;
         awaitingSessionActivity = false;
         unacknowledgedOutput = 0;
+        ptyPaused = false;
         resyncPending = false;
         if (flowControlEnabled) activeFlowId = message.flowId;
         const [width, height] = dependencies.clampViewport(message.cols, message.rows);
@@ -364,8 +498,24 @@ export async function handleTerminalConnection(ws, session, viewport, overrides 
         return;
       }
       if (!readOnly && message.type === 'input' && typeof message.data === 'string') {
-        if (message.data && !TERMINAL_REPLY.test(message.data) && !isPointerReport(message)) dependencies.onHumanInput?.(activeSession);
-        if (isCursorKey(message) || isPointerReport(message)) queueTerminalOperation(message, true);
+        const pointer = isPointerReport(message);
+        if (message.data && !protocolReply && !pointer) {
+          dependencies.markTerminalInputActivity?.(activeSession);
+          dependencies.onHumanInput?.(activeSession);
+        }
+        const canDirectLiveWrite = useDirectWriteFastPath
+          && inputMode === 'live'
+          && !explicitInput
+          && !isNativePaste(message)
+          && !protocolReply
+          && message.inputId === undefined
+          && message.data.length > 0
+          && dependencies.canWriteTerminalInputDirectly?.(activeSession);
+        if (canDirectLiveWrite) {
+          if (!pointer) terminalOutput?.markInput?.();
+          terminal.write(message.data);
+          if (/[\r\n]/.test(message.data)) awaitingSessionActivity = true;
+        } else if (isCursorKey(message) || pointer) queueTerminalOperation(message, true);
         else if (explicitInput || isNativePaste(message) || (message.data && !protocolReply && inputMode !== 'live')) queueTerminalOperation(message);
         else if (message.data && !protocolReply) queueTerminalOperation(message, true);
         else {
@@ -402,30 +552,104 @@ export async function handleTerminalConnection(ws, session, viewport, overrides 
     const sequence = ++attachSequence;
     inputMode = 'unknown';
     activeSession = nextSession;
-    killTerminal();
+    const existingTerminal = terminal;
+    const existingTty = typeof existingTerminal?._pty === 'string' && /^\/dev\/pts\/\d+$/u.test(existingTerminal._pty)
+      ? existingTerminal._pty
+      : null;
+    const canFastSwitch = Boolean(
+      resetScreen
+      && existingTerminal
+      && existingTty
+      && !resyncPending
+      && !ptyPaused
+      && typeof dependencies.switchTerminalClient === 'function',
+    );
+    if (canFastSwitch) {
+      switchingTerminal = true;
+      terminalOutput?.cancel();
+      terminalOutput = null;
+    } else {
+      killTerminal();
+    }
     let initialSize = nextViewport;
     let usesLatestClientSize = false;
     try {
-      const setup = [dependencies.getLinkedWindowSessions(nextSession)];
-      if (!initialSize) setup.push(dependencies.getSessionSize(nextSession));
-      const [linkedSessions, detectedSize] = await Promise.all(setup);
-      if (detectedSize) initialSize = detectedSize;
-      if (!isOpen() || sequence !== attachSequence) return;
-      // A window has one grid even when linked into multiple sessions. Refuse the attach
-      // instead of disconnecting unrelated clients or letting their activity resize a phone.
-      if (linkedSessions.length) {
-        ws.close(1008, '当前窗口被多个 tmux 会话共享，请先取消窗口链接');
-        return;
+      if (useCombinedAttach) {
+        const prepared = await dependencies.prepareTerminalAttach(nextSession, {
+          needSize: !initialSize,
+          ...(controlChannel ? { execTmux: controlChannel.exec } : {}),
+        });
+        if (prepared.detectedSize) initialSize = prepared.detectedSize;
+        if (!isOpen() || sequence !== attachSequence) return;
+        if (prepared.linkedSessions.length) {
+          killTerminal();
+          ws.close(1008, '当前窗口被多个 tmux 会话共享，请先取消窗口链接');
+          return;
+        }
+        usesLatestClientSize = prepared.usesLatestClientSize;
+      } else {
+        const setup = [dependencies.getLinkedWindowSessions(nextSession)];
+        if (!initialSize) setup.push(dependencies.getSessionSize(nextSession));
+        const [linkedSessions, detectedSize] = await Promise.all(setup);
+        if (detectedSize) initialSize = detectedSize;
+        if (!isOpen() || sequence !== attachSequence) return;
+        // A window has one grid even when linked into multiple sessions. Refuse the attach
+        // instead of disconnecting unrelated clients or letting their activity resize a phone.
+        if (linkedSessions.length) {
+          killTerminal();
+          ws.close(1008, '当前窗口被多个 tmux 会话共享，请先取消窗口链接');
+          return;
+        }
+        usesLatestClientSize = await dependencies.preferLatestClientSize(nextSession);
+        if (!isOpen() || sequence !== attachSequence) return;
       }
-      usesLatestClientSize = await dependencies.preferLatestClientSize(nextSession);
-      if (!isOpen() || sequence !== attachSequence) return;
     } catch (error) {
-      if (isOpen() && sequence === attachSequence) ws.close(1011, error.message || 'tmux size configuration failed');
+      if (isOpen() && sequence === attachSequence) {
+        killTerminal();
+        ws.close(1011, error.message || 'tmux size configuration failed');
+      }
       return;
     }
 
     const [width, height] = dependencies.clampViewport(initialSize.width, initialSize.height);
     const attachSize = { width, height };
+    if (canFastSwitch && usesLatestClientSize && terminal === existingTerminal) {
+      try {
+        const nextGrid = `${attachSize.width}x${attachSize.height}`;
+        if (nextGrid !== terminalGrid) {
+          terminalGrid = nextGrid;
+          existingTerminal.resize(attachSize.width, attachSize.height);
+        }
+        await dependencies.switchTerminalClient({
+          clientTty: existingTty,
+          targetSession: nextSession,
+          detachOtherClients: detachOtherClients !== false,
+          ...(controlChannel ? { execTmux: controlChannel.exec } : {}),
+        });
+        if (!isOpen() || sequence !== attachSequence || terminal !== existingTerminal) return;
+        outputSequence = 0; acknowledgedSequence = 0; unacknowledgedOutput = 0;
+        activeViewport = attachSize;
+        terminalGrid = nextGrid;
+        terminalOutput = createTerminalOutputBatcher((data) => {
+          sendOutput(data, existingTerminal);
+        });
+        switchingTerminal = false;
+        terminalDiagnostics.record(nextSession, 'switched-client', { grid: terminalGrid });
+        if (resetScreen || framedOutput) sendOutput('\x1bc', existingTerminal, true);
+        await dependencies.refreshTerminalClient?.(existingTty, {
+          ...(controlChannel ? { execTmux: controlChannel.exec } : {}),
+        })?.catch?.(() => {});
+        controlChannel?.switchSession(nextSession);
+        drainPending();
+        return;
+      } catch {
+        if (!isOpen() || sequence !== attachSequence) return;
+        killTerminal();
+      }
+    } else if (canFastSwitch) {
+      killTerminal();
+    }
+
     let attached;
     try {
       attached = dependencies.createTerminal(nextSession, attachSize, {
@@ -451,7 +675,7 @@ export async function handleTerminalConnection(ws, session, viewport, overrides 
     });
     if (resetScreen || framedOutput) sendOutput('\x1bc', attached, true);
     attached.onData((data) => {
-      if (terminal !== attached || !isOpen()) return;
+      if (terminal !== attached || switchingTerminal || !isOpen()) return;
       terminalOutput.write(data);
       if (!awaitingSessionActivity) return;
       awaitingSessionActivity = false;

@@ -1004,6 +1004,9 @@ async function verifiedSessionTarget({ provider, sessionName, threadId }, listTm
 
 let inputBufferSequence = 0;
 const sessionInputQueues = new Map();
+const sessionModeDirty = new Set();
+const scrollShellCache = new Map();
+const SCROLL_SHELL_CACHE_MS = 120;
 const PASTE_SUBMIT_DELAY_MS = 80;
 // Codex 0.153.2 treats Enter within its 120 ms paste-burst window as a newline.
 const CODEX_PASTE_SUBMIT_DELAY_MS = 200;
@@ -1398,14 +1401,43 @@ function exitPaneModeThen(paneId, args) {
   return ['copy-mode', '-q', '-t', paneId, ';', ...args];
 }
 
+export function canWriteTerminalInputDirectly(sessionName) {
+  return validateSessionName(sessionName)
+    && !sessionInputQueues.has(sessionName)
+    && !sessionModeDirty.has(sessionName);
+}
+
+export function markTerminalInputActivity(sessionName) {
+  scrollShellCache.delete(sessionName);
+}
+
 // Raw CLI keys use the same transaction lane as autonomous sends and scrolling.
 // Capability replies deliberately bypass this API to avoid blocking TUI redraws.
-export function writeTerminalInput(sessionName, data, { write, isCurrent, execTmux = args => exec('tmux', args) }) {
+export function writeTerminalInput(sessionName, data, {
+  write,
+  isCurrent,
+  skipCopyModeExit = false,
+  execTmux = args => exec('tmux', args),
+}) {
   if (!validateSessionName(sessionName)) throw new Error('无效的会话名');
+  scrollShellCache.delete(sessionName);
+  const canSkipCopyMode = skipCopyModeExit === true && !sessionModeDirty.has(sessionName);
+  if (canSkipCopyMode && !sessionInputQueues.has(sessionName)) {
+    if (!isCurrent()) return Promise.reject(new Error('终端连接或会话已切换，输入未发送'));
+    try {
+      write(data);
+      return Promise.resolve();
+    } catch (error) {
+      return Promise.reject(error);
+    }
+  }
   return queueSessionInput(sessionName, async () => {
     if (!isCurrent()) throw new Error('终端连接或会话已切换，输入未发送');
-    await execTmux(['copy-mode', '-q', '-t', `=${sessionName}:`]);
-    if (!isCurrent()) throw new Error('终端连接或会话已切换，输入未发送');
+    if (!skipCopyModeExit || sessionModeDirty.has(sessionName)) {
+      await execTmux(['copy-mode', '-q', '-t', `=${sessionName}:`]);
+      sessionModeDirty.delete(sessionName);
+      if (!isCurrent()) throw new Error('终端连接或会话已切换，输入未发送');
+    }
     write(data);
   });
 }
@@ -1475,6 +1507,8 @@ export async function submitTerminalInput(sessionName, data, overrides = {}) {
       await execTmux(exitPaneModeThen(paneId, [
         'paste-buffer', ...(bracketedPaste ? ['-p'] : []), '-r', '-d', '-b', bufferName, '-t', paneId,
       ]));
+      sessionModeDirty.delete(sessionName);
+      scrollShellCache.delete(sessionName);
       if (separateFinalEnter) {
         await waitForInputSettle();
         if (await currentPane() !== paneId) throw new Error('终端会话 pane 已变化，输入未发送');
@@ -2417,6 +2451,8 @@ export async function createSession({ name, client = 'shell', cwd, mode = 'new' 
 
 export async function killSession(name) {
   if (!validateSessionName(name)) throw new Error('无效的会话名');
+  sessionModeDirty.delete(name);
+  scrollShellCache.delete(name);
   await exec('tmux', ['kill-session', '-t', name]);
 }
 
@@ -2438,6 +2474,83 @@ export async function preferLatestClientSize(sessionName, overrides = {}) {
   // cannot clear it, so a desktop attach would keep the previous phone width.
   await execTmux(['set-option', '-w', '-t', `=${sessionName}:`, 'window-size', 'latest']);
   return true;
+}
+
+export async function switchTerminalClient({
+  clientTty,
+  targetSession,
+  detachOtherClients = true,
+  execTmux = args => exec('tmux', args),
+} = {}) {
+  if (typeof clientTty !== 'string' || !/^\/dev\/pts\/\d+$/u.test(clientTty) || !validateSessionName(targetSession)) {
+    throw new Error('无效的终端客户端切换参数');
+  }
+  if (detachOtherClients) {
+    try {
+      const { stdout } = await execTmux([
+        'list-clients', '-t', `=${targetSession}`, '-F', '#{client_tty}\t#{client_flags}',
+      ]);
+      for (const line of String(stdout || '').split('\n')) {
+        if (!line.trim()) continue;
+        const [tty, flags = ''] = line.split('\t');
+        if (tty && tty !== clientTty && !flags.includes('control-mode')) {
+          await execTmux(['detach-client', '-t', tty]).catch(() => {});
+        }
+      }
+    } catch { /* Best-effort stale client cleanup before switching. */ }
+  }
+  await execTmux(['switch-client', '-c', clientTty, '-t', `=${targetSession}`]);
+  return true;
+}
+
+export async function refreshTerminalClient(clientTty, { execTmux = args => exec('tmux', args) } = {}) {
+  if (typeof clientTty !== 'string' || !/^\/dev\/pts\/\d+$/u.test(clientTty)) return false;
+  await execTmux(['refresh-client', '-t', clientTty]);
+  return true;
+}
+
+// Collapse linked-window inspection, optional size lookup and window-size verification
+// into a single tmux round-trip so switching sessions avoids back-to-back subprocesses.
+export async function prepareTerminalAttach(sessionName, {
+  needSize = false,
+  execTmux = args => exec('tmux', args),
+  supportsWindowSize = detectWindowSizeSupport,
+} = {}) {
+  if (!validateSessionName(sessionName)) throw new Error('无效的会话名');
+  const args = [
+    'list-windows', '-a', '-F', 'W\t#{session_name}\t#{window_id}\t#{window_active}',
+  ];
+  if (needSize) {
+    args.push(';', 'display-message', '-p', '-t', `=${sessionName}:`, 'M\t#{window_width}\t#{window_height}\t#{status}');
+  }
+  args.push(';', 'show-options', '-w', '-v', '-q', '-t', `=${sessionName}:`, 'window-size');
+  try {
+    const { stdout } = await execTmux(args);
+    const windowRows = [];
+    let detectedSize = null;
+    let windowSizeOption = '';
+    for (const rawLine of String(stdout || '').split('\n')) {
+      if (rawLine.startsWith('W\t')) windowRows.push(rawLine.slice(2));
+      else if (rawLine.startsWith('M\t')) {
+        const [, rawWidth, rawHeight, status] = rawLine.split('\t');
+        detectedSize = { width: Number(rawWidth), height: Number(rawHeight) + tmuxStatusRows(status) };
+      } else if (rawLine.trim()) {
+        windowSizeOption = rawLine.trim();
+      }
+    }
+    const linkedSessions = findLinkedWindowSessions(windowRows.join('\n'), sessionName);
+    if (linkedSessions.length) return { linkedSessions, detectedSize, usesLatestClientSize: false };
+    if (windowSizeOption === 'latest') return { linkedSessions, detectedSize, usesLatestClientSize: true };
+    const usesLatestClientSize = await preferLatestClientSize(sessionName, { execTmux, supportsWindowSize });
+    return { linkedSessions, detectedSize, usesLatestClientSize };
+  } catch {
+    const setup = [getLinkedWindowSessions(sessionName)];
+    if (needSize) setup.push(getSessionSize(sessionName));
+    const [linkedSessions, detectedSize] = await Promise.all(setup);
+    if (linkedSessions.length) return { linkedSessions, detectedSize: detectedSize || null, usesLatestClientSize: false };
+    const usesLatestClientSize = await preferLatestClientSize(sessionName, { execTmux, supportsWindowSize });
+    return { linkedSessions, detectedSize: detectedSize || null, usesLatestClientSize };
+  }
 }
 
 // A single gesture should never be able to ask tmux for an unbounded scroll.
@@ -2515,10 +2628,25 @@ function codexHistoryControl(line) {
   return { prefix, label: banner[0] };
 }
 
-async function codexFullscreenPane(name, execTmux, isCurrent) {
-  const pane = await execTmux(['display-message', '-p', '-t', `=${name}:`, '#{pane_id}\t#{alternate_on}']);
-  const [paneId, alternate] = (pane?.stdout || '').trim().split('\t');
-  if (!isCurrent() || !PANE_ID.test(paneId || '') || alternate !== '1') return null;
+async function inspectScrollPane(name, execTmux, isCurrent) {
+  const pane = await execTmux([
+    'display-message', '-p', '-t', `=${name}:`,
+    '#{pane_id}\t#{alternate_on}\t#{pane_width}\t#{mouse_any_flag}\t#{mouse_sgr_flag}',
+  ]);
+  const [paneId, alternate, , mouseAny, mouseSgr] = (pane?.stdout || '').trim().split('\t');
+  if (!isCurrent() || !PANE_ID.test(paneId || '')) return null;
+  return {
+    paneId,
+    alternate: alternate === '1',
+    mouseAny: mouseAny === '1',
+    mouseSgr: mouseSgr === '1',
+  };
+}
+
+async function codexFullscreenPane(name, execTmux, isCurrent, preloadedPane = null) {
+  const info = preloadedPane || await inspectScrollPane(name, execTmux, isCurrent);
+  if (!info || !info.alternate) return null;
+  const { paneId } = info;
   const screen = await execTmux(['capture-pane', '-p', '-e', '-t', paneId]);
   const rows = cleanScreenRows(screen?.stdout);
   // Full-height native history can replace the composer/footer entirely. Its
@@ -2534,6 +2662,19 @@ function sendCodexPointer(execTmux, paneId, bytes) {
   // a CLI exit during capture must not turn a pointer event into a shell draft.
   return execTmux(['if-shell', '-F', '-t', paneId, '#{alternate_on}',
     `copy-mode -q -t ${paneId} ; send-keys -l -t ${paneId} '${bytes}'`]);
+}
+
+function sendMouseAppWheel(execTmux, paneId, lines, count, mouseSgr) {
+  const ticks = Math.max(1, Math.min(20, Math.ceil(count / 3)));
+  if (mouseSgr) {
+    const wheel = `\x1b[<${lines > 0 ? 64 : 65};2;2M`.repeat(ticks);
+    return execTmux(['if-shell', '-F', '-t', paneId, '#{mouse_any_flag}',
+      `copy-mode -q -t ${paneId} ; send-keys -l -t ${paneId} '${wheel}'`]);
+  }
+  const buttonHex = lines > 0 ? '60' : '61';
+  const hexBytes = Array.from({ length: ticks }, () => `1b 5b 4d ${buttonHex} 21 21`).join(' ');
+  return execTmux(['if-shell', '-F', '-t', paneId, '#{mouse_any_flag}',
+    `copy-mode -q -t ${paneId} ; send-keys -H -t ${paneId} ${hexBytes}`]);
 }
 
 export function clickSessionTranscript(name, column, row, overrides = {}) {
@@ -2582,22 +2723,39 @@ async function runSessionScroll(name, lines, overrides) {
   const execTmux = overrides.execTmux || (args => exec('tmux', args));
   const isCurrent = overrides.isCurrent || (() => true);
   if (!isCurrent()) return;
-  if (!overrides.readOnly) {
-    const pane = await codexFullscreenPane(name, execTmux, isCurrent);
-    if (pane) {
-      // Codex disables mouse capture when tmux mouse is off, but still handles
-      // SGR wheel events. Send directly to the pane, never through paste-buffer
-      // or cursor keys (which would edit the composer/history). Each tick is 3 rows.
-      terminalDiagnostics.record(name, 'native-history-scroll', {
-        lines, historyVisible: pane.rows.some(line => codexHistoryControl(line)),
-      });
-      const wheel = `\x1b[<${lines > 0 ? 64 : 65};2;2M`.repeat(Math.ceil(count / 3));
-      await sendCodexPointer(execTmux, pane.paneId, wheel);
+  const useCache = (!overrides.execTmux || overrides.allowScrollCache === true) && !overrides.readOnly;
+  const cachedShell = useCache ? scrollShellCache.get(name) : null;
+  const skipPaneProbe = Boolean(cachedShell && Date.now() - cachedShell.at < SCROLL_SHELL_CACHE_MS);
+  if (!overrides.readOnly && !skipPaneProbe) {
+    const info = await inspectScrollPane(name, execTmux, isCurrent);
+    if (!isCurrent()) return;
+    if (info?.mouseAny) {
+      // Native mouse-enabled TUIs (vim, nvim, htop, lazygit, btop, less --mouse)
+      // handle wheel reports directly without capturing pane text or entering copy-mode.
+      terminalDiagnostics.record(name, 'native-mouse-scroll', { lines, sgr: info.mouseSgr });
+      await sendMouseAppWheel(execTmux, info.paneId, lines, count, info.mouseSgr);
       return;
+    }
+    if (info?.alternate) {
+      const pane = await codexFullscreenPane(name, execTmux, isCurrent, info);
+      if (pane) {
+        // Codex disables mouse capture when tmux mouse is off, but still handles
+        // SGR wheel events. Send directly to the pane, never through paste-buffer
+        // or cursor keys (which would edit the composer/history). Each tick is 3 rows.
+        terminalDiagnostics.record(name, 'native-history-scroll', {
+          lines, historyVisible: pane.rows.some(line => codexHistoryControl(line)),
+        });
+        const wheel = `\x1b[<${lines > 0 ? 64 : 65};2;2M`.repeat(Math.ceil(count / 3));
+        await sendCodexPointer(execTmux, pane.paneId, wheel);
+        return;
+      }
+    } else if (useCache && info) {
+      scrollShellCache.set(name, { at: Date.now() });
     }
   }
   if (!isCurrent()) return;
   if (lines > 0) {
+    sessionModeDirty.add(name);
     // copy-mode is idempotent here: re-entering while already in it keeps the current
     // scroll position rather than resetting it. `-e` makes tmux leave copy mode on its
     // own once the view is back at the bottom.

@@ -169,6 +169,16 @@ export function isTerminalCopyShortcut(event, hasSelection) {
   return copyKey && Boolean(event.ctrlKey || event.metaKey);
 }
 
+// Keep native browser reload keys (F5, Ctrl/Shift+F5, Ctrl+Shift+R, Cmd+R) with the browser
+// instead of letting xterm swallow them as ESC[15~ (which CLIs such as AGY bind to /voice).
+// Bare Ctrl+R remains untouched so shell/CLI reverse-i-search keeps working.
+export function isTerminalBrowserRefreshShortcut(event) {
+  if (event?.type !== 'keydown' || event.altKey) return false;
+  if (event.code === 'F5' || event.key === 'F5') return true;
+  const reloadR = event.code === 'KeyR' || String(event.key || '').toLowerCase() === 'r';
+  return reloadR && (Boolean(event.metaKey) || (Boolean(event.ctrlKey) && Boolean(event.shiftKey)));
+}
+
 // A terminal focus or resize forces xterm to repaint, which can hide a missed render
 // after the input buffer was already parsed. Keep the healthy path untouched and only
 // redraw when parsed output produces no render event by the deadline.
@@ -364,6 +374,109 @@ export function createTerminalOutputAcknowledger(send, flowId, {
   };
 
   return { acknowledge, flush, cancel: stop };
+}
+
+// Cumulative-sequence variant for framed output protocols (v1/v2). Coalesces upstream
+// outputAck messages to at most once per display frame while still releasing high-volume
+// output or reset boundaries immediately.
+export function createSequencedOutputAcknowledger(send, flowId, {
+  maxDelayMs = 16,
+  immediateChars = 64 * 1024,
+  schedule = setTimeout,
+  cancel = clearTimeout,
+} = {}) {
+  let latestEpoch = 0;
+  let latestSeq = 0;
+  let pendingChars = 0;
+  let hasPending = false;
+  let timer = null;
+  let stopped = false;
+
+  const clearTimer = () => {
+    if (timer !== null) cancel(timer);
+    timer = null;
+  };
+  const flush = () => {
+    clearTimer();
+    if (stopped || !hasPending) return false;
+    const message = { type: 'outputAck', flowId, epoch: latestEpoch, seq: latestSeq };
+    hasPending = false;
+    pendingChars = 0;
+    try { return send(message) !== false; }
+    catch { stopped = true; return false; }
+  };
+  const acknowledge = (ack, chars = 0, { immediate = false } = {}) => {
+    if (stopped || !ack || ack.flowId !== flowId
+      || !Number.isSafeInteger(ack.epoch) || ack.epoch < 1
+      || !Number.isSafeInteger(ack.seq) || ack.seq < 0) return false;
+    if (ack.epoch < latestEpoch) return false;
+    if (ack.epoch > latestEpoch) {
+      latestEpoch = ack.epoch;
+      latestSeq = ack.seq;
+      pendingChars = Math.max(0, Number.isSafeInteger(chars) ? chars : 0);
+    } else {
+      if (ack.seq <= latestSeq && !hasPending) return false;
+      latestSeq = Math.max(latestSeq, ack.seq);
+      if (Number.isSafeInteger(chars) && chars > 0) {
+        pendingChars = Math.min(Number.MAX_SAFE_INTEGER, pendingChars + chars);
+      }
+    }
+    hasPending = true;
+    if (immediate || pendingChars >= immediateChars) return flush();
+    if (timer === null) {
+      const scheduled = schedule(() => {
+        if (timer !== scheduled) return;
+        timer = null;
+        flush();
+      }, maxDelayMs);
+      timer = scheduled;
+    }
+    return true;
+  };
+  const stop = () => {
+    stopped = true;
+    hasPending = false;
+    pendingChars = 0;
+    clearTimer();
+  };
+
+  return { acknowledge, flush, cancel: stop };
+}
+
+const osc52Decoder = new TextDecoder('utf-8');
+const OSC52_SELECTION = /^[cps0-7]*$/;
+
+// Write-only OSC 52 handler so remote vim/neovim/tmux yanks populate the local clipboard.
+// Clipboard read queries (`?`) are explicitly ignored to prevent leaking local clipboard text.
+export function registerTerminalOsc52Clipboard(terminal, {
+  writeText = (text) => globalThis.navigator?.clipboard?.writeText?.(text),
+  onCopy = null,
+  isAllowed = () => true,
+  maxBytes = 100 * 1024,
+} = {}) {
+  const register = terminal?.parser?.registerOscHandler;
+  if (typeof register !== 'function') return { dispose() {} };
+  const maxEncodedChars = Math.ceil(maxBytes * 4 / 3) + 4;
+  return register.call(terminal.parser, 52, (data) => {
+    if (typeof data !== 'string' || !isAllowed()) return true;
+    const sep = data.indexOf(';');
+    if (sep < 0) return true;
+    const selection = data.slice(0, sep);
+    const payload = data.slice(sep + 1).replace(/\s+/g, '');
+    if (!OSC52_SELECTION.test(selection) || !payload || payload === '?' || payload.length > maxEncodedChars) {
+      return true;
+    }
+    try {
+      const binary = globalThis.atob(payload);
+      if (binary.length > maxBytes) return true;
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+      const text = osc52Decoder.decode(bytes);
+      if (!text) return true;
+      Promise.resolve(writeText(text)).then(() => onCopy?.(text)).catch(() => {});
+    } catch { /* Ignore malformed base64 payloads. */ }
+    return true;
+  });
 }
 
 // xterm's internal write buffer cannot be cleared. Keep only one session chunk in that

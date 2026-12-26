@@ -4,16 +4,16 @@ import { bindHistorySearch } from './history-search.js?v=2';
 import { bindAlwaysOnPanel } from './always-on-panel.js?v=4';
 import { bindWorkstation, workstationTarget } from './workstation.js?v=34';
 import { sessionExecutionState, executionLabel, checkpointLabel } from './execution-status.js?v=3';
-import { createTerminalStream } from './terminal-stream.js?v=1';
-import { bindMobileScroll } from './mobile-scroll.js?v=1';
+import { createTerminalStream, decodeTerminalSocketMessage } from './terminal-stream.js?v=2';
+import { bindMobileScroll } from './mobile-scroll.js?v=2';
 import { CONTINUE_PROMPT } from './continue-prompt.js?v=3';
 import { bindTranscriptClick } from './terminal-transcript-click.js?v=1';
-import { bindTerminalHeartbeat } from './terminal-heartbeat.js?v=2';
+import { bindTerminalHeartbeat } from './terminal-heartbeat.js?v=3';
 import { bindTerminalRecovery } from './terminal-recovery.js?v=1';
 import { AUTONOMY_PROGRESS_PROMPT, AUTONOMY_PLANNING_PROMPT } from './remote-autonomy.js?v=30';
 import { clipboardFiles, readClipboardPayload } from './clipboard-files.js?v=1';
 import { bindTerminalPalette } from './terminal-palette.js?v=1';
-import { enableTerminalLinks } from './terminal-links.js?v=3';
+import { enableTerminalLinks } from './terminal-links.js?v=4';
 import { createTerminalImagePreview } from './terminal-image-preview.js?v=1';
 import { bindTerminalTurnImages } from './terminal-turn-images.js?v=1';
 import { filterSessionNames } from './session-search.js?v=1';
@@ -21,14 +21,17 @@ import { bindTerminalTextSelection } from './terminal-text-selection.js?v=1';
 import {
   activateTerminalWebgl,
   bindTerminalRenderWatchdog,
+  createSequencedOutputAcknowledger,
   createTerminalRevealGate,
   createTerminalResizeGate,
   createTerminalWriteQueue,
   createTerminalWheelScroller,
   fitTerminalGrid,
+  isTerminalBrowserRefreshShortcut,
   isTerminalCopyShortcut,
+  registerTerminalOsc52Clipboard,
   resetTerminalInput,
-} from './terminal-utils.js?v=20';
+} from './terminal-utils.js?v=22';
 import { createSpeechInput, mergeSpeechDraft } from './remote-speech.js?v=7';
 import { latestAgentOutputText, writeAgentOutputToClipboard } from './remote-copy.js?v=5';
 import { bindOutputHistory } from './terminal-output-history.js?v=1';
@@ -163,6 +166,8 @@ const state = {
   cancelTerminalWheel: null,
   cancelTerminalReveal: null,
   cancelTerminalWrite: null,
+  cancelTerminalAck: null,
+  sessionByName: new Map(),
   terminalResizeGate: null,
   terminalInputReady: false,
   terminalSubmitSupported: false,
@@ -1016,9 +1021,10 @@ async function copyLatestAgentOutput() {
   }
 }
 
-function applySessionSnapshot(data, previousActiveSession = state.sessions.find((item) => item.name === state.active)) {
+function applySessionSnapshot(data, previousActiveSession = state.sessionByName.get(state.active)) {
   state.sessions = data.sessions;
-  const activeSession = state.sessions.find((item) => item.name === state.active);
+  state.sessionByName = new Map(data.sessions.map((item) => [item.name, item]));
+  const activeSession = state.sessionByName.get(state.active);
   const activeGridChanged = Boolean(activeSession) && (
     activeSession.width !== previousActiveSession?.width
     || activeSession.height !== previousActiveSession?.height
@@ -1185,7 +1191,7 @@ function syncTerminalAccess() {
 }
 
 function terminalOutputForSession(output, sessionName) {
-  const session = state.sessions.find((item) => item.name === sessionName);
+  const session = state.sessionByName.get(sessionName);
   return session?.agent?.kind === 'codex' ? hideSharedCodexBackgroundFooter(output) : output;
 }
 
@@ -1420,11 +1426,17 @@ function ensureTerminal() {
     // column to 0 makes the erase miss and leaves the previous frame's text behind.
     allowProposedApi: true,
     cursorBlink: true, cursorStyle: 'block',
+    customGlyphs: true,
+    rescaleOverlappingGlyphs: true,
     disableStdin: !state.canWrite,
     fontFamily: '"Courier New", "Noto Sans SC Variable", monospace',
     fontSize: state.baseFontSize || 16, lineHeight: 1.2, scrollback: 5000,
   });
   bindTerminalPalette(terminal);
+  registerTerminalOsc52Clipboard(terminal, {
+    isAllowed: () => state.canManage,
+    onCopy: (text) => setConnectionMessage(`已同步远程剪贴板（${text.length} 字）`),
+  });
   const fit = new FitAddon();
   terminal.loadAddon(fit);
   terminal.open($('#terminal'));
@@ -1483,6 +1495,7 @@ function ensureTerminal() {
     // copy listener puts its virtual selection on the clipboard without requiring the
     // async Clipboard API. With no selection, Ctrl+C still reaches the pty as SIGINT.
     if (isTerminalCopyShortcut(event, terminal.hasSelection())) return false;
+    if (isTerminalBrowserRefreshShortcut(event)) return false;
     if (state.handleTerminalKeydown?.(event)) return false;
     if (handleSidebarToggleKeydown(event)) return false;
     return !handleQuickSwitchKeydown(event);
@@ -1576,6 +1589,8 @@ async function connect(session, { recovery = false } = {}) {
   state.cancelTerminalReveal = null;
   state.cancelTerminalWrite?.();
   state.cancelTerminalWrite = null;
+  state.cancelTerminalAck?.();
+  state.cancelTerminalAck = null;
   state.terminalResizeGate = null;
   state.terminalInputReady = false;
   state.cancelMobileScroll?.();
@@ -1612,7 +1627,7 @@ async function connect(session, { recovery = false } = {}) {
   // than the visible area.
   const flowId = String(connectionId);
   const query = new URLSearchParams({
-    session, cols: String(terminal.cols), rows: String(terminal.rows), flowControl: '1', flowId, outputProtocol: '1',
+    session, cols: String(terminal.cols), rows: String(terminal.rows), flowControl: '1', flowId, outputProtocol: '2',
   });
   if (recovery) query.set('recovery', '1');
   const socket = reuseSocket
@@ -1630,6 +1645,13 @@ async function connect(session, { recovery = false } = {}) {
   let displayReady = false;
   let disconnected = false;
   const outputStream = createTerminalStream(flowId);
+  const outputAcknowledger = createSequencedOutputAcknowledger((ackMessage) => {
+    if (state.connectionId !== connectionId || state.socket !== socket
+      || socket.readyState !== WebSocket.OPEN) return false;
+    socket.send(JSON.stringify(ackMessage));
+    return true;
+  }, flowId);
+  state.cancelTerminalAck = outputAcknowledger.cancel;
   let terminalResetReady = !needsReset;
   state.socket = socket;
   const terminalRecovery = bindTerminalRecovery(socket, () => {
@@ -1662,7 +1684,7 @@ async function connect(session, { recovery = false } = {}) {
     state.cancelTerminalReveal = null;
     terminalElement.style.visibility = '';
     markConnected();
-  });
+  }, { settleMs: 24, maxWaitMs: 120 });
   state.cancelTerminalReveal = revealGate.cancel;
   socket.onopen = reuseSocket ? null : () => {
     enableTerminalInput();
@@ -1674,9 +1696,9 @@ async function connect(session, { recovery = false } = {}) {
     let streamFrame = null;
     if (typeof event.data !== 'string') {
       let message;
-      try { message = JSON.parse(new TextDecoder().decode(event.data)); }
+      try { message = decodeTerminalSocketMessage(event.data); }
       catch { return; }
-      if (message.type === 'terminalOutput') {
+      if (message?.type === 'terminalOutput') {
         try { streamFrame = outputStream.accept(message); }
         catch {
           state.terminalInputReady = false; syncTerminalAccess();
@@ -1687,7 +1709,7 @@ async function connect(session, { recovery = false } = {}) {
         if (!streamFrame) return;
       }
       const pending = state.terminalSubmitPending;
-      if (message.type === 'inputResult' && pending?.inputId === message.inputId) {
+      if (message?.type === 'inputResult' && pending?.inputId === message.inputId) {
         if (message.ok) pending.resolve();
         else pending.reject(new Error(message.error || '终端提交失败'));
       }
@@ -1695,11 +1717,13 @@ async function connect(session, { recovery = false } = {}) {
     }
     // This client negotiates identified output; never treat untagged old bytes as the new session.
     if (!streamFrame) return;
-    const acknowledge = () => {
-      if (state.connectionId === connectionId && state.socket === socket && socket.readyState === WebSocket.OPEN)
-        socket.send(JSON.stringify(streamFrame.ack));
-    };
+    const rawLength = streamFrame.data.length;
     const switchResetFrame = streamFrame.reset;
+    const acknowledge = () => {
+      if (state.connectionId === connectionId && state.socket === socket && socket.readyState === WebSocket.OPEN) {
+        outputAcknowledger.acknowledge(streamFrame.ack, rawLength, { immediate: switchResetFrame });
+      }
+    };
     const output = terminalOutputForSession(streamFrame.data, session);
     if (!output) {
       acknowledge();
@@ -1726,6 +1750,8 @@ async function connect(session, { recovery = false } = {}) {
     disconnected = true;
     rejectTerminalSubmit('连接已断开，发送结果未确认');
     state.terminalInputReady = false;
+    state.cancelTerminalAck?.();
+    state.cancelTerminalAck = null;
     state.cancelTerminalWheel?.();
     showTerminalDisconnect(event.reason || '连接已断开');
     syncTerminalAccess();

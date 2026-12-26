@@ -156,3 +156,23 @@ test('stale return clicks stop after the asynchronous cell-width query', async (
   } });
   assert.equal(f.commands.some(args => args[0] === 'if-shell'), false);
 });
+
+test('native mouse-enabled TUIs (vim/htop/lazygit) receive wheel reports directly without capture-pane', async () => {
+  for (const [mouseSgr, expectContains] of [[1, '[<64;2;2M'], [0, 'send-keys -H']]) {
+    const commands = [];
+    await scrollSession('work', 6, {
+      isCurrent: () => true,
+      execTmux: async args => {
+        commands.push(args);
+        if (args[0] === 'display-message') return { stdout: `%9\t1\t120\t1\t${mouseSgr}\n` };
+        return { stdout: '' };
+      },
+    });
+    assert.equal(commands.some(args => args[0] === 'capture-pane'), false, 'mouse apps skip capture-pane');
+    const send = commands.find(args => args[0] === 'if-shell');
+    assert.ok(send, 'mouse wheel uses atomic #{mouse_any_flag} guard');
+    assert.equal(send[4], '#{mouse_any_flag}');
+    assert.ok(send[5].includes(expectContains), `expected ${expectContains} in ${send[5]}`);
+    assert.equal(commands.some(args => args.includes('scroll-up')), false);
+  }
+});

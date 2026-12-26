@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { submitTerminalInput } from '../src/tmux.js';
+import { prepareTerminalAttach, submitTerminalInput, writeTerminalInput } from '../src/tmux.js';
 
 test('normal composer submission replaces an old CLI draft inside the pane transaction', async () => {
   let draft = 'old draft', buffer = ''; const events = [];
@@ -20,10 +20,13 @@ test('normal composer submission replaces an old CLI draft inside the pane trans
   assert.deepEqual(events, ['clear', 'paste']);
 });
 import {
+  BINARY_OUTPUT_FRAME_TAG,
   createTerminalOutputBatcher,
+  encodeBinaryOutputFrame,
   handleTerminalConnection,
   terminalAttachArgs,
 } from '../src/terminal-connection.js';
+import { decodeTerminalSocketMessage } from '../public/terminal-stream.js';
 
 class FakeSocket extends EventEmitter {
   OPEN = 1;
@@ -1053,5 +1056,178 @@ test('negotiated terminal output carries flow/attach identity and cumulative ACK
   frames = inputResults(ws).filter(m => m.type === 'terminalOutput');
   assert.equal(frames.at(-1).flowId, '2'); assert.equal(frames.at(-1).reset, true);
   assert.equal(frames.some(f => f.data === 'stale'), false);
+  ws.close();
+});
+
+test('live-mode keystrokes bypass tmux copy-mode subprocesses and use direct PTY writes', async () => {
+  const tmuxCalls = [];
+  const written = [];
+  await writeTerminalInput('fast-live', 'a', {
+    isCurrent: () => true,
+    skipCopyModeExit: true,
+    write: (data) => written.push(data),
+    execTmux: async (args) => { tmuxCalls.push(args); return { stdout: '' }; },
+  });
+  assert.deepEqual(written, ['a']);
+  assert.deepEqual(tmuxCalls, [], 'skipCopyModeExit writes directly without spawning tmux');
+
+  const ws = new FakeSocket();
+  const terminal = fakeTerminal();
+  const submitted = [];
+  await handleTerminalConnection(ws, 'fast-live', { width: 80, height: 24 }, {
+    getSessionSize: async () => ({ width: 80, height: 24 }),
+    getLinkedWindowSessions: async () => [],
+    preferLatestClientSize: async () => true,
+    clampViewport: (cols, rows) => [Math.max(20, cols), Math.max(6, rows)],
+    scrollSession: async () => {},
+    submitTerminalInput: async (_session, data) => { submitted.push(data); terminal.write(data); },
+    createTerminal: () => terminal,
+  });
+  // First key establishes live mode; subsequent keys take synchronous direct PTY path
+  sendFrame(ws, { type: 'input', data: 'l' });
+  await nextTurn();
+  sendFrame(ws, { type: 'input', data: 's' });
+  sendFrame(ws, { type: 'input', data: '\r' });
+  assert.deepEqual(submitted, ['l']);
+  assert.deepEqual(terminal.writes, ['l', 's', '\r'], 'subsequent live keys write synchronously');
+  ws.close();
+});
+
+test('adaptive output batcher flushes tiny interactive echoes immediately and aligns bursts to 60fps', () => {
+  let clock = 1000;
+  const scheduled = [];
+  const sent = [];
+  const batcher = createTerminalOutputBatcher((data) => sent.push(data), {
+    now: () => clock,
+    schedule: (callback, delay) => {
+      const task = { callback, delay, cancelled: false };
+      scheduled.push(task);
+      return task;
+    },
+    cancel: (task) => { task.cancelled = true; },
+  });
+
+  batcher.markInput();
+  batcher.write('x');
+  assert.deepEqual(sent, ['x'], 'complete interactive echo flushes immediately with zero timer delay');
+  assert.equal(scheduled.length, 0);
+
+  // Incomplete ANSI escape sequence is NOT flushed mid-sequence even right after input.
+  batcher.write('\x1b[3');
+  assert.equal(sent.length, 1);
+  assert.equal(scheduled.length, 2);
+  batcher.write('2m');
+  scheduled.at(-1).callback();
+  assert.deepEqual(sent, ['x', '\x1b[32m']);
+
+  // Heavy burst (>4KB) shifts coalescing window to burstSettleMs=4 / burstMaxWaitMs=16.
+  clock += 5;
+  batcher.write('A'.repeat(5000));
+  scheduled.at(-1).callback();
+  clock += 5;
+  scheduled.length = 0;
+  batcher.write('B'.repeat(500));
+  assert.equal(scheduled[0].delay, 4);
+  assert.equal(scheduled[1].delay, 16);
+});
+
+test('pause-capable PTY applies smooth kernel backpressure without killing tmux or flashing clear', async () => {
+  const ws = new FakeSocket();
+  const created = [];
+  await handleTerminalConnection(ws, 'logs', { width: 80, height: 24 }, dependencies({
+    outputFlowControl: true, outputFlowId: '1', outputProtocol: 2, outputHighWaterMark: 10,
+    createTerminal: () => {
+      const t = { ...fakeTerminal(), paused: 0, resumed: 0, pause() { this.paused++; }, resume() { this.resumed++; } };
+      created.push(t);
+      return t;
+    },
+  }));
+  const ptyTerm = created[0];
+  ptyTerm.dataCallback('01234567890');
+  await waitForTerminalOutput();
+  assert.equal(ptyTerm.paused, 1, 'high watermark pauses PTY instead of killing tmux');
+  assert.equal(ptyTerm.killed, false);
+  assert.equal(created.length, 1);
+
+  const decoded = ws.sent.filter(Buffer.isBuffer).map((b) => decodeTerminalSocketMessage(b));
+  assert.equal(ws.sent[0][0], BINARY_OUTPUT_FRAME_TAG, 'protocol v2 sends compact binary frames');
+  assert.equal(decoded[0].reset, true);
+  assert.equal(decoded[1].data, '01234567890');
+
+  // Partial ACK still above lowWaterMark (2) keeps paused
+  sendFrame(ws, { type: 'outputAck', flowId: '1', epoch: 1, seq: 6 });
+  assert.equal(ptyTerm.resumed, 0);
+
+  // Full ACK drops below lowWaterMark and resumes smoothly without reattaching
+  sendFrame(ws, { type: 'outputAck', flowId: '1', epoch: 1, seq: 13 });
+  assert.equal(ptyTerm.resumed, 1);
+  assert.equal(created.length, 1);
+  assert.equal(ptyTerm.killed, false);
+  ws.close();
+});
+
+test('prepareTerminalAttach collapses linked-window and window-size checks into one tmux call when already latest', async () => {
+  const commands = [];
+  const result = await prepareTerminalAttach('work', {
+    needSize: false,
+    execTmux: async (args) => {
+      commands.push(args);
+      return { stdout: 'W\twork\t@1\t1\nlatest\n' };
+    },
+  });
+  assert.equal(commands.length, 1, 'already-latest session needs only 1 tmux subprocess');
+  assert.deepEqual(result, { linkedSessions: [], detectedSize: null, usesLatestClientSize: true });
+});
+
+test('fast switch-client reuses the live PTY, drops stale bytes mid-switch, and falls back cleanly on error', async () => {
+  const ws = new FakeSocket();
+  const created = [];
+  const switched = [];
+  const refreshed = [];
+  let failSwitch = false;
+  await handleTerminalConnection(ws, 'first', { width: 80, height: 24 }, dependencies({
+    canSwitchSession: true,
+    outputFlowControl: true,
+    outputFlowId: '1',
+    outputProtocol: 2,
+    createTerminal: (session) => {
+      const t = { ...fakeTerminal(), _pty: `/dev/pts/${10 + created.length}` };
+      created.push({ session, terminal: t });
+      return t;
+    },
+    switchTerminalClient: async (opts) => {
+      // Simulate stale bytes emitted by the old session while switch-client is in flight
+      created[0].terminal.dataCallback('STALE_FROM_FIRST');
+      if (failSwitch) throw new Error('switch failed');
+      switched.push(opts);
+      return true;
+    },
+    refreshTerminalClient: async (tty) => { refreshed.push(tty); return true; },
+  }));
+
+  sendFrame(ws, { type: 'switch', session: 'second', cols: 100, rows: 30, flowId: '2' });
+  await nextTurn();
+  assert.equal(created.length, 1, 'live PTY is reused without spawning a new tmux attach process');
+  assert.equal(created[0].terminal.killed, false);
+  assert.deepEqual(created[0].terminal.sizes, [[100, 30]]);
+  assert.equal(switched.length, 1);
+  assert.equal(switched[0].clientTty, '/dev/pts/10');
+  assert.equal(switched[0].targetSession, 'second');
+  assert.deepEqual(refreshed, ['/dev/pts/10']);
+
+  created[0].terminal.dataCallback('FRESH_SECOND');
+  await waitForTerminalOutput();
+  const decoded = ws.sent.filter(Buffer.isBuffer).map((b) => decodeTerminalSocketMessage(b));
+  assert.equal(decoded.some((m) => m.data.includes('STALE_FROM_FIRST')), false, 'stale bytes mid-switch are dropped');
+  assert.equal(decoded.some((m) => m.flowId === '2' && m.reset === true), true);
+  assert.equal(decoded.some((m) => m.flowId === '2' && m.data === 'FRESH_SECOND'), true);
+
+  // If switchTerminalClient throws, connection cleanly falls back to respawning a new PTY
+  failSwitch = true;
+  sendFrame(ws, { type: 'switch', session: 'third', cols: 80, rows: 24, flowId: '3' });
+  await nextTurn();
+  assert.equal(created.length, 2, 'failed fast-switch falls back to fresh attach');
+  assert.equal(created[0].terminal.killed, true);
+  assert.equal(created[1].session, 'third');
   ws.close();
 });

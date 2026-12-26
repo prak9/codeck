@@ -6,7 +6,7 @@ import { bindWorkstation, sameWorkstationTarget, workstationTarget } from './wor
 import { turnStatusLabel, executionLabel, checkpointLabel } from './execution-status.js?v=3';
 import { filterSessionNames } from './session-search.js?v=1';
 import { CONTINUE_PROMPT } from './continue-prompt.js?v=3';
-import { bindTerminalHeartbeat } from './terminal-heartbeat.js?v=2';
+import { bindTerminalHeartbeat } from './terminal-heartbeat.js?v=3';
 import { clipboardFiles } from './clipboard-files.js?v=1';
 import { createRemoteImages } from './remote-images.js?v=2';
 import { renderReplyMarkdown } from './remote-markdown.js?v=2';
