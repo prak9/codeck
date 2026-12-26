@@ -15,8 +15,11 @@ import { createControlPlane, mountControlPlaneRoutes } from '../src/control-plan
 import {
   createMissionLoop,
   extractStructuredJson,
+  formatExecutionError,
   mountMissionLoopRoutes,
   readRecentMissionLedger,
+  renderMissionMarkdown,
+  sanitizePlainSummary,
 } from '../src/mission-loop.js';
 import { createSessionLeadRunner } from '../src/session-lead-runner.js';
 import { formatClientResult, runCodeck } from '../src/codeck-client.js';
@@ -621,4 +624,125 @@ test('SessionLeadRunner runs Lead inside a persistent session, defers cleanly wh
   assert.equal(decisionRes.structured.topic, 'quiet-evening');
   assert.doesNotMatch(decisionRes.humanBrief, /```json/);
   assert.match(decisionRes.humanBrief, /按兵不动/);
+});
+
+test('MissionLoop readability and quality guards: error sanitization, inverted-pyramid Page with inline report, Critic checklist fail-closed guard, and structured checkpoints', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'codeck-mission-quality-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+
+  // 1) formatExecutionError never leaks giant CLI prompts and explains timeouts cleanly
+  const timeoutErr = Object.assign(
+    new Error('Command failed: agy --dangerously-skip-permissions -p HUGE_PROMPT_BODY_SECRET'),
+    { killed: true, signal: 'SIGTERM' },
+  );
+  const formattedTimeout = formatExecutionError(timeoutErr, { role: 'worker', provider: 'agy', timeoutMs: 1_200_000 });
+  assert.match(formattedTimeout, /超时/);
+  assert.match(formattedTimeout, /20 分钟/);
+  assert.doesNotMatch(formattedTimeout, /HUGE_PROMPT_BODY_SECRET/);
+
+  const crashErr = Object.assign(
+    new Error('Command failed: agy --dangerously-skip-permissions -p PROMPT_SECRET_TEXT'),
+    { code: 1, stderr: 'network proxy unreachable' },
+  );
+  const formattedCrash = formatExecutionError(crashErr, { role: 'worker', provider: 'agy', timeoutMs: 600_000 });
+  assert.match(formattedCrash, /network proxy unreachable/);
+  assert.doesNotMatch(formattedCrash, /PROMPT_SECRET_TEXT/);
+
+  // 2) sanitizePlainSummary strips Markdown noise and raw outcome prefixes
+  assert.equal(
+    sanitizePlainSummary('[HARD_BLOCKER] **核心结论**：查看 [报告](https://example.com) `INTU`'),
+    '核心结论：查看 报告 INTU',
+  );
+
+  // 3) Critic checklist fail-closed guard blocks rubber-stamp AGREE when a checklist item is FAIL,
+  //    evidenceMarkdown flows directly into Cold-Start Critic AND into the executive Page!
+  const criticPrompts = [];
+  let roundCount = 0;
+  const loop = createMissionLoop({
+    directory: path.join(root, 'missions'),
+    runner: async ({ role, prompt }) => {
+      if (role === 'lead') {
+        assert.match(prompt, /20 分钟/, 'Lead prompt must communicate Worker time budget');
+        return {
+          output: '```json\n' + JSON.stringify({
+            action: 'explore',
+            topic: 'us-intu-fast',
+            executiveSummary: '立项深研 Intuit 扣 SBC 真实自由现金流与 QuickBooks 护城河',
+            decisionNeeded: '若过审，是否将 INTU 纳入观察池',
+            hypothesis: 'QuickBooks 利润压舱石被市场错杀',
+            falsifier: '扣 SBC 后真实 FCF 倍数 > 17x 即判 DIES',
+            workerBrief: '10 分钟内先证伪 5 关并落盘简报',
+            criticChecklist: ['一手 SEC 财报出处完整', '扣 SBC 真实 FCF 与赔率成立'],
+          }) + '\n```',
+        };
+      }
+      if (role === 'worker') {
+        roundCount += 1;
+        return {
+          output: '```json\n' + JSON.stringify({
+            status: 'completed',
+            claimedVerdict: 'SURVIVES',
+            summary: roundCount === 1 ? '初稿完成，尚未补扣 SBC 明细' : '已补齐 FY26 10-K 扣 SBC 真实 FCF，赔率 2.3x 达标',
+            keyFindings: ['QuickBooks 贡献 68% 营业利润', '扣 SBC 后真实 FCF 倍数 13.8x'],
+            artifacts: ['/tmp/intu-dossier.md'],
+          }) + '\n```',
+        };
+      }
+      criticPrompts.push(prompt);
+      if (roundCount === 1) {
+        // Rubber-stamp AGREE despite FAIL item -> must be intercepted into REVISE!
+        return {
+          output: '```json\n' + JSON.stringify({
+            verdict: 'AGREE',
+            summary: '看起来不错',
+            checklistResults: [
+              { item: '一手 SEC 财报出处完整', status: 'PASS', note: '已附 10-K 链接' },
+              { item: '扣 SBC 真实 FCF 与赔率成立', status: 'FAIL', note: '缺少 SBC 扣除口径' },
+            ],
+            fatalFlaws: [],
+            findings: ['缺少 SBC 扣除口径'],
+          }) + '\n```',
+        };
+      }
+      return {
+        output: '```json\n' + JSON.stringify({
+          verdict: 'AGREE',
+          summary: '一手财报核验闭环，赔率与空头证伪均成立',
+          checklistResults: [
+            { item: '一手 SEC 财报出处完整', status: 'PASS', note: 'FY26 10-K 已核验' },
+            { item: '扣 SBC 真实 FCF 与赔率成立', status: 'PASS', note: '13.8x 且 G/L=2.3' },
+          ],
+          fatalFlaws: [],
+          findings: ['全部门禁通过'],
+        }) + '\n```',
+      };
+    },
+  });
+
+  const record = await loop.run({
+    title: '每日投研探索',
+    objective: '发掘高赔率机会',
+    leadProvider: 'agy',
+    workerProvider: 'agy',
+    criticProvider: 'codex',
+    workerTimeoutMs: 1_200_000,
+    maxReviewRounds: 2,
+    evidenceCollector: async () => ({
+      evidenceMarkdown: '### Intuit 一页纸买方简报\n\nQuickBooks 营业利润占比 68%，SEC 10-K 核验通过。',
+      inlineReportMarkdown: '### Intuit 一页纸买方简报\n\nQuickBooks 营业利润占比 68%，SEC 10-K 核验通过。',
+    }),
+  });
+
+  assert.equal(record.outcome, 'SURVIVES');
+  assert.equal(record.rounds.length, 2, 'Fail-closed checklist guard must bounce Round 1 AGREE with FAIL item to Round 2');
+  assert.equal(record.rounds[0].critic.verdict, 'REVISE');
+  assert.match(criticPrompts[0], /Intuit 一页纸买方简报/, 'Cold-Start Critic must read primary dossier markdown');
+
+  const md = renderMissionMarkdown(record);
+  assert.match(md, /> \[!TIP\]/);
+  assert.match(md, /## 二、深度研究简报/);
+  assert.match(md, /Intuit 一页纸买方简报/);
+  assert.match(md, /✅ PASS/);
+  assert.match(md, /<details>\n<summary>技术审计与原始态势（点击展开）<\/summary>/);
+  assert.ok(md.indexOf('## 二、深度研究简报') < md.indexOf('<details>'), 'Executive report must appear before collapsed technical details');
 });

@@ -191,6 +191,9 @@ export async function loadMissionPack(packRef, { dataDir } = {}) {
     maxRounds: Number.isFinite(Number(raw.maxRounds)) ? Number(raw.maxRounds) : 2,
     escalation: String(raw.escalation || 'major_only').trim(),
     timeoutSec: Number.isFinite(Number(raw.timeoutSec)) ? Number(raw.timeoutSec) : 900,
+    leadTimeoutSec: Number.isFinite(Number(raw.leadTimeoutSec)) ? Number(raw.leadTimeoutSec) : null,
+    workerTimeoutSec: Number.isFinite(Number(raw.workerTimeoutSec)) ? Number(raw.workerTimeoutSec) : null,
+    criticTimeoutSec: Number.isFinite(Number(raw.criticTimeoutSec)) ? Number(raw.criticTimeoutSec) : null,
     cooldownMinutes: Number.isFinite(Number(raw.cooldownMinutes)) ? Number(raw.cooldownMinutes) : 10,
     blockerCooldownMinutes: Number.isFinite(Number(raw.blockerCooldownMinutes)) ? Number(raw.blockerCooldownMinutes) : 180,
     timeZone: String(raw.timeZone || 'Asia/Shanghai').trim(),
@@ -322,6 +325,21 @@ export function resolveEffectivePackSettings(loaded, { mode = '', adapterOptions
     timeoutMs: Number.isFinite(Number(overrides.timeoutMs))
       ? Number(overrides.timeoutMs)
       : Math.round((Number.isFinite(Number(modeCfg?.timeoutSec)) ? Number(modeCfg.timeoutSec) : cfg.timeoutSec) * 1000),
+    leadTimeoutMs: Number.isFinite(Number(overrides.leadTimeoutMs))
+      ? Number(overrides.leadTimeoutMs)
+      : (Number.isFinite(Number(modeCfg?.leadTimeoutSec ?? cfg.leadTimeoutSec))
+        ? Math.round(Number(modeCfg?.leadTimeoutSec ?? cfg.leadTimeoutSec) * 1000)
+        : 0),
+    workerTimeoutMs: Number.isFinite(Number(overrides.workerTimeoutMs))
+      ? Number(overrides.workerTimeoutMs)
+      : (Number.isFinite(Number(modeCfg?.workerTimeoutSec ?? cfg.workerTimeoutSec))
+        ? Math.round(Number(modeCfg?.workerTimeoutSec ?? cfg.workerTimeoutSec) * 1000)
+        : 0),
+    criticTimeoutMs: Number.isFinite(Number(overrides.criticTimeoutMs))
+      ? Number(overrides.criticTimeoutMs)
+      : (Number.isFinite(Number(modeCfg?.criticTimeoutSec ?? cfg.criticTimeoutSec))
+        ? Math.round(Number(modeCfg?.criticTimeoutSec ?? cfg.criticTimeoutSec) * 1000)
+        : 0),
     cooldownMinutes: Number.isFinite(Number(overrides.cooldownMinutes)) ? Number(overrides.cooldownMinutes) : cfg.cooldownMinutes,
     blockerCooldownMinutes: Number.isFinite(Number(overrides.blockerCooldownMinutes))
       ? Number(overrides.blockerCooldownMinutes)
@@ -436,6 +454,9 @@ export async function runMissionPack({
       dedupeKey,
       constraints: [...effective.constraints],
       timeoutMs: effective.timeoutMs,
+      leadTimeoutMs: effective.leadTimeoutMs,
+      workerTimeoutMs: effective.workerTimeoutMs,
+      criticTimeoutMs: effective.criticTimeoutMs,
       ignoreHealth,
       dryRun,
       sensor,

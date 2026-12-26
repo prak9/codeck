@@ -5,7 +5,7 @@ import path from 'node:path';
 import { clientRequest } from './codeck-client.js';
 import { sessionRpc } from './session-rpc.js';
 import { sessionTarget } from './telegram-sessions.js';
-import { extractStructuredJson } from './mission-loop.js';
+import { OUTCOME_META, extractStructuredJson, sanitizePlainSummary } from './mission-loop.js';
 
 function defaultSleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -60,10 +60,11 @@ export function buildDirectorTurnPrompt({
   sensorHeadline = '',
   timeLabel = '',
 }) {
+  const cleanHeadline = sanitizePlainSummary(sensorHeadline, 200);
   const lines = [
     `【${timeLabel || '例行巡检'} · ${title}】`,
-    ...(sensorHeadline ? [`速览：${sensorHeadline}`] : []),
-    `详细简报与后台回执路径已整理到 ${briefFile}，请你查阅后直接用自然的主管口吻跟我汇报当前判断、派工决定或下一步计划（对话里不要出现 JSON、代码字段或原始日志墙）。`,
+    ...(cleanHeadline ? [`速览：${cleanHeadline}`] : []),
+    `态势简报已整理到 ${briefFile}，请查阅后用自然简练的主管口吻汇报（首句直接给核心结论、最多 3 条人话要点、末尾写清是否需要我拍板，控制在 12 行内；对话里不出现 JSON、英文代码字段或日志墙）。`,
   ];
   return lines.join('\n');
 }
@@ -222,8 +223,12 @@ export function createSessionLeadRunner({
       '---',
       '## 后台回执与对话要求（仅供你执行，勿复述到对话中）',
       `1. 请将结构化决策 JSON 静默写入文件：\`${decisionFile}\``,
-      '   字段：action("explore"|"escalate"|"skip"), topic, hypothesis, falsifier, editableSurface, workerBrief, criticChecklist(string[]), escalationOutcome("MAJOR_DISCONFIRMATION"|"HARD_BLOCKER"|""), reason',
-      `2. 对话回复完全面向老板，像真实${cleanDirectorTitle}那样自然、简洁地汇报（结论先行、说人话、讲判断与下一步），严禁在对话里输出任何 JSON 代码块、字段名或长日志堆砌。`,
+      '   字段：action("explore"|"escalate"|"skip"), topic, executiveSummary(<=120字纯中文人话结论), decisionNeeded(需老板拍板的具体问题，无则留空""), hypothesis, falsifier, editableSurface, workerBrief(精干限时可落盘), criticChecklist(3-5条硬指标string[]), escalationOutcome("MAJOR_DISCONFIRMATION"|"HARD_BLOCKER"|""), reason',
+      `2. 对话回复完全面向老板，像真实${cleanDirectorTitle}那样干净克制地汇报（全文严格 <= 12 行）：`,
+      '   - 首句直接加粗给出核心结论；',
+      '   - 最多 3 条业务人话要点（把英文内部代码、切片键、指标代号翻译成直观中文）；',
+      '   - 最后一行明确写「需要你拍板：…」或「你无需操作，我将继续推进…」；',
+      '   - 严禁输出 JSON 代码块、字段名、命令行日志或大段磁盘路径墙。',
       '',
     ].join('\n');
     await fs.writeFile(briefFile, briefContent, { mode: 0o600, encoding: 'utf8' });
@@ -262,14 +267,20 @@ export function createSessionLeadRunner({
   async function postDebrief(record, { timeoutMs = 120_000 } = {}) {
     if (!record || !Array.isArray(record.rounds) || record.rounds.length === 0) return null;
     const lastRound = record.rounds.at(-1);
+    const meta = OUTCOME_META[record.outcome] || { label: record.outcome };
+    const failedChecks = (lastRound?.critic?.checklistResults || [])
+      .filter((c) => c.status === 'FAIL')
+      .map((c) => `${c.item}（${c.note || '未通过'}）`)
+      .slice(0, 3);
     const lines = [
       `【团队实验交卷 · ${record.leadPlan?.topic || record.title}】`,
-      `- 沙盒研究员（${record.providers?.worker?.realized || record.providers?.worker?.requested}）结果：${lastRound?.worker?.parsed?.summary || lastRound?.worker?.error || '—'}`,
-      `- 异构审稿人（${record.providers?.critic?.realized || record.providers?.critic?.requested}）裁决：${lastRound?.critic?.verdict || '—'}（${lastRound?.critic?.summary || '—'}）`,
-      `- 终态判定：${record.outcome}（共 ${record.rounds.length} 轮互审，${record.escalation?.escalated ? '已推老板 Inbox 拍板' : '已静默入账'}）`,
-      ...(record.page?.url ? [`- 完整实验报告：${record.page.url}`] : []),
+      `- 沙盒研究员结论：${sanitizePlainSummary(lastRound?.worker?.parsed?.summary || lastRound?.worker?.error || '—', 320)}`,
+      `- 异构审稿人裁决：${lastRound?.critic?.verdict || '未进入审稿'}${lastRound?.critic?.summary ? `（${sanitizePlainSummary(lastRound.critic.summary, 240)}）` : ''}`,
+      ...(failedChecks.length ? [`- 审稿未通过项：${failedChecks.join('；')}`] : []),
+      `- 终态判定：${meta.label}（共 ${record.rounds.length} 轮互审，${record.escalation?.escalated ? '已推老板 Inbox 拍板' : '已静默入账'}）`,
+      ...(record.page?.url ? [`- 完整简报页：${record.page.url}`] : []),
       '',
-      `请以${cleanDirectorTitle}的口吻，给老板写一段简短复盘（3～5 句、不要贴 JSON）：这次假设为什么成立或被证伪、审稿人抓到了什么关键点、以及你对下一轮方向的调整。`,
+      `请以${cleanDirectorTitle}的口吻给老板写一段简短复盘（严格 4～6 行、全说人话、不贴 JSON 或命令行报错）：① 一句话交代结果；② 成立/证伪/遇阻的真正业务根因；③ 下一轮的具体改进方案及是否需要老板拍板。`,
     ];
     try {
       return await runTurn({
@@ -288,18 +299,49 @@ export function createSessionLeadRunner({
       const { sessions, live } = await findLiveSession();
       if (!live?.agent?.id) return false;
       const target = sessionTarget(sessions, cleanName, { allowAgy: true });
-      const headline = (record.leadPlan?.executiveBrief || record.summary || '')
-        .replace(/\s+/gu, ' ')
-        .trim();
+      const meta = OUTCOME_META[record.outcome] || { label: record.outcome };
+      const lastRound = Array.isArray(record.rounds) ? record.rounds.at(-1) : null;
+      const cleanHeadline = sanitizePlainSummary(
+        record.leadPlan?.executiveSummary || record.summary || record.leadPlan?.executiveBrief || '',
+        180,
+      );
+      const topic = record.leadPlan?.topic || record.title;
       const text = [
-        `[${record.outcome}] ${record.leadPlan?.topic || record.title}`,
-        headline,
-        record.page?.url ? `Page: ${record.page.url}` : '',
-        record.inbox?.id ? `Inbox: ${record.inbox.id}` : '',
-      ].filter(Boolean).join(' · ').slice(0, 900);
+        `[${record.outcome}] ${topic}`,
+        cleanHeadline,
+      ].filter(Boolean).join(' · ').slice(0, 400);
+
+      const decisionNeeded = sanitizePlainSummary(record.leadPlan?.decisionNeeded || '', 300);
+      const needsUser = decisionNeeded || (record.escalation?.escalated ? cleanHeadline : '');
+      const verified = lastRound?.critic?.summary
+        ? `冷启动审稿 ${lastRound.critic.verdict}：${sanitizePlainSummary(lastRound.critic.summary, 220)}`
+        : '';
+      const next = sanitizePlainSummary(
+        lastRound?.worker?.parsed?.nextTest
+          || (record.failureClass === 'timeout' ? '已识别单轮超时，下轮将收紧为最小证伪路径重跑' : ''),
+        220,
+      );
+      const evidence = [];
+      if (record.page?.url && /^(?:https:\/\/|\/pages\/)/u.test(record.page.url)) {
+        evidence.push({
+          label: sanitizePlainSummary(record.page.title || record.title, 120) || '任务简报',
+          url: record.page.url,
+        });
+      }
+
+      const progress = {
+        goal: sanitizePlainSummary(record.title, 160),
+        current: `${meta.label}${cleanHeadline ? `：${cleanHeadline}` : ''}`,
+        ...(verified ? { verified } : {}),
+        ...(next ? { next } : {}),
+        ...(needsUser ? { needsUser } : {}),
+        ...(evidence.length ? { evidence } : {}),
+      };
+
       await request(connection, `/api/sessions/${encodeURIComponent(cleanName)}/checkpoint`, 'PUT', {
         text,
         threadId: target.threadId,
+        progress,
       });
       return true;
     } catch {

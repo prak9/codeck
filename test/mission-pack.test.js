@@ -34,6 +34,9 @@ test('listMissionPacks and loadMissionPack discover instance packs safely and re
     lead: { provider: 'agy' },
     worker: { provider: 'agy' },
     critic: { provider: 'codex', model: 'gpt-6-luna' },
+    leadTimeoutSec: 360,
+    workerTimeoutSec: 1200,
+    criticTimeoutSec: 420,
     modes: {
       sentinel: { bypassCooldown: true, recordCooldown: false, skipWorker: true },
     },
@@ -48,6 +51,9 @@ test('listMissionPacks and loadMissionPack discover instance packs safely and re
   assert.equal(loadedByName.id, 'ops-guard');
   assert.equal(loadedByName.config.directorTitle, 'SRE 总监');
   assert.equal(loadedByName.config.critic.model, 'gpt-6-luna');
+  assert.equal(loadedByName.config.leadTimeoutSec, 360);
+  assert.equal(loadedByName.config.workerTimeoutSec, 1200);
+  assert.equal(loadedByName.config.criticTimeoutSec, 420);
   assert.match(loadedByName.soulMarkdown, /Ops Lead SOUL/);
 
   const loadedByPath = await loadMissionPack(packDir);

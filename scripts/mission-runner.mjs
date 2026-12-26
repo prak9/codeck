@@ -286,7 +286,11 @@ async function main() {
       };
       onComplete = async (rec) => {
         if (rec.dryRun || rec.outcome === 'DEFERRED') return;
-        await sessionLead.updateCheckpoint(rec);
+        // Skip updating the lead checkpoint when the sensor pre-filtered a quiet no-op run without waking the lead.
+        const sensorOnlySkip = rec.outcome === 'SKIPPED' && !rec.leadPlan && (!Array.isArray(rec.rounds) || rec.rounds.length === 0);
+        if (!sensorOnlySkip) {
+          await sessionLead.updateCheckpoint(rec);
+        }
         if (Array.isArray(rec.rounds) && rec.rounds.length > 0) {
           await sessionLead.postDebrief(rec);
         }

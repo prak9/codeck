@@ -11,7 +11,7 @@ const VALID_MISSION_ID = /^mission-[a-z0-9-]+$/i;
 const MAX_TEXT_CHARS = 32_000;
 const MAX_OUTPUT_CHARS = 60_000;
 const DEFAULT_TIMEOUT_MS = 300_000;
-const MAX_TIMEOUT_MS = 1_800_000;
+const MAX_TIMEOUT_MS = 2_400_000;
 const MAX_REVIEW_ROUNDS = 4;
 
 export const ESCALATION_POLICIES = Object.freeze(['major_only', 'always_page', 'always_inbox']);
@@ -21,6 +21,75 @@ export const MAJOR_OUTCOMES = Object.freeze([
   'CRITIC_DISAGREE',
   'HARD_BLOCKER',
 ]);
+
+export const OUTCOME_META = Object.freeze({
+  SURVIVES: { label: '候选通过盲审', callout: 'TIP' },
+  MAJOR_DISCONFIRMATION: { label: '重大反证告警', callout: 'CAUTION' },
+  CRITIC_DISAGREE: { label: '审稿存在分歧', callout: 'WARNING' },
+  HARD_BLOCKER: { label: '执行遇阻', callout: 'WARNING' },
+  DIES: { label: '假设已证伪淘汰', callout: 'NOTE' },
+  SKIPPED: { label: '静默跳过', callout: 'NOTE' },
+  DEFERRED: { label: '暂缓执行', callout: 'NOTE' },
+  DRY_RUN: { label: '预检模式', callout: 'NOTE' },
+});
+
+const ROLE_LABELS = Object.freeze({
+  lead: '主管',
+  worker: '沙盒研究员',
+  critic: '冷启动审稿人',
+});
+
+export function sanitizePlainSummary(value, maxLen = 220) {
+  const cleaned = String(value ?? '')
+    .replace(/```[\s\S]*?```/gu, ' ')
+    .replace(/^\s*\[(SURVIVES|DIES|MAJOR_DISCONFIRMATION|CRITIC_DISAGREE|HARD_BLOCKER|SKIPPED|DEFERRED)\]\s*/iu, '')
+    .replace(/\[([^\]]+)\]\((?:https?:\/\/|file:\/\/|\/)[^)]+\)/gu, '$1')
+    .replace(/[*`#>]+/gu, '')
+    .replace(/\s+/gu, ' ')
+    .trim();
+  if (!cleaned) return '';
+  return cleaned.length > maxLen ? `${cleaned.slice(0, maxLen - 1).trimEnd()}…` : cleaned;
+}
+
+export function classifyExecutionFailure(error) {
+  const msg = String(error?.message || error || '');
+  if (error?.killed || error?.signal === 'SIGTERM' || error?.signal === 'SIGKILL' || error?.code === 'ETIMEDOUT' || /timed?\s*out|超时/iu.test(msg)) {
+    return 'timeout';
+  }
+  if (/JSON|parse|结构化/iu.test(msg)) return 'parse_error';
+  if (/ENOENT|EACCES|ECONN|network|proxy|fetch/iu.test(msg)) return 'infra_error';
+  return 'runtime_error';
+}
+
+export function formatExecutionError(error, { role = 'worker', provider = '', timeoutMs = 0 } = {}) {
+  const roleLabel = ROLE_LABELS[role] || role;
+  const providerTag = provider ? `（${provider}）` : '';
+  const failureClass = classifyExecutionFailure(error);
+  if (failureClass === 'timeout') {
+    const mins = timeoutMs >= 60_000 ? `${Math.round(timeoutMs / 60_000)} 分钟` : `${Math.max(1, Math.round((timeoutMs || 60_000) / 1000))} 秒`;
+    return `${roleLabel}${providerTag}执行超时（超过 ${mins} 预算被终止），建议收紧单轮研究范围并优先验证核心证伪点`;
+  }
+  const stderr = String(error?.stderr || '').trim();
+  const rawMsg = String(error?.message || error || '未知执行错误').trim();
+  // Strip verbose CLI command lines (e.g. "Command failed: agy --dangerously-skip-permissions ... -p <4000-char prompt>")
+  let detail = '';
+  if (/^Command failed:/u.test(rawMsg)) {
+    const stderrLines = stderr.split('\n').map((l) => l.trim()).filter(Boolean);
+    const meaningfulStderr = stderrLines.filter((l) => !/^Command failed:/u.test(l)).slice(-2).join('；');
+    detail = meaningfulStderr || (error?.code ? `子进程异常退出（退出码 ${error.code}）` : '子进程异常终止');
+  } else {
+    detail = rawMsg.split('\n')[0].trim();
+  }
+  return `${roleLabel}${providerTag}执行失败：${clipText(sanitizePlainSummary(detail, 240) || '子进程异常终止', 240)}`;
+}
+
+function formatDurationHuman(ms) {
+  const sec = Math.max(0, Math.round((Number(ms) || 0) / 1000));
+  if (sec < 60) return `${sec} 秒`;
+  const min = Math.floor(sec / 60);
+  const rem = sec % 60;
+  return rem ? `${min} 分 ${rem} 秒` : `${min} 分钟`;
+}
 
 const LEDGER_HEADER = [
   'timestamp',
@@ -132,12 +201,26 @@ export async function defaultProviderRunner({
   const mode = role === 'worker' ? 'sandbox_write' : 'readonly';
   const spec = adapter?.missionExecSpec?.(prompt, { cwd, mode, addDirs, model }) || adapter?.councilExecSpec?.(prompt, cwd);
   if (!spec) throw new Error(`Provider ${provider} 不支持非交互任务执行`);
-  const { stdout, stderr } = await exec(spec.command, spec.args, {
-    cwd: cwd || process.cwd(),
-    timeout: timeoutMs,
-    maxBuffer: 8 * 1024 * 1024,
-    env: { ...process.env, ...spec.env, ...env },
-  });
+  let stdout = '';
+  let stderr = '';
+  try {
+    const out = await exec(spec.command, spec.args, {
+      cwd: cwd || process.cwd(),
+      timeout: timeoutMs,
+      maxBuffer: 8 * 1024 * 1024,
+      env: { ...process.env, ...spec.env, ...env },
+    });
+    stdout = out.stdout;
+    stderr = out.stderr;
+  } catch (error) {
+    const wrapped = new Error(formatExecutionError(error, { role, provider, timeoutMs }));
+    wrapped.cause = error;
+    wrapped.failureClass = classifyExecutionFailure(error);
+    wrapped.killed = Boolean(error?.killed);
+    wrapped.signal = error?.signal || null;
+    wrapped.code = error?.code ?? null;
+    throw wrapped;
+  }
   const text = String(stdout || '').trim() || String(stderr || '').trim();
   if (!text) throw new Error(`${provider} 返回空输出`);
   return { output: text.slice(0, MAX_OUTPUT_CHARS), model: model || null };
@@ -150,10 +233,17 @@ export function buildLeadPrompt({
   sensorSummary = '',
   recentLedger = [],
   constraints = [],
+  workerTimeoutMs = DEFAULT_TIMEOUT_MS,
 }) {
+  const workerBudgetMin = Math.max(5, Math.round((Number(workerTimeoutMs) || DEFAULT_TIMEOUT_MS) / 60_000));
+  const targetFinishMin = Math.max(3, Math.round(workerBudgetMin * 0.65));
   const lines = [
     '你正在担任自主研究/工程组织中的【主管（Lead Agent）】。',
     '你的职责不是盲目干活，而是：基于传感器事实与历史墓志铭，决定今天是否值得立题、拆解单一可证伪假设派给下属 Worker、设定冷启动 Critic 的核验清单；若发现重大反证或硬阻塞，直接选择 escalate；若无高价值信号则选择 skip。',
+    '',
+    '## 高质量派工与高管汇报铁律',
+    `- **时间预算守卫（防超时）**：下属 Worker 单轮硬超时为 ${workerBudgetMin} 分钟；你的 workerBrief 必须按「先证伪后展开」设计为 **${targetFinishMin} 分钟内可稳定落盘** 的最小可行验证路径（3～5 个核心证伪步骤，任一硬门槛失败即止损判 DIES），严禁一口气塞入过多外围长文阅读或全量扫库。`,
+    '- **高管表达纪律**：executiveSummary 与 reason 面向老板，结论先行、全说人话，把内部英文代码/字段翻译成直观业务语言，严禁堆砌文件路径或哈希。',
     '',
     `主题：${title}`,
     `长期目标：\n${objective}`,
@@ -181,13 +271,15 @@ export function buildLeadPrompt({
     '{',
     '  "action": "explore | escalate | skip",',
     '  "topic": "短横线或简洁英文/中文选题标识",',
+    '  "executiveSummary": "面向老板的一句话纯中文结论（<=120字，不含Markdown和英文内部代号）",',
+    '  "decisionNeeded": "需要老板拍板的具体问题与选项；若无需老板操作请留空字符串",',
     '  "hypothesis": "单一可证伪假设",',
     '  "falsifier": "明确证伪条件",',
     '  "editableSurface": "允许改动的单一可调面或模块",',
-    '  "workerBrief": "交给隔离沙盒 Worker 的精确执行与验证指令",',
-    '  "criticChecklist": ["独立冷启动 Critic 必须逐项核对的硬指标/红线"],',
+    '  "workerBrief": "交给隔离沙盒 Worker 的精确、精干、限时可落盘的执行与证伪指令",',
+    '  "criticChecklist": ["独立冷启动 Critic 必须逐项核对的 3-5 条客观硬指标/红线"],',
     '  "escalationOutcome": "若 action=escalate，填 MAJOR_DISCONFIRMATION 或 HARD_BLOCKER",',
-    '  "reason": "为何选择此动作的简要依据"',
+    '  "reason": "为何选择此动作的简要业务依据"',
     '}',
     '```',
   );
@@ -201,10 +293,13 @@ export function buildWorkerPrompt({
   round,
   priorCriticFeedback = null,
   constraints = [],
+  workerTimeoutMs = DEFAULT_TIMEOUT_MS,
 }) {
+  const workerBudgetMin = Math.max(5, Math.round((Number(workerTimeoutMs) || DEFAULT_TIMEOUT_MS) / 60_000));
   const lines = [
     `你正在担任隔离沙盒中的【执行研究员（Worker Agent）】· 第 ${round} 轮。`,
-    '只针对单一假设执行与验证，禁止凭记忆手敲任何指标数字，必须输出真实脚本/命令产出的证据与产物路径。',
+    `时间预算：本轮硬超时 ${workerBudgetMin} 分钟。请按「先证伪核心红线 → 先落盘真实产物文件 → 再补细节」推进，宁可交付精炼且 100% 一手核验的结论，绝不因贪大求全导致超时零产出。`,
+    '只针对单一假设执行与验证，禁止凭记忆手敲任何指标数字，必须输出真实脚本/命令/一手信源产出的证据与产物路径。',
     '',
     `主题：${title}`,
     `选题：${leadPlan.topic || title}`,
@@ -219,7 +314,7 @@ export function buildWorkerPrompt({
   if (priorCriticFeedback) {
     lines.push(
       '',
-      '## 上轮冷启动 Critic 打回意见（请逐条修复，不要敷衍）',
+      '## 上轮冷启动 Critic 打回意见（增量修补：保留上轮已验证通过的数据与文件，仅精准补齐下列缺口）',
       `- 上轮裁决：${priorCriticFeedback.verdict}`,
       `- 发现问题：\n${(priorCriticFeedback.findings || []).map((f) => `  - ${f}`).join('\n') || '  - （见修正要求）'}`,
       `- 修正要求：${priorCriticFeedback.revisionInstructions || priorCriticFeedback.summary || '补齐客观证据与缺口'}`,
@@ -232,7 +327,8 @@ export function buildWorkerPrompt({
     '{',
     '  "status": "completed | dies | blocked",',
     '  "claimedVerdict": "SURVIVES | DIES | MAJOR_DISCONFIRMATION | HARD_BLOCKER",',
-    '  "summary": "客观可核验结论摘要（不超过 300 字）",',
+    '  "summary": "面向老板的客观人话结论摘要（不超过 260 字，写清关键数字与判断）",',
+    '  "keyFindings": ["3-5 条简洁可读的核心发现或证伪依据"],',
     '  "metrics": { "key": "value" },',
     '  "artifacts": ["/absolute/path/to/evidence"],',
     '  "touchedFiles": ["relative/path"],',
@@ -259,11 +355,13 @@ export function buildColdStartCriticPrompt({
   falsifier = '',
   workerReport = {},
   rawEvidence = '',
+  evidenceMarkdown = '',
 }) {
   const lines = [
     '你正在担任【冷启动异构审稿人（Cold-Start Critic）】。',
-    '你没有看到任何 Builder 的推理过程；你的唯一职责是严格按客观红线与机器证据尝试证伪该候选结论。',
-    '绝对不要做礼貌性背书：缺少一手真实产物、存在过拟合/伪提升/越界修改/未通过硬门禁时，必须判 REVISE 或 REJECT。',
+    '你没有看到任何 Builder 的推理过程；你的唯一职责是严格按客观红线与机器读取的一手产物尝试证伪该候选结论。',
+    '绝对不要做礼貌性背书：缺少一手真实产物、核心数字无出处、存在过拟合/伪提升/越界修改/未通过硬门禁时，必须判 REVISE 或 REJECT。',
+    '请对必检清单逐项给出 PASS / FAIL / UNVERIFIED 判定；只要任一项为 FAIL 或存在 fatalFlaws，严禁签发 AGREE。',
     '',
     `主题：${title}`,
     `总目标：${objective}`,
@@ -277,7 +375,7 @@ export function buildColdStartCriticPrompt({
     lines.push('', '## 不可逾越红线', ...constraints.map((c) => `- ${c}`));
   }
   if (criticChecklist.length) {
-    lines.push('', '## 必检清单', ...criticChecklist.map((c) => `- ${c}`));
+    lines.push('', '## 必检清单（必须逐项核验）', ...criticChecklist.map((c) => `- ${c}`));
   }
   lines.push(
     '',
@@ -287,6 +385,7 @@ export function buildColdStartCriticPrompt({
       claimedVerdict: workerReport.claimedVerdict || null,
       status: workerReport.status || null,
       summary: workerReport.summary || '',
+      keyFindings: Array.isArray(workerReport.keyFindings) ? workerReport.keyFindings : [],
       metrics: workerReport.metrics || {},
       artifacts: workerReport.artifacts || [],
       touchedFiles: workerReport.touchedFiles || [],
@@ -295,6 +394,9 @@ export function buildColdStartCriticPrompt({
     }, null, 2),
     '```',
   );
+  if (evidenceMarkdown) {
+    lines.push('', '## 机器独立读取的主产物原文（请重点核查其数字口径、信源与逻辑硬伤）', clipText(evidenceMarkdown, 12_000));
+  }
   if (rawEvidence) {
     lines.push('', '## 独立机器核验/沙盒检查原始输出', clipText(rawEvidence, 5000));
   }
@@ -306,7 +408,9 @@ export function buildColdStartCriticPrompt({
     '  "verdict": "AGREE | REVISE | REJECT | ESCALATE",',
     '  "escalationOutcome": "仅在 ESCALATE 时填写 MAJOR_DISCONFIRMATION 或 HARD_BLOCKER",',
     '  "confidence": 0.85,',
-    '  "summary": "一句话独立裁决结论",',
+    '  "summary": "面向老板的一句话独立裁决结论（人话、直指关键）",',
+    '  "checklistResults": [{ "item": "核查项", "status": "PASS | FAIL | UNVERIFIED", "note": "客观依据" }],',
+    '  "fatalFlaws": ["硬伤列表；无硬伤为空数组"],',
     '  "findings": ["具体、可核验的问题或通过依据"],',
     '  "revisionInstructions": "若 verdict=REVISE，给出最小可执行的修复指令；否则留空"',
     '}',
@@ -347,74 +451,115 @@ export function shouldEscalateOutcome(outcome, escalationPolicy = 'major_only') 
 }
 
 export function renderMissionMarkdown(record) {
+  const meta = OUTCOME_META[record.outcome] || { label: record.outcome || '未知状态', callout: 'NOTE' };
+  const lastRound = record.rounds.at(-1);
+  const topicText = record.leadPlan?.topic && record.leadPlan.topic !== record.title ? record.leadPlan.topic : '';
+  const headline = record.summary || record.leadPlan?.executiveSummary || '已完成本轮研判。';
+  const decisionNeeded = String(record.leadPlan?.decisionNeeded || '').trim();
+  const criticText = lastRound?.critic
+    ? `${lastRound.critic.verdict}${lastRound.critic.summary ? ` · ${sanitizePlainSummary(lastRound.critic.summary, 80)}` : ''}`
+    : '未进入审稿';
+
   const lines = [
-    `# 自主任务报告：${record.title}`,
+    `# ${record.title}${topicText ? ` · ${topicText}` : ''}`,
     '',
-    `- **Mission ID**：\`${record.id}\``,
-    `- **执行时间**：${record.createdAt}`,
-    `- **最终终态**：\`${record.outcome}\`（${record.escalation?.escalated ? '已升级至 Inbox 拍板' : '静默归档'}）`,
-    `- **组织角色**：Lead \`${record.providers.lead.requested}\`（实跑 \`${record.providers.lead.realized || '—'}\`） / Worker \`${record.providers.worker.requested}\`（实跑 \`${record.providers.worker.realized || '—'}\`） / Cold-Start Critic \`${record.providers.critic.requested}\`（实跑 \`${record.providers.critic.realized || '—'}\`）`,
-    `- **内部互审轮次**：${record.rounds.length} 轮（上限 ${record.maxReviewRounds + 1} 轮）`,
-    ...(record.botName ? [`- **归属 Bot**：${record.botName}（\`${record.botId}\`）`] : []),
-    ...(record.cwd ? [`- **工作目录**：\`${record.cwd}\``] : []),
+    `> [!${meta.callout}]`,
+    `> **${meta.label}**：${headline}`,
+    ...(decisionNeeded ? [`> **需要你拍板**：${decisionNeeded}`] : []),
+    '',
+    '| 结论状态 | 核心选题 | 内部互审 | 总耗时 | 异构审稿结论 |',
+    '| :--- | :--- | :--- | :--- | :--- |',
+    `| **${meta.label}** (\`${record.outcome}\`) | ${topicText || '—'} | ${record.rounds.length} / ${record.maxReviewRounds + 1} 轮 | ${formatDurationHuman(record.durationMs)} | ${criticText.replace(/\|/gu, '／')} |`,
     '',
   ];
 
-  if (record.sensor?.summary) {
-    lines.push('## 1. 传感器态势', '', record.sensor.summary, '');
-  }
-
-  if (record.leadPlan) {
+  // Section 1: Director's executive brief & thesis
+  if (record.leadPlan?.executiveBrief) {
+    lines.push('## 一、主管核心汇报', '', record.leadPlan.executiveBrief.trim(), '');
+  } else if (record.leadPlan && record.leadPlan.action !== 'invalid') {
     lines.push(
-      '## 2. 主管立题（Lead Plan）',
+      '## 一、主管立题与判断',
       '',
-      `- **动作**：\`${record.leadPlan.action}\``,
-      ...(record.leadPlan.topic ? [`- **选题**：\`${record.leadPlan.topic}\``] : []),
-      ...(record.leadPlan.hypothesis ? [`- **假设**：${record.leadPlan.hypothesis}`] : []),
-      ...(record.leadPlan.falsifier ? [`- **证伪条件**：${record.leadPlan.falsifier}`] : []),
-      ...(record.leadPlan.editableSurface ? [`- **可调面**：\`${record.leadPlan.editableSurface}\``] : []),
-      ...(record.leadPlan.reason ? [`- **依据**：${record.leadPlan.reason}`] : []),
+      ...(record.leadPlan.executiveSummary ? [`- **一句话判断**：${record.leadPlan.executiveSummary}`] : []),
+      ...(record.leadPlan.hypothesis ? [`- **核心假设**：${record.leadPlan.hypothesis}`] : []),
+      ...(record.leadPlan.falsifier ? [`- **证伪红线**：${record.leadPlan.falsifier}`] : []),
+      ...(record.leadPlan.reason ? [`- **立题依据**：${record.leadPlan.reason}`] : []),
       '',
     );
   }
 
+  // Section 2: Inline primary research / dossier report (so the owner reads the full report right here!)
+  if (record.inlineReportMarkdown) {
+    lines.push('## 二、深度研究简报', '', record.inlineReportMarkdown.trim(), '');
+  }
+
+  // Section 3: Execution & Cold-Start Critic review summary
   if (record.rounds.length) {
-    lines.push('## 3. Worker 执行与异构 Critic 盲审记录', '');
+    lines.push(`## ${record.inlineReportMarkdown ? '三' : '二'}、沙盒验证与冷启动异构审稿`, '');
     for (const round of record.rounds) {
-      lines.push(`### 第 ${round.round} 轮`);
-      lines.push(
-        `- **Worker（\`${round.worker.realizedProvider || round.worker.requestedProvider}\`）**：状态 \`${round.worker.status}\` · 宣称 \`${round.worker.parsed?.claimedVerdict || '-'}\` · 耗时 ${round.worker.durationMs}ms`,
-      );
-      if (round.worker.parsed?.summary) {
-        lines.push(`  - 摘要：${round.worker.parsed.summary}`);
-      }
-      if (round.worker.parsed?.artifacts?.length) {
-        lines.push(`  - 证据产物：${round.worker.parsed.artifacts.map((a) => `\`${a}\``).join(', ')}`);
-      }
+      lines.push(`### 第 ${round.round} 轮（耗时 ${formatDurationHuman(round.worker.durationMs + (round.critic?.durationMs || 0))}）`);
       if (round.worker.error) {
-        lines.push(`  - Worker 错误：${round.worker.error}`);
+        lines.push(`- **执行结果**：${round.worker.error}`);
+      } else {
+        lines.push(`- **沙盒研究员**：${round.worker.parsed?.summary || '已完成验证'}（自评 \`${round.worker.parsed?.claimedVerdict || '-'}\`）`);
+        for (const item of (round.worker.parsed?.keyFindings || []).slice(0, 5)) {
+          lines.push(`  - ${item}`);
+        }
       }
       if (round.critic) {
-        lines.push(
-          `- **Cold-Start Critic（\`${round.critic.realizedProvider || round.critic.requestedProvider}\`）**：裁决 \`${round.critic.verdict}\` · 耗时 ${round.critic.durationMs}ms`,
-        );
-        if (round.critic.summary) lines.push(`  - 裁决说明：${round.critic.summary}`);
-        for (const finding of round.critic.findings || []) {
-          lines.push(`  - 核查条目：${finding}`);
+        lines.push(`- **冷启动审稿人（\`${round.critic.realizedProvider || round.critic.requestedProvider}\`）**：**${round.critic.verdict}**${round.critic.summary ? ` — ${round.critic.summary}` : ''}`);
+        const checks = Array.isArray(round.critic.checklistResults) ? round.critic.checklistResults : [];
+        if (checks.length) {
+          lines.push('', '| 必检项 | 判定 | 核查依据 |', '| :--- | :--- | :--- |');
+          for (const c of checks) {
+            const st = String(c.status || 'UNVERIFIED').toUpperCase();
+            const badge = st === 'PASS' ? '✅ PASS' : st === 'FAIL' ? '❌ FAIL' : '⚠️ UNVERIFIED';
+            lines.push(`| ${String(c.item || '-').replace(/\|/gu, '／')} | ${badge} | ${String(c.note || '-').replace(/\|/gu, '／')} |`);
+          }
+          lines.push('');
+        }
+        for (const flaw of (round.critic.fatalFlaws || [])) {
+          lines.push(`  - **硬伤**：${flaw}`);
+        }
+        for (const finding of (round.critic.findings || []).slice(0, 6)) {
+          lines.push(`  - ${finding}`);
         }
         if (round.critic.error) {
-          lines.push(`  - Critic 错误：${round.critic.error}（未静默替换）`);
+          lines.push(`  - 审稿引擎异常：${round.critic.error}（未静默降级）`);
         }
       }
       lines.push('');
     }
   }
 
-  lines.push(
-    '## 4. 升级与决策摘要',
-    '',
-    `- **结论摘要**：${record.summary}`,
+  // Collapsible technical appendix: keep raw telemetry, IDs, disk paths, and full sensor dumps out of the executive fold
+  const techLines = [
+    `- **Mission ID**：\`${record.id}\``,
+    `- **执行时间**：${record.createdAt}`,
     `- **升级判定**：${record.escalation?.reason || '—'}`,
+    `- **引擎实跑**：Lead \`${record.providers.lead.requested}\`→\`${record.providers.lead.realized || '—'}\` / Worker \`${record.providers.worker.requested}\`→\`${record.providers.worker.realized || '—'}\` / Critic \`${record.providers.critic.requested}\`→\`${record.providers.critic.realized || '—'}\``,
+    ...(record.botName ? [`- **归属 Bot**：${record.botName}（\`${record.botId}\`）`] : []),
+    ...(record.cwd ? [`- **工作目录**：\`${record.cwd}\``] : []),
+    ...(record.leadPlan?.editableSurface ? [`- **可调面**：\`${record.leadPlan.editableSurface}\``] : []),
+  ];
+  const artifacts = [...new Set(record.rounds.flatMap((r) => r.worker?.parsed?.artifacts || []))];
+  if (artifacts.length) {
+    techLines.push(`- **磁盘产物**：${artifacts.map((a) => `\`${a}\``).join('、')}`);
+  }
+  if (record.leadPlan?.hypothesis && record.leadPlan?.executiveBrief) {
+    techLines.push('', '### 主管结构化立题', `- **假设**：${record.leadPlan.hypothesis}`, ...(record.leadPlan.falsifier ? [`- **证伪条件**：${record.leadPlan.falsifier}`] : []));
+  }
+  if (record.sensor?.summary) {
+    techLines.push('', '### 原始传感器态势', '', record.sensor.summary);
+  }
+
+  lines.push(
+    '<details>',
+    '<summary>技术审计与原始态势（点击展开）</summary>',
+    '',
+    ...techLines,
+    '',
+    '</details>',
     '',
   );
 
@@ -557,6 +702,9 @@ export function createMissionLoop({
     dedupeKey = null,
     constraints = [],
     timeoutMs = DEFAULT_TIMEOUT_MS,
+    leadTimeoutMs = 0,
+    workerTimeoutMs = 0,
+    criticTimeoutMs = 0,
     ignoreHealth = false,
     dryRun = false,
     sensor = null,
@@ -579,7 +727,11 @@ export function createMissionLoop({
       throw missionError(400, `不支持的升级策略：${effectivePolicy}`);
     }
     const boundedRounds = Math.min(MAX_REVIEW_ROUNDS, Math.max(0, Number.isFinite(Number(maxReviewRounds)) ? Math.floor(Number(maxReviewRounds)) : 2));
-    const boundedTimeout = Math.min(MAX_TIMEOUT_MS, Math.max(1_000, Number(timeoutMs) || DEFAULT_TIMEOUT_MS));
+    const clampTimeout = (v, fallback) => Math.min(MAX_TIMEOUT_MS, Math.max(1_000, Number(v) || fallback));
+    const boundedTimeout = clampTimeout(timeoutMs, DEFAULT_TIMEOUT_MS);
+    const effectiveLeadTimeout = clampTimeout(leadTimeoutMs, boundedTimeout);
+    const effectiveWorkerTimeout = clampTimeout(workerTimeoutMs, boundedTimeout);
+    const effectiveCriticTimeout = clampTimeout(criticTimeoutMs, boundedTimeout);
 
     const providers = await resolveRoleProviders({
       leadProvider: leadProvider || botMission.leadProvider || '',
@@ -682,6 +834,7 @@ export function createMissionLoop({
       sensorSummary: record.sensor.summary,
       recentLedger,
       constraints,
+      workerTimeoutMs: effectiveWorkerTimeout,
     });
     const leadStart = now();
     let leadRaw = '';
@@ -696,7 +849,7 @@ export function createMissionLoop({
         title: cleanTitle,
         sensorSummary: record.sensor.summary,
         cwd: effectiveCwd,
-        timeoutMs: boundedTimeout,
+        timeoutMs: effectiveLeadTimeout,
       });
       leadRaw = typeof res === 'string' ? res : String(res?.output || '');
       leadStructured = res && typeof res === 'object' && res.structured && typeof res.structured === 'object'
@@ -713,13 +866,15 @@ export function createMissionLoop({
         record.summary = error.message || `主管会话当前忙碌，已静默暂缓本轮`;
         return finalizeRecord();
       }
+      record.failureClass = error?.failureClass || classifyExecutionFailure(error);
       record.outcome = 'HARD_BLOCKER';
-      record.summary = `主管引擎（${providers.lead}）执行失败（未静默降级）：${error.message}`;
+      record.summary = formatExecutionError(error, { role: 'lead', provider: providers.lead, timeoutMs: effectiveLeadTimeout });
       return finalizeRecord();
     }
     const parsedLead = leadStructured || extractStructuredJson(leadRaw);
     if (!parsedLead || !['explore', 'escalate', 'skip'].includes(String(parsedLead.action || '').toLowerCase())) {
       record.leadPlan = { action: 'invalid', rawExcerpt: clipText(leadRaw, 800), durationMs: Math.max(0, now() - leadStart) };
+      record.failureClass = 'parse_error';
       record.outcome = 'HARD_BLOCKER';
       record.summary = `主管引擎（${providers.lead}）未返回合法结构化决策 JSON，已按 fail-closed 拦截`;
       return finalizeRecord();
@@ -728,6 +883,8 @@ export function createMissionLoop({
     record.leadPlan = {
       action: leadAction,
       topic: String(parsedLead.topic || cleanTitle).trim(),
+      executiveSummary: sanitizePlainSummary(parsedLead.executiveSummary || '', 180),
+      decisionNeeded: sanitizePlainSummary(parsedLead.decisionNeeded || '', 260),
       hypothesis: String(parsedLead.hypothesis || '').trim(),
       falsifier: String(parsedLead.falsifier || '').trim(),
       editableSurface: String(parsedLead.editableSurface || '').trim(),
@@ -741,14 +898,14 @@ export function createMissionLoop({
 
     if (leadAction === 'skip') {
       record.outcome = 'SKIPPED';
-      record.summary = record.leadPlan.reason || '主管研判今日无值得投入预算的新假设，静默跳过';
+      record.summary = record.leadPlan.executiveSummary || record.leadPlan.reason || '主管研判今日无值得投入预算的新假设，静默跳过';
       return finalizeRecord();
     }
     if (leadAction === 'escalate') {
       record.outcome = ['MAJOR_DISCONFIRMATION', 'HARD_BLOCKER'].includes(record.leadPlan.escalationOutcome)
         ? record.leadPlan.escalationOutcome
         : 'MAJOR_DISCONFIRMATION';
-      record.summary = record.leadPlan.reason || '主管在态势监测中发现重大反证或硬阻塞，升级人工拍板';
+      record.summary = record.leadPlan.executiveSummary || record.leadPlan.reason || '主管在态势监测中发现重大反证或硬阻塞，升级人工拍板';
       return finalizeRecord();
     }
 
@@ -762,6 +919,7 @@ export function createMissionLoop({
         round,
         priorCriticFeedback: priorCritic,
         constraints,
+        workerTimeoutMs: effectiveWorkerTimeout,
       });
 
       const workerStart = now();
@@ -783,7 +941,7 @@ export function createMissionLoop({
             model: models.worker,
             prompt: workerPrompt,
             cwd: effectiveCwd,
-            timeoutMs: boundedTimeout,
+            timeoutMs: effectiveWorkerTimeout,
             round,
             leadPlan: record.leadPlan,
             runner,
@@ -794,7 +952,7 @@ export function createMissionLoop({
             model: models.worker,
             prompt: workerPrompt,
             cwd: effectiveCwd,
-            timeoutMs: boundedTimeout,
+            timeoutMs: effectiveWorkerTimeout,
           });
         const wOutput = typeof wRes === 'string' ? wRes : String(wRes?.output || '');
         workerEntry.realizedProvider = wRes?.realizedProvider || providers.worker;
@@ -814,15 +972,19 @@ export function createMissionLoop({
         record.providers.worker.model = workerEntry.model;
       } catch (error) {
         workerEntry.durationMs = Math.max(0, now() - workerStart);
-        workerEntry.error = error.message;
+        const cleanErr = formatExecutionError(error, { role: 'worker', provider: providers.worker, timeoutMs: effectiveWorkerTimeout });
+        workerEntry.error = cleanErr;
+        workerEntry.failureClass = error?.failureClass || classifyExecutionFailure(error);
         record.rounds.push({ round, worker: workerEntry, critic: null });
+        record.failureClass = workerEntry.failureClass;
         record.outcome = 'HARD_BLOCKER';
-        record.summary = `第 ${round} 轮 Worker（${providers.worker}）执行失败：${error.message}`;
+        record.summary = `第 ${round} 轮${cleanErr}`;
         return finalizeRecord();
       }
 
       // Optional external read-only machine evidence check before Critic
       let rawEvidence = '';
+      let evidenceMarkdown = '';
       let hardVetoReason = '';
       if (typeof evidenceCollector === 'function') {
         try {
@@ -838,9 +1000,18 @@ export function createMissionLoop({
             if (typeof collected.hardVetoReason === 'string' && collected.hardVetoReason.trim()) {
               hardVetoReason = collected.hardVetoReason.trim();
             }
+            if (typeof collected.evidenceMarkdown === 'string' && collected.evidenceMarkdown.trim()) {
+              evidenceMarkdown = collected.evidenceMarkdown.trim();
+            }
+            if (typeof collected.inlineReportMarkdown === 'string' && collected.inlineReportMarkdown.trim()) {
+              record.inlineReportMarkdown = collected.inlineReportMarkdown.trim();
+            } else if (evidenceMarkdown) {
+              record.inlineReportMarkdown = evidenceMarkdown;
+            }
+            const { evidenceMarkdown: _em, inlineReportMarkdown: _im, ...restCollected } = collected;
             rawEvidence = typeof collected.text === 'string'
               ? collected.text
-              : JSON.stringify(collected, null, 2);
+              : JSON.stringify(restCollected, null, 2);
           }
         } catch (error) {
           rawEvidence = `[EVIDENCE_COLLECTOR_ERROR] ${error.message}`;
@@ -859,6 +1030,7 @@ export function createMissionLoop({
         falsifier: record.leadPlan.falsifier,
         workerReport: workerEntry.parsed,
         rawEvidence,
+        evidenceMarkdown,
       });
 
       const criticStart = now();
@@ -869,6 +1041,8 @@ export function createMissionLoop({
         verdict: 'ESCALATE',
         confidence: null,
         summary: '',
+        checklistResults: [],
+        fatalFlaws: [],
         findings: [],
         revisionInstructions: '',
         escalationOutcome: '',
@@ -883,7 +1057,7 @@ export function createMissionLoop({
           model: models.critic,
           prompt: criticPrompt,
           cwd: effectiveCwd,
-          timeoutMs: boundedTimeout,
+          timeoutMs: effectiveCriticTimeout,
         });
         const cOutput = typeof cRes === 'string' ? cRes : String(cRes?.output || '');
         criticEntry.realizedProvider = providers.critic;
@@ -903,16 +1077,41 @@ export function createMissionLoop({
           criticEntry.verdict = verdict;
           criticEntry.confidence = Number.isFinite(Number(parsedCritic.confidence)) ? Number(parsedCritic.confidence) : null;
           criticEntry.summary = String(parsedCritic.summary || '').trim();
+          criticEntry.checklistResults = Array.isArray(parsedCritic.checklistResults)
+            ? parsedCritic.checklistResults.filter((x) => x && typeof x === 'object').map((x) => ({
+              item: String(x.item || '').trim(),
+              status: String(x.status || 'UNVERIFIED').toUpperCase(),
+              note: String(x.note || '').trim(),
+            }))
+            : [];
+          criticEntry.fatalFlaws = Array.isArray(parsedCritic.fatalFlaws)
+            ? parsedCritic.fatalFlaws.map((f) => String(f || '').trim()).filter(Boolean)
+            : [];
           criticEntry.findings = Array.isArray(parsedCritic.findings) ? parsedCritic.findings.map((f) => String(f)) : [];
           criticEntry.revisionInstructions = String(parsedCritic.revisionInstructions || '').trim();
           criticEntry.escalationOutcome = String(parsedCritic.escalationOutcome || '').trim();
+
+          // Fail-closed checklist guard: Critic cannot sign AGREE if any checklist item is FAIL or fatalFlaws exist
+          const failedChecks = criticEntry.checklistResults.filter((c) => c.status === 'FAIL');
+          const claimed = String(workerEntry.parsed?.claimedVerdict || '').toUpperCase();
+          if (criticEntry.verdict === 'AGREE' && claimed !== 'DIES' && (failedChecks.length > 0 || criticEntry.fatalFlaws.length > 0)) {
+            criticEntry.verdict = round <= boundedRounds ? 'REVISE' : 'REJECT';
+            const reasonBits = [
+              ...failedChecks.map((c) => `未通过「${c.item}」：${c.note || 'FAIL'}`),
+              ...criticEntry.fatalFlaws,
+            ];
+            criticEntry.findings = [`[CHECKLIST_GUARD] 审稿清单存在未通过项，禁止签发 AGREE：${reasonBits.join('；')}`, ...criticEntry.findings];
+            criticEntry.revisionInstructions = criticEntry.revisionInstructions || `请逐项补齐未通过核查项：${reasonBits.join('；')}`;
+            criticEntry.summary = `审稿清单存在未通过硬项（自动拦截 AGREE）：${reasonBits[0] || criticEntry.summary}`;
+          }
         }
       } catch (error) {
         criticEntry.durationMs = Math.max(0, now() - criticStart);
         criticEntry.verdict = 'ESCALATE';
         criticEntry.escalationOutcome = 'HARD_BLOCKER';
-        criticEntry.error = error.message;
-        criticEntry.summary = `冷启动 Critic（${providers.critic}）执行失败（未静默降级）：${error.message}`;
+        const cleanCriticErr = formatExecutionError(error, { role: 'critic', provider: providers.critic, timeoutMs: effectiveCriticTimeout });
+        criticEntry.error = cleanCriticErr;
+        criticEntry.summary = `${cleanCriticErr}（未静默降级）`;
       }
 
       if (hardVetoReason && criticEntry.verdict === 'AGREE') {
@@ -990,32 +1189,38 @@ export function createMissionLoop({
 
       if (record.escalation.pushInbox) {
         const lastRound = record.rounds.at(-1);
+        const meta = OUTCOME_META[record.outcome] || { label: record.outcome };
         const summarizeForInbox = (raw, maxLen) => {
           const clean = String(raw || '').trim();
           if (!clean) return '';
-          // Strip raw diagnostic sub-tables when a full published Page already carries them.
           const cutHeading = record.page?.url ? clean.search(/\n###\s+/u) : -1;
-          const trimmed = (cutHeading > 80 ? clean.slice(0, cutHeading) : clean).trim();
-          if (trimmed.length <= maxLen) return trimmed;
-          return `${trimmed.slice(0, maxLen - 1).trimEnd()}…`;
+          const trimmed = sanitizePlainSummary(cutHeading > 80 ? clean.slice(0, cutHeading) : clean, maxLen);
+          return trimmed;
         };
+        const decisionLine = sanitizePlainSummary(record.leadPlan?.decisionNeeded || '', 260);
+        const topicSuffix = record.leadPlan?.topic && record.leadPlan.topic !== record.title
+          ? ` · ${record.leadPlan.topic}`
+          : '';
         const inboxSummary = [
-          `【终态】${record.outcome}（内部互审 ${record.rounds.length} 轮 · Lead:${providers.lead} / Worker:${providers.worker} / Critic:${providers.critic}）`,
-          record.leadPlan?.hypothesis ? `【假设】${record.leadPlan.hypothesis}` : '',
-          `【结论】${summarizeForInbox(record.summary, record.page?.url ? 680 : 1400)}`,
-          lastRound?.critic?.summary ? `【异构 Critic】${lastRound.critic.verdict} — ${summarizeForInbox(lastRound.critic.summary, 320)}` : '',
+          `**${meta.label}**：${summarizeForInbox(record.summary, record.page?.url ? 420 : 900)}`,
+          record.leadPlan?.executiveSummary && record.leadPlan.executiveSummary !== record.summary
+            ? `- **主管判断**：${sanitizePlainSummary(record.leadPlan.executiveSummary, 220)}`
+            : (record.leadPlan?.hypothesis ? `- **核心假设**：${sanitizePlainSummary(record.leadPlan.hypothesis, 220)}` : ''),
+          lastRound?.critic?.summary
+            ? `- **异构审稿**：${lastRound.critic.verdict} — ${summarizeForInbox(lastRound.critic.summary, 240)}`
+            : '',
+          decisionLine ? `- **需要你拍板**：${decisionLine}` : '',
         ].filter(Boolean).join('\n');
-        const evidenceText = [
-          record.page?.url ? `报告页：${record.page.url}` : '',
-          ...(lastRound?.worker?.parsed?.artifacts || []).slice(0, 3),
-        ].filter(Boolean).join(' | ') || `Mission ${record.id}`;
+        const evidenceText = record.page?.url
+          ? `完整简报：${record.page.url}`
+          : ((lastRound?.worker?.parsed?.artifacts || []).slice(0, 2).join(' | ') || `Mission ${record.id}`);
 
         const resolvedDedupeKey = typeof dedupeKey === 'function'
           ? String(dedupeKey(record) || '').trim() || `mission:${record.id}`
           : (dedupeKey || `mission:${record.id}`);
         const proposalInput = {
           kind: 'finding',
-          title: `[${record.outcome}] ${record.title}`.slice(0, 250),
+          title: `[${record.outcome}] ${record.title}${topicSuffix}`.slice(0, 250),
           summary: inboxSummary.slice(0, 3800),
           evidence: evidenceText.slice(0, 3800),
           source,
