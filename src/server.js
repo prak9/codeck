@@ -593,6 +593,10 @@ app.get('/manifest.webmanifest', (_req, res) => res.sendFile(path.join(publicDir
 app.get('/app-icon.png', (_req, res) => res.sendFile(path.join(publicDir, 'app-icon.png')));
 mountMobilePublicRoutes(app, mobileReleases);
 app.use(requireWebSession);
+app.get('/sw.js', (_req, res) => {
+  res.set('Cache-Control', 'no-cache');
+  res.sendFile(path.join(publicDir, 'sw.js'));
+});
 app.use('/vendor', express.static(path.join(dirname, '../node_modules/@xterm/xterm/css')));
 app.use('/vendor/xterm', express.static(path.join(dirname, '../node_modules/@xterm/xterm/lib')));
 app.use('/vendor/fit', express.static(path.join(dirname, '../node_modules/@xterm/addon-fit/lib')));

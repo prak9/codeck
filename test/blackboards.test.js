@@ -227,8 +227,8 @@ test('Pages UI bundles Project Blackboard tab and stylesheet cleanly', async () 
   assert.match(wsJs, /复制交接锚点/);
   assert.match(wsJs, /对抗 Review/);
   assert.match(wsCss, /\.ws-bb-workspace/);
-  assert.match(indexHtml, /workstation\.css\?v=20/);
-  assert.match(remoteHtml, /workstation\.css\?v=20/);
+  assert.match(indexHtml, /workstation\.css\?v=21/);
+  assert.match(remoteHtml, /workstation\.css\?v=21/);
 });
 
 test('Project Blackboard fair quota prevents a huge docs directory from starving sibling journal/plan directories', async (t) => {

@@ -40,6 +40,8 @@ import { agentOutputText, visibleOutput, writeAgentOutputToClipboard } from './r
 import { currentCommandOutput, setCommandOutput, normalizeSessionCommandOutput, parseModelCommandOutput, parseSkillsCommandOutput } from './remote-command-output.js?v=7';
 import { transcriptNearLatest, transcriptNeedsLatestButton } from './remote-scroll.js?v=1';
 import { resolveViewportGeometry } from './remote-viewport.js?v=1';
+import { bindMobileDrawerGestures, bindBottomSheetGestures } from './mobile-gestures.js?v=1';
+import { sanitizeOfflineActionUrl } from './sw-policy.js?v=1';
 import { createSpeechInput, mergeSpeechDraft } from './remote-speech.js?v=7';
 import { chooseStopScope } from './session-stop.js?v=1';
 import { autonomyDisplayText, AUTONOMY_PROGRESS_PROMPT, AUTONOMY_PLANNING_PROMPT } from './remote-autonomy.js?v=30';
@@ -251,11 +253,34 @@ function applyTheme(theme, { persist = false } = {}) {
   if (persist) localStorage.setItem('codeck-remote-theme', selected);
 }
 
+function syncReconnectStrip(status, message) {
+  const strip = $('#connectionBanner');
+  const textEl = $('#connectionBannerText');
+  if (!strip || !textEl) return;
+  if (status === 'online') {
+    state.hasConnectedOnce = true;
+    strip.hidden = true;
+    strip.classList.remove('problem');
+    return;
+  }
+  const offline = navigator.onLine === false;
+  if (!state.hasConnectedOnce && !offline) {
+    strip.hidden = true;
+    return;
+  }
+  strip.hidden = false;
+  strip.classList.toggle('problem', status === 'problem' || offline);
+  const dot = strip.querySelector('.connection-dot');
+  if (dot) dot.className = `connection-dot ${status === 'problem' || offline ? 'problem' : 'busy'}`;
+  textEl.textContent = offline ? '网络已断开，等待恢复后自动重连…' : (message || '正在重新连接服务器…');
+}
+
 function setConnectionStatus(status, message) {
   state.connected = status === 'online';
   const dot = $('#drawerConnectionDot');
   dot.className = `connection-dot ${status === 'online' ? 'online' : status === 'problem' ? 'problem' : 'busy'}`;
   $('#drawerConnectionText').textContent = message;
+  syncReconnectStrip(status, message);
   renderComposerState();
 }
 
@@ -3240,6 +3265,8 @@ function openSettings() {
   $('#settingsReplyFormat').value = state.replyFormat;
   $('#settingsProvider').value = preferredNewSessionProvider();
   $('#cwdInput').value = state.cwd || state.defaultCwd;
+  const offlineVpnInput = $('#offlineVpnUrlInput');
+  if (offlineVpnInput) offlineVpnInput.value = localStorage.getItem('codeck-offline-vpn-url') || '';
   $('#settingsError').textContent = '';
   const sessionName = state.thread?.tmux?.name || '';
   const handoffButton = $('#handoffSessionButton');
@@ -3728,6 +3755,17 @@ $('#settingsForm').addEventListener('submit', (event) => {
     $('#settingsError').textContent = '请输入服务器上的绝对路径';
     return;
   }
+  const offlineVpnRaw = $('#offlineVpnUrlInput')?.value?.trim() || '';
+  if (offlineVpnRaw) {
+    const safeVpn = sanitizeOfflineActionUrl(offlineVpnRaw);
+    if (!safeVpn) {
+      $('#settingsError').textContent = '离线跳转链接仅支持 shortcuts://、alivpn://、shadowrocket://、wireguard:// 或 http(s)://';
+      return;
+    }
+    localStorage.setItem('codeck-offline-vpn-url', safeVpn);
+  } else {
+    localStorage.removeItem('codeck-offline-vpn-url');
+  }
   const provider = $('#settingsProvider').value;
   state.cwd = cwd;
   localStorage.setItem('codeck-remote-provider', provider);
@@ -3799,6 +3837,44 @@ document.addEventListener('visibilitychange', () => {
     refreshActiveThread({ force: true }).catch(() => {});
   }
 });
+window.addEventListener('online', () => {
+  syncReconnectStrip('busy', '网络已恢复，正在重连…');
+  if (state.token && !state.socket) connectSocket();
+  else if (state.connected) {
+    loadThreads({ quiet: true }).catch(() => {});
+    refreshActiveThread({ force: true }).catch(() => {});
+  }
+});
+window.addEventListener('offline', () => {
+  syncReconnectStrip('problem', '网络已断开，等待恢复后自动重连…');
+});
+window.addEventListener('pageshow', (event) => {
+  if (!event.persisted) return;
+  if (state.token && !state.socket) connectSocket();
+  else if (state.connected) {
+    loadThreads({ quiet: true }).catch(() => {});
+    refreshActiveThread({ force: true }).catch(() => {});
+  }
+});
+bindMobileDrawerGestures({
+  drawer: $('#threadDrawer'),
+  scrim: $('#drawerScrim'),
+  isMobile: isMobileDrawerViewport,
+  isOpen: () => $('#threadDrawer').classList.contains('open'),
+  onOpen: openDrawer,
+  onClose: closeDrawer,
+  getActivePanel: () => document.querySelector('.station-panel:not([hidden])'),
+  onPanelBack: () => {
+    const panel = document.querySelector('.station-panel:not([hidden])');
+    const backBtn = panel?.querySelector('.station-heading .station-actions button:last-child');
+    if (backBtn) backBtn.click();
+    else history.back();
+  },
+});
+bindBottomSheetGestures({ isMobile: isMobileDrawerViewport });
+if ('serviceWorker' in navigator && location.protocol === 'https:') {
+  navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' }).catch(() => {});
+}
 window.visualViewport?.addEventListener('resize', syncViewportHeight);
 window.visualViewport?.addEventListener('scroll', syncViewportHeight);
 window.addEventListener('resize', syncViewportHeight);
