@@ -1,6 +1,7 @@
 import { reconcileChildOrder } from './keyed-children.js?v=1';
 import { renderAutomations, workstationRunLabel } from './workstation-automations.js?v=4';
 import { renderInbox } from './workstation-inbox.js?v=10';
+import { safeInboxUrl } from './inbox-format.js?v=2';
 
 const base = '/api/workstation';
 const statuses = { planned: '待开始', active: '进行中', delivered: '已交付', stopped: '已停止' };
@@ -511,9 +512,9 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
     }
     if (out.evidence?.limitations?.length) card.append(el('p', '未验证：' + out.evidence.limitations.join('、')));
     const linkTo = (label, url) => {
-      const urlObject = new URL(url, location.origin);
-      if (!['http:', 'https:'].includes(urlObject.protocol)) throw new Error('链接格式无效。');
-      const a = el('a', label); a.href = urlObject.href; a.target = '_blank'; a.rel = 'noopener noreferrer'; return a;
+      const normalized = safeInboxUrl(url);
+      if (!normalized) throw new Error('链接格式无效。');
+      const a = el('a', label); a.href = normalized; a.target = '_blank'; a.rel = 'noopener noreferrer'; return a;
     };
     if (out.url) card.append(linkTo('打开来源链接', out.url));
     else card.append(action('下载此版本', async control => {

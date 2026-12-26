@@ -25,11 +25,32 @@ function text(value, label, max = 256) {
   if (typeof value !== 'string' || !value.trim() || value.length > max) throw fail(`${label}格式无效`);
   return value.trim();
 }
+function relativizeCodeckUrl(value) {
+  if (typeof value !== 'string') return value;
+  const trimmed = value.trim();
+  if (!trimmed || /[\s\\]/u.test(trimmed)) return trimmed;
+  if (/^\/(?:pages|blackboards)\/[a-zA-Z0-9._-]+(?:\/|[?#]|$)/u.test(trimmed)) return trimmed;
+  if (!/^https?:\/\//iu.test(trimmed)) return trimmed;
+  try {
+    const parsed = new URL(trimmed);
+    if (/^\/(?:pages|blackboards)\/[a-zA-Z0-9._-]+(?:\/|$)/u.test(parsed.pathname)) {
+      const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/gu, '');
+      const localHost = host === 'localhost' || host === '::1'
+        || /^(?:127\.|10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[0-1])\.|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/u.test(host)
+        || /\.(?:local|lan|internal|home\.arpa)$/u.test(host)
+        || /^\/pages\/source-[a-f0-9]{16,}(?:\/|$)/u.test(parsed.pathname);
+      if (localHost) return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+    }
+  } catch {}
+  return trimmed;
+}
+
 function safeUrl(value) {
-  if (/^\/pages\/[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/u.test(value)) return value;
+  if (/[\s\\]/u.test(value)) throw fail('仅支持不含凭据的 HTTPS 地址或站内页面路径');
+  if (/^\/(?:pages|blackboards)\/[a-zA-Z0-9._-]+(?:\/|[?#]|$)/u.test(value)) return value;
   let url; try { url = new URL(value); } catch { throw fail('请提供完整的 HTTPS 地址'); }
-  if (url.protocol !== 'https:' || url.username || url.password || /[\s\\]/u.test(value)) throw fail('仅支持不含凭据的 HTTPS 地址');
-  return url.href;
+  if (url.protocol !== 'https:' || url.username || url.password) throw fail('仅支持不含凭据的 HTTPS 地址');
+  return relativizeCodeckUrl(url.href);
 }
 
 export function createWorkfiles(directory, { uploadRoot } = {}) {
@@ -45,8 +66,13 @@ export function createWorkfiles(directory, { uploadRoot } = {}) {
     finally { await fs.rm(temporary, { force: true }); }
   }
   async function list(session) {
-    try { return JSON.parse(await fs.readFile(fileFor(session), 'utf8')).items; }
-    catch (error) { if (error.code === 'ENOENT') return []; throw error; }
+    try {
+      const items = JSON.parse(await fs.readFile(fileFor(session), 'utf8')).items;
+      return items.map(item => ({
+        ...item,
+        versions: (item.versions || []).map(v => (v.url ? { ...v, url: relativizeCodeckUrl(v.url) } : v)),
+      }));
+    } catch (error) { if (error.code === 'ENOENT') return []; throw error; }
   }
   function put(session, value) {
     const scope = workfileIdentity(session);

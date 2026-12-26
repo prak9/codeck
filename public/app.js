@@ -1,8 +1,8 @@
-import { bindWorkfiles, uploadWorkContext } from './workfiles.js?v=3';
+import { bindWorkfiles, uploadWorkContext } from './workfiles.js?v=4';
 import { renderSessionProgress } from './session-progress.js?v=2';
 import { bindHistorySearch } from './history-search.js?v=2';
 import { bindAlwaysOnPanel } from './always-on-panel.js?v=4';
-import { bindWorkstation, workstationTarget } from './workstation.js?v=33';
+import { bindWorkstation, workstationTarget } from './workstation.js?v=34';
 import { sessionExecutionState, executionLabel, checkpointLabel } from './execution-status.js?v=3';
 import { createTerminalStream } from './terminal-stream.js?v=1';
 import { bindMobileScroll } from './mobile-scroll.js?v=1';

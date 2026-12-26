@@ -121,13 +121,15 @@ test('documented CLI journey uses authenticated HTTPS/AgentHub and publishes a s
   const file = path.join(directory, 'report.html'); await fs.writeFile(file, '<h1>report</h1>');
   const evidenceFile = path.join(directory, 'evidence.json'); await fs.writeFile(evidenceFile, JSON.stringify({ version: 'v1', summary: 'verified fixture', checks: [{ method: 'browser', result: 'passed' }], limitations: ['not real device'] }));
   const a = await cli('page', 'publish', file, '--title', '报告', '--source-key', '/project:report', '--session', 'fixture', '--revision', 'v1', '--evidence', evidenceFile);
+  assert.equal(a.url, `/pages/${a.id}`);
   assert.equal((await pages.get(a.id)).evidence.version, 'v1');
   await fs.writeFile(file, '<h1>updated</h1>');
   const b = await cli('page', 'publish', file, '--title', '报告', '--source-key', '/project:report', '--revision', 'v2', '--layout', 'report');
+  assert.equal(b.url, `/pages/${b.id}`);
   assert.match((await pages.get(b.id)).html, /<title>报告<\/title>/);
   assert.equal(a.id, b.id); assert.notEqual(a.contentHash, b.contentHash);
   assert.equal((await cli('page', 'list')).pages.length, 1);
-  const shared = await cli('page', 'share', a.id); assert.match(shared.url, /\?share=/);
+  const shared = await cli('page', 'share', a.id); assert.match(shared.url, /^\/pages\/[^?]+\?share=/);
   assert.equal((await cli('page', 'revoke', a.id)).revoked, true);
 });
 
@@ -194,6 +196,18 @@ test('unified CLI provides progressive domain help, routes consolidated subcomma
     'GET /api/council',
     'GET /api/history/context/r1',
   ]);
+
+  // Verify page-producing CLI actions never hardcode connection.url LAN origin onto /pages/* paths.
+  const conn = { url: 'https://192.168.1.16:3392' };
+  const fakePageReq = async (_c, endpoint) => {
+    if (endpoint === '/api/council') return { id: 'c1', page: { url: '/pages/source-c1' } };
+    if (endpoint === '/api/missions') return { id: 'm1', page: { url: 'https://192.168.1.16:3392/pages/source-m1' } };
+    if (endpoint.endsWith('/review')) return { blackboardId: 'bb1', page: { url: '/pages/source-r1' } };
+    return { ok: true };
+  };
+  assert.equal((await runCodeck(['council', 'run', '--title', 't', '--prompt', 'p', '--publish'], conn, { request: fakePageReq })).page.url, '/pages/source-c1');
+  assert.equal((await runCodeck(['mission', 'run', '--title', 't', '--prompt', 'p'], conn, { request: fakePageReq })).page.url, '/pages/source-m1');
+  assert.equal((await runCodeck(['bb', 'review', 'bb1', '--publish'], conn, { request: fakePageReq })).page.url, '/pages/source-r1');
 
   // 3. Subprocess CLI progressive help & `codeck mission pack list` work cleanly without client.json
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'codeck-cli-packs-'));

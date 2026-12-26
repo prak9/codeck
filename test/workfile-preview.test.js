@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { workfileFormat, readPreviewText } from '../public/workfile-preview.js';
+import { workfileFormat, readPreviewText, normalizeWorkfileUrl } from '../public/workfile-preview.js';
+import { normalizeReplyHref } from '../public/remote-markdown.js';
+import { renderMarkdownDocument } from '../src/page-markdown.js';
 
 test('preview types keep HTML inert and unsupported binaries downloadable', () => {
   assert.equal(workfileFormat('report.MD'), 'markdown');
@@ -8,6 +10,32 @@ test('preview types keep HTML inert and unsupported binaries downloadable', () =
   assert.equal(workfileFormat('filing.pdf'), 'pdf');
   assert.equal(workfileFormat('untrusted.html'), 'text');
   assert.equal(workfileFormat('model.bin'), 'download');
+});
+
+test('Codeck page and blackboard links stay relative across chat markdown, workfiles, and rendered pages', () => {
+  assert.equal(normalizeReplyHref('/pages/source-b69574ede57d13e46282a4278ff28dc7'), '/pages/source-b69574ede57d13e46282a4278ff28dc7');
+  assert.equal(normalizeReplyHref('/blackboards/bb-1/doc/README.md'), '/blackboards/bb-1/doc/README.md');
+  assert.equal(
+    normalizeReplyHref('https://192.168.1.16:3392/pages/source-b69574ede57d13e46282a4278ff28dc7?rev=1#sec-1'),
+    '/pages/source-b69574ede57d13e46282a4278ff28dc7?rev=1#sec-1',
+  );
+  assert.equal(normalizeReplyHref('https://github.com/pages/getting-started'), 'https://github.com/pages/getting-started');
+  assert.equal(normalizeReplyHref('mailto:test@example.com'), 'mailto:test@example.com');
+  assert.equal(normalizeReplyHref('javascript:alert(1)'), '');
+  assert.equal(normalizeReplyHref('/api/sessions'), '');
+
+  assert.equal(
+    normalizeWorkfileUrl('https://192.168.1.16:3392/pages/source-b69574ede57d13e46282a4278ff28dc7'),
+    '/pages/source-b69574ede57d13e46282a4278ff28dc7',
+  );
+  assert.equal(normalizeWorkfileUrl('https://example.com/pages/docs'), 'https://example.com/pages/docs');
+
+  const html = renderMarkdownDocument({
+    title: '测试报告',
+    markdown: '见 [完整报告](https://192.168.1.16:3392/pages/source-b69574ede57d13e46282a4278ff28dc7) 与 [外链](https://github.com/pages/guide)',
+  });
+  assert.match(html, /href="\/pages\/source-b69574ede57d13e46282a4278ff28dc7"/);
+  assert.match(html, /href="https:\/\/github\.com\/pages\/guide"/);
 });
 
 test('text preview is bounded, cancels excess bytes, and never emits a partial UTF-8 character', async () => {

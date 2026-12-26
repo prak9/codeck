@@ -222,6 +222,36 @@ export function clientRequest(connection, endpoint, method = 'GET', body, { time
   });
 }
 
+const CODECK_SITE_PATH_RE = /^\/(?:pages|blackboards)\/[a-zA-Z0-9._-]+(?:\/|$)/u;
+const CODECK_SOURCE_PAGE_RE = /^\/pages\/source-[a-f0-9]{16,}(?:\/|$)/u;
+
+function toRelativeCodeckUrl(value) {
+  if (typeof value !== 'string') return value;
+  const trimmed = value.trim();
+  if (!trimmed) return trimmed;
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) return trimmed;
+  try {
+    const parsed = new URL(trimmed);
+    if (['http:', 'https:'].includes(parsed.protocol) && CODECK_SITE_PATH_RE.test(parsed.pathname)) {
+      const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/gu, '');
+      const localHost = host === 'localhost' || host === '::1'
+        || /^(?:127\.|10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[0-1])\.|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/u.test(host)
+        || /\.(?:local|lan|internal|home\.arpa)$/u.test(host)
+        || CODECK_SOURCE_PAGE_RE.test(parsed.pathname);
+      if (localHost) return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+    }
+  } catch {}
+  return trimmed;
+}
+
+function normalizePageResultUrl(result) {
+  if (!result || typeof result !== 'object') return result;
+  if (result.page?.url) {
+    return { ...result, page: { ...result.page, url: toRelativeCodeckUrl(result.page.url) } };
+  }
+  return result;
+}
+
 export async function runCodeck(argv, connection, { request = clientRequest, rpc = sessionRpc } = {}) {
   const cleaned = normalizeCliArgv(argv.filter(a => a !== '--json'));
   let [area, action, ...args] = cleaned;
@@ -296,7 +326,7 @@ export async function runCodeck(argv, connection, { request = clientRequest, rpc
         ...(options.folder ? { folder: options.folder } : {}),
         ...(Number.isFinite(timeoutMs) ? { timeoutMs } : {}),
       });
-      return result.page?.url ? { ...result, page: { ...result.page, url: new URL(result.page.url, connection.url).href } } : result;
+      return normalizePageResultUrl(result);
     }
     throw new Error('未知 council 命令');
   }
@@ -331,7 +361,7 @@ export async function runCodeck(argv, connection, { request = clientRequest, rpc
         ...(Number.isFinite(timeoutMs) ? { timeoutMs } : {}),
         ...(options['dry-run'] ? { dryRun: true } : {}),
       });
-      return result.page?.url ? { ...result, page: { ...result.page, url: new URL(result.page.url, connection.url).href } } : result;
+      return normalizePageResultUrl(result);
     }
     throw new Error('未知 mission 命令');
   }
@@ -561,7 +591,7 @@ export async function runCodeck(argv, connection, { request = clientRequest, rpc
       };
       const result = options.id ? await call(`/api/pages/${encodeURIComponent(options.id)}`, 'PUT', body)
         : await call('/api/pages/publish', 'POST', body);
-      return { ...result, url: new URL(result.url, connection.url).href };
+      return result.url ? { ...result, url: toRelativeCodeckUrl(result.url) } : result;
     }
     if (action === 'delete') {
       if (!name) throw new Error('请指定要删除的页面 ID');
@@ -582,7 +612,7 @@ export async function runCodeck(argv, connection, { request = clientRequest, rpc
       action === 'share' ? 'POST' : 'DELETE',
       action === 'share' && options.ttl ? { ttl: options.ttl } : undefined,
     );
-    return result.url ? { ...result, url: new URL(result.url, connection.url).href } : { revoked: true, id: name };
+    return result.url ? { ...result, url: toRelativeCodeckUrl(result.url) } : { revoked: true, id: name };
   }
   if (area === 'clipboard') {
     if (action === 'list') return call('/api/clipboards');
@@ -700,7 +730,7 @@ export async function runCodeck(argv, connection, { request = clientRequest, rpc
         ...(options.folder ? { folder: options.folder } : {}),
         timeoutMs,
       }, { timeoutMs: timeoutMs + 15_000 });
-      return result.page?.url ? { ...result, page: { ...result.page, url: new URL(result.page.url, connection.url).href } } : result;
+      return normalizePageResultUrl(result);
     }
     if (action === 'dispatch') {
       if (!options.session) throw new Error('派发黑板任务需指定 --session 目标会话名');

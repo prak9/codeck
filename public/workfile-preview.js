@@ -1,3 +1,26 @@
+export function normalizeWorkfileUrl(raw) {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed || /[\s\\]/u.test(trimmed)) return '';
+  if (/^\/(?:pages|blackboards)\/[a-zA-Z0-9._-]+(?:\/|[?#]|$)/u.test(trimmed)) return trimmed;
+  if (!/^https?:\/\//i.test(trimmed)) return trimmed;
+  try {
+    const parsed = new URL(trimmed);
+    if (/^\/(?:pages|blackboards)\/[a-zA-Z0-9._-]+(?:\/|$)/u.test(parsed.pathname)) {
+      const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/gu, '');
+      const localHost = host === 'localhost' || host === '::1'
+        || /^(?:127\.|10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[0-1])\.|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/u.test(host)
+        || /\.(?:local|lan|internal|home\.arpa)$/u.test(host)
+        || (typeof globalThis.location?.origin === 'string' && parsed.origin === globalThis.location.origin)
+        || /^\/pages\/source-[a-f0-9]{16,}(?:\/|$)/u.test(parsed.pathname);
+      if (localHost) return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+    }
+    return parsed.href;
+  } catch {
+    return trimmed;
+  }
+}
+
 export function workfileFormat(name = '') {
   const extension = name.split('.').at(-1).toLowerCase();
   if (['md', 'markdown'].includes(extension)) return 'markdown';
@@ -41,9 +64,11 @@ function inline(host, text) {
       if (labelEnd < 0) { plain += text.slice(offset); break; }
       end = text.indexOf(')', labelEnd + 2);
       if (end < 0) { plain += text.slice(offset); break; }
-      let url; try { url = new URL(text.slice(labelEnd + 2, end), location.href); } catch { /* Invalid links remain text. */ }
+      const rawHref = normalizeWorkfileUrl(text.slice(labelEnd + 2, end));
+      let url; try { url = new URL(rawHref, location.href); } catch { /* Invalid links remain text. */ }
       if (url && ['https:', 'http:'].includes(url.protocol)) {
-        node = document.createElement('a'); node.textContent = text.slice(offset + 1, labelEnd); node.href = url.href;
+        node = document.createElement('a'); node.textContent = text.slice(offset + 1, labelEnd);
+        node.href = rawHref.startsWith('/') ? rawHref : url.href;
         node.target = '_blank'; node.rel = 'noopener noreferrer';
       } else node = document.createTextNode(text.slice(offset, end + 1));
       end++;

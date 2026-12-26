@@ -8,6 +8,31 @@ markdown.renderer.rules.image = (tokens, index) => {
   return `<span data-image-src="${escape(token.attrGet('src'))}">${escape(token.content)}</span>`;
 };
 
+export function normalizeReplyHref(raw) {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed || /[\s\\]/u.test(trimmed)) return '';
+  if (/^\/(?:pages|blackboards)\/[a-zA-Z0-9._-]+(?:\/|[?#]|$)/u.test(trimmed)) return trimmed;
+  if (/^mailto:/i.test(trimmed)) return trimmed;
+  if (!/^https?:\/\//i.test(trimmed)) return '';
+  try {
+    const parsed = new URL(trimmed);
+    if (!['http:', 'https:'].includes(parsed.protocol)) return '';
+    if (/^\/(?:pages|blackboards)\/[a-zA-Z0-9._-]+(?:\/|$)/u.test(parsed.pathname)) {
+      const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/gu, '');
+      const localHost = host === 'localhost' || host === '::1'
+        || /^(?:127\.|10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[0-1])\.|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/u.test(host)
+        || /\.(?:local|lan|internal|home\.arpa)$/u.test(host)
+        || (typeof globalThis.location?.origin === 'string' && parsed.origin === globalThis.location.origin)
+        || /^\/pages\/source-[a-f0-9]{16,}(?:\/|$)/u.test(parsed.pathname);
+      if (localHost) return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+    }
+    return parsed.href;
+  } catch {
+    return '';
+  }
+}
+
 export function renderReplyMarkdown(node, text, images, makeFigure) {
   node.innerHTML = markdown.render(text);
   const links = [...node.querySelectorAll('a, [data-image-src]')];
@@ -29,7 +54,9 @@ export function renderReplyMarkdown(node, text, images, makeFigure) {
   }
   for (const link of links) {
     if (!node.contains(link)) continue;
-    if (link.tagName === 'A' && /^(?:https?:\/\/|mailto:)/i.test(link.getAttribute('href'))) {
+    const safeHref = link.tagName === 'A' ? normalizeReplyHref(link.getAttribute('href') || '') : '';
+    if (safeHref) {
+      link.setAttribute('href', safeHref);
       link.target = '_blank'; link.rel = 'noopener noreferrer';
     } else link.replaceWith(...link.childNodes);
   }

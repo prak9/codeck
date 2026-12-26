@@ -35,6 +35,20 @@ test('duplicate registration is idempotent; invalid links and escaped files are 
   const value = { key: 'filing', kind: 'source', title: '财报', url: 'https://example.com/report', date: '2026-11-15' };
   await Promise.all([f.store.put(f.session, value), f.store.put(f.session, value)]);
   assert.equal((await f.store.list(f.session))[0].versions.length, 1);
+  const pageRec = await f.store.put(f.session, {
+    key: 'report-page',
+    kind: 'result',
+    title: '投研报告',
+    url: 'https://192.168.1.16:3392/pages/source-b69574ede57d13e46282a4278ff28dc7?rev=1',
+  });
+  assert.equal(pageRec.versions[0].url, '/pages/source-b69574ede57d13e46282a4278ff28dc7?rev=1');
+  const relPageRec = await f.store.put(f.session, {
+    key: 'bb-doc',
+    kind: 'source',
+    title: '黑板文档',
+    url: '/blackboards/bb-1/doc/README.md',
+  });
+  assert.equal(relPageRec.versions[0].url, '/blackboards/bb-1/doc/README.md');
   for (const url of ['javascript:alert(1)', '//example.com', 'https://user:secret@example.com', '/api/sessions']) {
     await assert.rejects(f.store.put(f.session, { ...value, url }));
   }

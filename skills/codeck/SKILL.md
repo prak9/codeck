@@ -12,12 +12,12 @@ description: 通过本机 Codeck CLI 查询已有 Agent 会话、向指定会话
 - 查进展：`codeck session read NAME`。这是只读操作，不向 Agent 发送“继续”。历史尚未就绪时说明正在读取，不把空输出当作无任务。
 - 发任务：把完整文本写入文件，再用 `codeck session send NAME --file PROMPT.txt`。保留目标与边界，不追加自行扩大权限的提示。
 - 新会话：`codeck session create NAME --provider codex --cwd /project`。支持 codex、claude、qodercli、agy；agy 默认通过本机7890代理并自动批准，支持网页 Remote 对话，CLI 支持 session read 与 checkpoint，暂不支持 session send；创建后先查列表确认 Agent 身份就绪，再单独发送用户任务。已有同名会话不要覆盖。并行修改代码时可追加 `--worktree /absolute/new-path` 从当前 HEAD 建独立 checkout；未提交改动、依赖、配置和端口不自动复制或隔离。失败时保留工作区供核实，不自动删除。
-- 发布：`codeck page publish report.html --title '报告标题' --source-key '/project:reports/report.html' --session NAME --revision VERSION`。同一来源 key 持续更新同一链接；来源 key 应稳定、跨项目不冲突，不包含凭据。版本填实际代码版本或资料标识，不编造。也可以仅用 `--id ID` 更新固定页面，两种方式选一种。
+- 发布：`codeck page publish report.html --title '报告标题' --source-key '/project:reports/report.html' --session NAME --revision VERSION`。同一来源 key 持续更新同一链接；来源 key 应稳定、跨项目不冲突，不包含凭据。版本填实际代码版本或资料标识，不编造。也可以仅用 `--id ID` 更新固定页面，两种方式选一种。返回链接为站内相对路径 `/pages/<id>`；在对话回复、工作文件、黑板、便签和报告中引用 Codeck 页面一律使用站内相对路径 `/pages/<id>`，严禁写死局域网/本机 IP 与端口（如 `https://192.168.x.x:3392/pages/...`）。
 - **HTML 生成统一规范（`agent-html`）**：所有发布到 Codeck Pages 的页面统一遵循 `agent-html` 视觉与零 CDN 规范：
   - **常规报告、日报、复盘、设计文档（默认首选）**：直接写干净的 `.md` 源文件，执行 `codeck page publish brief.md --title '标题' --source-key '...'`（CLI 自动识别 `.md` 走 `layout: 'markdown'`，自动将文中引用的本地图片内联为 data URI，服务端确定性渲染为 `agent-html` 页面并保留原文供 `codeck page read ID` 读回；支持 `> [!WARNING]` 告警块、`metrics` 指标块、宽表滚动、≥3 个二级标题自动悬浮目录）。
   - **轻量 HTML 片段**：仍可用 `--layout report` 发布（参考 [报告正文示例](references/report-body.html)）。
   - **强交互专用页面**（PR Diff 审查台、日志 Inspector、拖拽 Kanban、实时过滤大盘）：基于 `agent-html` 七大母版生成完整单文件 HTML，经 `node ~/.gemini/config/skills/agent-html/scripts/validate.mjs <file.html>` 校验后发布。
-- 分享：`codeck page share ID [--ttl 24h|7d|30d]` 返回免登录安全分享链接（默认 7 天过期，所有目录内页面均支持）；再次调用会更换链接并使旧链接失效。`codeck page revoke ID` 撤销。默认发布不等于开启分享；向用户返回可访问的页面链接。
+- 分享：`codeck page share ID [--ttl 24h|7d|30d]` 返回免登录安全分享相对路径（`/pages/<id>?share=...`，默认 7 天过期，所有目录内页面均支持）；再次调用会更换链接并使旧链接失效。`codeck page revoke ID` 撤销。默认发布不等于开启分享；向用户返回站内相对路径（或由当前浏览器域名解析）。
 
 在 Codeck 会话中处理研究、分析或交付任务时，主动维护工作文件，不等用户再提醒：使用了影响结论的关键来源后登记为 source；正式报告、图表、数据表或可下载文件交付前登记为 result；修改已交付成果后沿用原 key 登记新版本。只记录本任务实际使用和交付的内容，不收集每次检索、工具日志或临时草稿。已关联 session 的发布页会自动进入成果，不重复登记同一页面。
 

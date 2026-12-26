@@ -1,15 +1,15 @@
-import { bindWorkfiles, uploadWorkContext } from './workfiles.js?v=3';
+import { bindWorkfiles, uploadWorkContext } from './workfiles.js?v=4';
 import { renderSessionProgress } from './session-progress.js?v=2';
 import { bindHistorySearch } from './history-search.js?v=2';
 import { bindAlwaysOnPanel } from './always-on-panel.js?v=4';
-import { bindWorkstation, sameWorkstationTarget, workstationTarget } from './workstation.js?v=33';
+import { bindWorkstation, sameWorkstationTarget, workstationTarget } from './workstation.js?v=34';
 import { turnStatusLabel, executionLabel, checkpointLabel } from './execution-status.js?v=3';
 import { filterSessionNames } from './session-search.js?v=1';
 import { CONTINUE_PROMPT } from './continue-prompt.js?v=3';
 import { bindTerminalHeartbeat } from './terminal-heartbeat.js?v=2';
 import { clipboardFiles } from './clipboard-files.js?v=1';
 import { createRemoteImages } from './remote-images.js?v=2';
-import { renderReplyMarkdown } from './remote-markdown.js?v=1';
+import { renderReplyMarkdown } from './remote-markdown.js?v=2';
 import {
   agentActivityText,
   applyAcceptedUserMessage,

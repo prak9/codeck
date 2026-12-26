@@ -1,4 +1,4 @@
-import { workfileFormat, readPreviewText, renderWorkfileMarkdown } from './workfile-preview.js?v=1';
+import { workfileFormat, readPreviewText, renderWorkfileMarkdown, normalizeWorkfileUrl } from './workfile-preview.js?v=2';
 
 const el = (tag, text, className) => {
   const node = document.createElement(tag);
@@ -82,15 +82,16 @@ export function bindWorkfiles({ button, token, getTarget, enabled = () => true, 
       for (const record of records) {
         const item = el('article'), version = record.versions.at(-1); item.dataset.recordId = record.id;
         item.append(el('h3', record.title));
+        const versionUrl = version.url ? normalizeWorkfileUrl(version.url) : '';
         let origin = version.sourcePath || version.fileName || '发布页面';
-        if (version.url?.startsWith('https://')) origin = new URL(version.url).hostname;
+        if (versionUrl.startsWith('https://')) origin = new URL(versionUrl).hostname;
         const date = version.date ? `资料日期 ${version.date}` : `登记于 ${new Date(version.at).toLocaleString('zh-CN', { hour12: false })}`;
         item.append(el('p', `${origin} · ${date}${version.revision ? ` · ${version.revision}` : ''}`));
         if (tab === 'result') item.append(el('p', version.evidence ? '已附验证记录 · 以记录范围为准' : '未附验证记录'));
         if (version.sourceState === 'changed' || version.sourceState === 'missing') item.append(el('p', version.sourceState === 'changed'
           ? '原文件有更新迹象 · 当前为登记快照' : '原文件已不存在 · 快照仍可用', 'workfiles-version-notice'));
         const actions = el('div', null, 'workfiles-actions');
-        const href = v => v.url || v.downloadUrl;
+        const href = v => (v.url ? normalizeWorkfileUrl(v.url) : v.downloadUrl);
         if (!version.url) {
           const open = el('button', '预览'); open.type = 'button'; open.onclick = () => openPreview(record, version, open); actions.append(open);
         }
