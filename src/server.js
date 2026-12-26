@@ -929,6 +929,16 @@ const workstationInbox = createWorkstationInbox({
   send: ({ target, text, commandId }) => sessionRpc({ url: `https://127.0.0.1:${port}`, token: accessToken, ca: String(tls.cert) },
     { type: 'sendSessionMessage', ...target, text, commandId }),
   create: async task => { const result = await createTelegramTask(task); await invalidateSessionSnapshots(); return result; },
+  clearCheckpoint: async (session) => {
+    const current = checkpoints.get(session);
+    if (!current || current.stale || !current.progress?.needsUser) return false;
+    await checkpoints.set(session, {
+      text: current.text || current.progress.current || current.progress.goal || '已处理待确认事项',
+      progress: { ...current.progress, needsUser: '' },
+    });
+    await invalidateSessionSnapshots();
+    return true;
+  },
 });
 
 mountWorkstationRoutes(workstationRouter, { store: workstation, workfiles, sessions: listSessions, ownerOnly, base: '',

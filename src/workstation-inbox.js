@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import path from 'node:path';
 import { resolveSessionDirectory, validateSessionName } from './tmux.js';
 import { workstationError, workstationTargetMatches } from './workstation-store.js';
@@ -87,6 +88,7 @@ export function createWorkstationInbox({
   interactions,
   send,
   create,
+  clearCheckpoint = null,
   resolveDir = resolveSessionDirectory,
   now = Date.now,
 }) {
@@ -612,7 +614,7 @@ export function createWorkstationInbox({
         text: cp.progress.needsUser,
         target,
         anchor: cp.progress.sourceTurnId ? `turn:${cp.progress.sourceTurnId}` : '',
-        actionable: false,
+        actionable: Boolean(clearCheckpoint || send),
       });
     }
 
@@ -675,11 +677,15 @@ export function createWorkstationInbox({
         evidence: '',
         recommendedAction: item.kind === 'approval'
           ? { id: 'accept', label: '允许执行', reason: '阻塞中的会话权限请求' }
-          : (item.options?.length ? { id: item.options[0], label: item.options[0], reason: '首个候选选项' } : { id: 'open', label: '打开原会话', reason: '需完整上下文作答' }),
+          : item.kind === 'note'
+            ? { id: 'approve', label: '批准执行', reason: '会话请示待拍板' }
+            : (item.options?.length ? { id: item.options[0], label: item.options[0], reason: '首个候选选项' } : { id: 'open', label: '打开原会话', reason: '需完整上下文作答' }),
         options: item.kind === 'approval'
           ? [{ id: 'accept', label: '允许', recommended: true }, { id: 'decline', label: '拒绝' }]
-          : (item.options || []).map((opt, idx) => ({ id: opt, label: opt, recommended: idx === 0 })),
-        supportsNote: false,
+          : item.kind === 'note'
+            ? [{ id: 'approve', label: '批准', recommended: true }, { id: 'dismiss', label: '忽略' }]
+            : (item.options || []).map((opt, idx) => ({ id: opt, label: opt, recommended: idx === 0 })),
+        supportsNote: item.kind === 'note',
         soulDiff: null,
         raw: { key: item.key, kind: item.kind, target: item.target, actionable: Boolean(item.actionable) },
       })),
@@ -762,6 +768,63 @@ export function createWorkstationInbox({
     };
   }
 
+  async function resolveCheckpointNote({ key, target, decision = 'approve', note = '' } = {}) {
+    const cleanDecision = String(decision || 'approve').trim();
+    if (!['approve', 'reply', 'dismiss'].includes(cleanDecision)) {
+      throw workstationError(400, '不支持的处理动作（仅支持 approve、reply、dismiss）');
+    }
+    const cleanKey = String(key || '').trim();
+    if (!cleanKey.startsWith('checkpoint:') || !target || typeof target !== 'object') {
+      throw workstationError(400, '缺少有效的待确认请示标识');
+    }
+    const cleanNote = String(note || '').trim();
+    if (cleanNote.length > 4000) throw workstationError(400, '批示或回复不能超过 4000 字');
+    if (cleanDecision === 'reply' && !cleanNote) {
+      throw workstationError(400, '请输入回复内容');
+    }
+
+    const sessions = await interactions.list();
+    const live = sessions.find(s => sameTarget(liveTargetOf(s), target));
+    const cp = live?.checkpoint;
+    if (!live || !cp || cp.stale || !cp.progress?.needsUser) {
+      throw workstationError(409, '会话或待确认请示已变化，请刷新收件箱');
+    }
+    const expectedKey = `checkpoint:${live.name}:${cp.taskId || cp.updatedAt || ''}`;
+    if (expectedKey !== cleanKey) {
+      throw workstationError(409, '该请示已更新，请刷新收件箱后确认');
+    }
+
+    let deliveryStatus = 'skipped';
+    if (cleanDecision === 'approve' || cleanDecision === 'reply') {
+      if (typeof send !== 'function') {
+        throw workstationError(500, '当前服务未启用会话投递通道');
+      }
+      const messageText = cleanDecision === 'approve'
+        ? (cleanNote
+          ? `关于你的待确认请示，我已批准并补充批示：\n${cleanNote}`
+          : '关于你的待确认请示，我已批准，请按建议方案继续推进。')
+        : cleanNote;
+      const commandId = `inbox-note-${crypto.randomUUID().slice(0, 12)}`;
+      const res = await send({
+        target: { provider: target.provider, threadId: target.threadId, tmuxSession: target.session },
+        text: messageText,
+        commandId,
+      });
+      deliveryStatus = res?.submissionStatus === 'submitted' ? 'submitted' : 'sent';
+    }
+
+    if (typeof clearCheckpoint === 'function') {
+      await clearCheckpoint(live);
+    }
+
+    return {
+      ok: true,
+      decision: cleanDecision,
+      session: live.name,
+      deliveryStatus,
+    };
+  }
+
   return {
     snapshot,
     listRead,
@@ -770,6 +833,7 @@ export function createWorkstationInbox({
     acceptProposal,
     dismissProposal,
     reopenProposal,
+    resolveCheckpointNote,
     dismissAll,
     recoverInterruptedProposals,
   };

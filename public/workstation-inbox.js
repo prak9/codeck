@@ -556,6 +556,49 @@ export async function renderInbox(host, { token, jump, jumpByName, openTask, onC
     const { node: proseNode } = renderFormattedProse(item.text || '', { mode: 'interaction' });
     card.append(proseNode);
 
+    if (item.kind === 'note' && item.actionable) {
+      const noteCtrl = createQuickNoteControl('补充批示或直接输入回复（可选，支持语音）…');
+      card.append(noteCtrl.node);
+
+      const resolveNote = async (decision) => {
+        const note = noteCtrl.value();
+        if (decision === 'reply' && !note) {
+          showNotice('请先在输入框填写要回复给会话的内容，或直接点击「批准」。');
+          noteCtrl.node.querySelector('input')?.focus();
+          return;
+        }
+        await request('/api/workstation/inbox/note/resolve', 'POST', {
+          key: item.key,
+          target: item.target,
+          decision,
+          ...(note ? { note } : {}),
+        });
+        if (!autoAdvance) focusedDecisionIndex = 0;
+        await load();
+        if (decision === 'approve') showNotice(`已批准并通知会话 ${item.target?.session || ''}。`, false);
+        else if (decision === 'reply') showNotice(`已发送回复至会话 ${item.target?.session || ''}。`, false);
+        else showNotice('已忽略该条待确认提醒。', false);
+      };
+
+      const footer = el('div', null, 'ws-card-footer');
+      const actions = el('div', null, 'station-actions');
+      actions.append(
+        actionButton('★ 批准', () => resolveNote('approve'), 'station-primary'),
+        actionButton('发送回复', () => resolveNote('reply')),
+        actionButton('忽略', () => resolveNote('dismiss'), 'station-secondary'),
+      );
+      if (item.target) {
+        actions.append(actionButton(`打开会话 ${item.target.session || ''}`.trim(), () => jump(item.target, item.anchor || ''), 'station-secondary'));
+      }
+      footer.append(actions);
+      card.append(footer);
+
+      return registerDecisionCard(card, {
+        accept: () => resolveNote('approve'),
+        skip: () => resolveNote('dismiss'),
+      });
+    }
+
     const sendAnswer = async value => {
       await request('/api/workstation/pending/answer', 'POST', { key: item.key, target: item.target, ...value });
       await load();

@@ -108,6 +108,10 @@ async function createInboxFixture(t, overrides = {}) {
     interactions,
     create: (args) => createImpl(args),
     send: (args) => sendImpl(args),
+    clearCheckpoint: overrides.clearCheckpoint || (async (session) => {
+      if (session?.checkpoint?.progress) session.checkpoint.progress.needsUser = '';
+      return true;
+    }),
     resolveDir: async (dir) => {
       const resolved = path.resolve(dir);
       await fs.access(resolved);
@@ -743,4 +747,76 @@ test('dismiss-all clears pending proposals, approvals, and nightly reviews witho
   const resAll = await multiDateInbox.dismissAll();
   assert.equal(resAll.dismissedNightlyReviews, 2);
   assert.equal((await multiDateInbox.snapshot()).counts.nightlyReviews, 0);
+});
+
+test('checkpoint needsUser notes in Inbox support direct approve, custom reply, dismiss, and stale identity guard', async (t) => {
+  const f = await createInboxFixture(t, {
+    sessions: [
+      {
+        name: 'quant-lead',
+        createdAt: 5000,
+        activityAt: 6000,
+        executionState: 'idle',
+        agent: { kind: 'agy', id: 'th-quant', cwd: '/tmp' },
+        checkpoint: {
+          taskId: 'task-q1',
+          text: '等待确认今晚同步',
+          updatedAt: '2026-12-26T06:00:00Z',
+          progress: { current: '复盘完成', needsUser: '是否今晚同步重训 T3？' },
+        },
+      },
+    ],
+    pendingItems: [],
+  });
+
+  const snap1 = await (await f.req('/inbox')).json();
+  assert.equal(snap1.todos.interactions.length, 1);
+  const note = snap1.todos.interactions[0];
+  assert.equal(note.kind, 'note');
+  assert.equal(note.actionable, true);
+
+  // Stale key rejected with 409 without sending
+  const staleRes = await f.req('/inbox/note/resolve', 'POST', {
+    key: 'checkpoint:quant-lead:wrong-task',
+    target: note.target,
+    decision: 'approve',
+  });
+  assert.equal(staleRes.status, 409);
+  assert.equal(f.sentMessages.length, 0);
+
+  // Approve with optional instruction sends to quant-lead and clears needsUser
+  const okApprove = await f.req('/inbox/note/resolve', 'POST', {
+    key: note.key,
+    target: note.target,
+    decision: 'approve',
+    note: '1 同意，2 先查成交流水',
+  });
+  assert.equal(okApprove.status, 200);
+  assert.equal(f.sentMessages.length, 1);
+  assert.equal(f.sentMessages[0].target.tmuxSession, 'quant-lead');
+  assert.equal(f.sentMessages[0].target.provider, 'agy');
+  assert.match(f.sentMessages[0].text, /已批准/);
+  assert.match(f.sentMessages[0].text, /1 同意，2 先查成交流水/);
+  assert.equal((await (await f.req('/inbox')).json()).todos.interactions.length, 0);
+
+  // Restore needsUser to test dismiss (clears without sending any message)
+  f.liveSessions[0].checkpoint.progress.needsUser = '第二条请示';
+  const snap2 = await (await f.req('/inbox')).json();
+  const note2 = snap2.todos.interactions[0];
+  const badReply = await f.req('/inbox/note/resolve', 'POST', {
+    key: note2.key,
+    target: note2.target,
+    decision: 'reply',
+    note: '   ',
+  });
+  assert.equal(badReply.status, 400);
+
+  const okDismiss = await f.req('/inbox/note/resolve', 'POST', {
+    key: note2.key,
+    target: note2.target,
+    decision: 'dismiss',
+  });
+  assert.equal(okDismiss.status, 200);
+  assert.equal(f.sentMessages.length, 1, 'dismiss must not send any message to session');
+  assert.equal((await (await f.req('/inbox')).json()).todos.interactions.length, 0);
 });
