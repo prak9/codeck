@@ -917,6 +917,34 @@ test('MissionLoop supports disabling Critic cleanly, maps HARD_BLOCKER/unknown v
   });
   assert.equal(explicitOn.providers.critic.requested, 'codex');
 
+  // skipCritic: null or whitespace criticProvider preserves botMission.skipCritic: true
+  const nullSkipPreserved = await overrideLoop.run({
+    title: 'null 不覆盖关闭',
+    objective: '保持默认关闭',
+    botId: skipBot.id,
+    skipCritic: null,
+    criticProvider: '   ',
+    dryRun: true,
+  });
+  assert.equal(nullSkipPreserved.providers.critic.requested, null);
+
+  // Explicit skipCritic: false overrides botMission.criticProvider: 'none' and auto-selects heterogeneous Critic
+  const noneCriticBot = workstation.createBot({
+    name: '配置none审稿主管',
+    purpose: '测试 skipCritic:false 覆盖',
+    role: 'lead',
+    missionConfig: { enabled: true, leadProvider: 'agy', workerProvider: 'agy', criticProvider: 'none' },
+    target: { session: 'none-bot', createdAt: 1001, provider: 'agy', threadId: 'th-none' },
+  });
+  const forcedEnable = await overrideLoop.run({
+    title: '强制开启自动异构 Critic',
+    objective: '覆盖 none',
+    botId: noneCriticBot.id,
+    skipCritic: false,
+    dryRun: true,
+  });
+  assert.ok(forcedEnable.providers.critic.requested && forcedEnable.providers.critic.requested !== 'agy');
+
   // 7) Disabled-Critic veto markdown and SURVIVES Inbox card use deterministic gate wording (no 盲审 / 异构审稿 SKIPPED / off)
   const vetoMd = renderMissionMarkdown(vetoed);
   assert.match(vetoMd, /确定性门禁/);

@@ -407,4 +407,17 @@ test('acquirePackLock, cooldown backoff, directorTitle, and provider missionExec
   const winners = contenders.filter(Boolean);
   assert.equal(winners.length, 1, 'exactly one concurrent contender may win stale-lock recovery');
   await winners[0]();
+
+  // Recovery succeeds even on maxAttempts: 1 and cleans up stale `.recover` left by a crashed process
+  const singleTryLock = path.join(root, 'single-try.lock');
+  await fs.writeFile(singleTryLock, JSON.stringify({ pid: 99999999, startedAt: new Date(Date.now() - 60_000).toISOString() }));
+  await fs.writeFile(`${singleTryLock}.recover`, JSON.stringify({ pid: 99999998, startedAt: new Date(Date.now() - 60_000).toISOString() }));
+  const recoveredSingle = await acquirePackLock(singleTryLock, { maxAttempts: 2 });
+  assert.ok(recoveredSingle, 'stale lock + stale .recover must be recovered cleanly');
+  await recoveredSingle();
+  const singleTryLock2 = path.join(root, 'single-try2.lock');
+  await fs.writeFile(singleTryLock2, JSON.stringify({ pid: 99999999, startedAt: new Date(Date.now() - 60_000).toISOString() }));
+  const recoveredOneAttempt = await acquirePackLock(singleTryLock2, { maxAttempts: 1 });
+  assert.ok(recoveredOneAttempt, 'stale lock recovery must acquire lock within the critical section even with maxAttempts=1');
+  await recoveredOneAttempt();
 });

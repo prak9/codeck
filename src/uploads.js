@@ -211,7 +211,8 @@ function nearestExistingRealpath(targetPath, brokenSymlinkMessage = '非法的�
     try {
       stat = fs.lstatSync(cursor);
     } catch (error) {
-      if (error.code !== 'ENOENT') throw error;
+      if (error.code === 'ELOOP') throw new Error(brokenSymlinkMessage);
+      if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error;
     }
     if (stat) {
       try {
@@ -238,7 +239,11 @@ export function resolveDownloadPath(rawPath, root = uploadRoot) {
   if (fs.existsSync(rootDir)) {
     const realRoot = fs.realpathSync(rootDir);
     let targetLstat = null;
-    try { targetLstat = fs.lstatSync(target); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+    try { targetLstat = fs.lstatSync(target); }
+    catch (error) {
+      if (error.code === 'ELOOP') throw new Error('非法下载路径');
+      if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR') throw error;
+    }
     if (targetLstat) {
       let realTarget;
       try { realTarget = fs.realpathSync(target); }

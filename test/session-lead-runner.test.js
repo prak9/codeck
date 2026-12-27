@@ -148,12 +148,11 @@ test('session-lead-runner fails fast on baseline openThread error and ignores de
       return {
         thread: {
           id: 'agy-inv',
-          turns: turnSeq === 0
-            ? [{ id: 't0', status: 'completed', items: [{ type: 'agentMessage', text: 'init' }] }]
-            : [
-              { id: 't0', status: 'completed', items: [{ type: 'agentMessage', text: 'init' }] },
-              { id: 't1', status: 'completed', items: [{ type: 'agentMessage', text: '已复盘' }] },
-            ],
+          turns: Array.from({ length: turnSeq + 1 }, (_, i) => ({
+            id: `t${i}`,
+            status: 'completed',
+            items: [{ type: 'agentMessage', text: i === 0 ? 'init' : `已复盘-${i}` }],
+          })),
         },
       };
     },
@@ -180,4 +179,42 @@ test('session-lead-runner fails fast on baseline openThread error and ignores de
   assert.match(checkpointPayload.progress.current, /候选通过验证/);
   assert.match(checkpointPayload.progress.verified, /确定性门禁通过/);
   assert.doesNotMatch(checkpointPayload.progress.verified, /冷启动审稿|SKIPPED/);
+
+  // Disabled-Critic crashed Worker (critic: null) and DIES outcome must NEVER claim 确定性门禁通过
+  debriefPrompt = '';
+  checkpointPayload = null;
+  const crashedRecord = {
+    title: '每日投研',
+    outcome: 'HARD_BLOCKER',
+    summary: '第 1 轮沙盒执行超时',
+    providers: { lead: { requested: 'agy' }, worker: { requested: 'agy' }, critic: { requested: null } },
+    leadPlan: { topic: 'timeout_case' },
+    rounds: [{ round: 1, worker: { error: '执行超时' }, critic: null }],
+    escalation: { escalated: true },
+  };
+  await noCriticRunner.postDebrief(crashedRecord);
+  assert.match(debriefPrompt, /确定性门禁：未进入/);
+  assert.doesNotMatch(debriefPrompt, /确定性门禁：通过/);
+  await noCriticRunner.updateCheckpoint(crashedRecord);
+  assert.equal(checkpointPayload.progress.verified, undefined);
+
+  debriefPrompt = '';
+  checkpointPayload = null;
+  const diesRecord = {
+    title: '每日投研',
+    outcome: 'DIES',
+    summary: '未过 5 关，已淘汰',
+    providers: { lead: { requested: 'agy' }, worker: { requested: 'agy' }, critic: { requested: null } },
+    leadPlan: { topic: 'dies_case' },
+    rounds: [{
+      round: 1,
+      worker: { parsed: { summary: '现金流造假，判淘汰' } },
+      critic: { verdict: 'SKIPPED', summary: '已关闭 Critic 审稿' },
+    }],
+    escalation: { escalated: false },
+  };
+  await noCriticRunner.postDebrief(diesRecord);
+  assert.doesNotMatch(debriefPrompt, /确定性门禁：通过/);
+  await noCriticRunner.updateCheckpoint(diesRecord);
+  assert.equal(checkpointPayload.progress.verified, undefined);
 });

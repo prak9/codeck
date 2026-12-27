@@ -213,8 +213,8 @@ export function createWorkfiles(directory, { uploadRoot } = {}) {
         if (fresh?.session?.name !== oldName) return;
         if (oldSession.createdAt != null && fresh.session.createdAt != null && fresh.session.createdAt !== oldSession.createdAt) return;
         const nextSession = { ...fresh.session, name: newName };
-        let existingTarget = [];
-        try { existingTarget = await list(nextSession); } catch { existingTarget = []; }
+        if (workfileIdentity(nextSession) !== newScope) return;
+        const existingTarget = await list(nextSession);
         const merged = existingTarget.length
           ? [...(fresh.items || []), ...existingTarget.filter((item) => !(fresh.items || []).some((x) => x.id === item.id))]
           : (fresh.items || []);

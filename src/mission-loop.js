@@ -779,16 +779,21 @@ export function createMissionLoop({
     const effectiveWorkerTimeout = clampTimeout(workerTimeoutMs, boundedTimeout);
     const effectiveCriticTimeout = clampTimeout(criticTimeoutMs, boundedTimeout);
 
-    const hasExplicitCritic = criticProvider !== '' && criticProvider !== undefined;
-    const effectiveSkipCritic = skipCritic !== undefined
+    const normalizedCritic = typeof criticProvider === 'string' ? criticProvider.trim() : criticProvider;
+    const hasExplicitCritic = normalizedCritic !== '' && normalizedCritic !== undefined;
+    const effectiveSkipCritic = skipCritic != null
       ? Boolean(skipCritic)
       : (hasExplicitCritic ? false : Boolean(botMission.skipCritic));
+    const isDisabledCriticToken = (val) => val === false || val === null
+      || (typeof val === 'string' && ['none', 'off', 'false', 'disabled'].includes(val.trim().toLowerCase()));
+    const inheritedCritic = botMission.criticProvider ?? '';
+    const resolvedCriticInput = hasExplicitCritic
+      ? normalizedCritic
+      : (effectiveSkipCritic === false && isDisabledCriticToken(inheritedCritic) ? '' : inheritedCritic);
     const providers = await resolveRoleProviders({
       leadProvider: leadProvider || botMission.leadProvider || '',
       workerProvider: workerProvider || botMission.workerProvider || '',
-      criticProvider: hasExplicitCritic
-        ? criticProvider
-        : (botMission.criticProvider ?? ''),
+      criticProvider: resolvedCriticInput,
       skipCritic: effectiveSkipCritic,
       allowHomogeneousCritic,
     });
@@ -1463,7 +1468,7 @@ export function mountMissionLoopRoutes(app, { ownerOnly, missionLoop }) {
         leadProvider: body.leadProvider,
         workerProvider: body.workerProvider,
         criticProvider: body.criticProvider,
-        skipCritic: body.skipCritic !== undefined ? Boolean(body.skipCritic) : undefined,
+        skipCritic: body.skipCritic != null ? Boolean(body.skipCritic) : undefined,
         allowHomogeneousCritic: Boolean(body.allowHomogeneousCritic),
         maxReviewRounds: body.maxReviewRounds,
         escalationPolicy: body.escalationPolicy,

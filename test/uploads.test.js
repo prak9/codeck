@@ -230,6 +230,29 @@ test('resolveDownloadPath and saveUploadStream block symlink escapes outside upl
       () => saveFileUpload(Buffer.from('x'), 'a.txt', 'dangling-dir/sub', root),
       /非法的上传路径/,
     );
+    // File-target symlink ancestor (ENOTDIR) and cyclic symlink ancestor (ELOOP) must also reject cleanly (400, never 500)
+    assert.throws(() => resolveDownloadPath(path.join(linkFile, 'sub', 'a.txt'), root), /非法下载路径/);
+    await assert.rejects(
+      saveUploadStream(Readable.from([Buffer.from('x')]), { root, relativePath: 'escape.txt/sub', fileName: 'a.txt' }),
+      /非法的上传路径/,
+    );
+    assert.throws(
+      () => saveFileUpload(Buffer.from('x'), 'a.txt', 'escape.txt/sub', root),
+      /非法的上传路径/,
+    );
+    const loopA = path.join(root, 'loop-a');
+    const loopB = path.join(root, 'loop-b');
+    fs.symlinkSync(loopB, loopA);
+    fs.symlinkSync(loopA, loopB);
+    assert.throws(() => resolveDownloadPath(path.join(loopA, 'sub', 'a.txt'), root), /非法下载路径/);
+    await assert.rejects(
+      saveUploadStream(Readable.from([Buffer.from('x')]), { root, relativePath: 'loop-a/sub', fileName: 'a.txt' }),
+      /非法的上传路径/,
+    );
+    assert.throws(
+      () => saveFileUpload(Buffer.from('x'), 'a.txt', 'loop-a/sub', root),
+      /非法的上传路径/,
+    );
     assert.equal(fs.readFileSync(secretFile, 'utf8'), 'top-secret');
   } finally {
     fs.rmSync(root, { recursive: true, force: true });

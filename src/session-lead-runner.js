@@ -294,9 +294,13 @@ export function createSessionLeadRunner({
       .slice(0, 3);
     const reviewLine = hasCritic
       ? `- 异构审稿人裁决：${lastRound?.critic?.verdict || '未进入审稿'}${lastRound?.critic?.summary ? `（${sanitizePlainSummary(lastRound.critic.summary, 240)}）` : ''}`
-      : (lastRound?.critic?.verdict === 'REJECT'
-        ? `- 确定性门禁：否决（${sanitizePlainSummary(lastRound.critic.summary, 240)}）`
-        : '- 确定性门禁：通过（已关闭外部 Critic）');
+      : (!lastRound?.critic
+        ? '- 确定性门禁：未进入（沙盒执行未完成）'
+        : (lastRound.critic.verdict === 'REJECT'
+          ? `- 确定性门禁：否决（${sanitizePlainSummary(lastRound.critic.summary, 240)}）`
+          : (record.outcome === 'SURVIVES'
+            ? '- 确定性门禁：通过（已关闭外部 Critic）'
+            : '- 确定性门禁：已关闭外部 Critic，按沙盒验证结论直判')));
     const roundDesc = hasCritic ? `共 ${record.rounds.length} 轮互审` : `共 ${record.rounds.length} 轮执行`;
     const lines = [
       `【团队实验交卷 · ${record.leadPlan?.topic || record.title}】`,
@@ -344,7 +348,7 @@ export function createSessionLeadRunner({
         ? `冷启动审稿 ${lastRound.critic.verdict}：${sanitizePlainSummary(lastRound.critic.summary, 220)}`
         : (!hasCritic && lastRound?.critic?.verdict === 'REJECT' && lastRound.critic.summary
           ? `确定性门禁否决：${sanitizePlainSummary(lastRound.critic.summary, 220)}`
-          : (!hasCritic && lastRound?.worker?.parsed?.summary
+          : (!hasCritic && lastRound?.critic?.verdict === 'SKIPPED' && record.outcome === 'SURVIVES' && lastRound?.worker?.parsed?.summary
             ? `确定性门禁通过：${sanitizePlainSummary(lastRound.worker.parsed.summary, 220)}`
             : ''));
       const next = sanitizePlainSummary(

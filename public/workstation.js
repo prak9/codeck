@@ -2,6 +2,7 @@ import { reconcileChildOrder } from './keyed-children.js?v=1';
 import { renderAutomations, workstationRunLabel } from './workstation-automations.js?v=4';
 import { renderInbox } from './workstation-inbox.js?v=12';
 import { safeInboxUrl } from './inbox-format.js?v=3';
+import { executionLabel, sessionExecutionState } from './execution-status.js?v=3';
 
 const base = '/api/workstation';
 const statuses = { planned: '待开始', active: '进行中', delivered: '已交付', stopped: '已停止' };
@@ -45,20 +46,41 @@ export function sameWorkstationTarget(a, b) {
 const BOT_ROLE_PRIORITY = { lead: 0, critic: 1, worker: 2 };
 const BOT_ROLE_LABELS = { lead: '主管', critic: '审查' };
 
+export function botExecutionPresence(session) {
+  if (!session) return { state: 'offline', tone: 'offline', label: '离线' };
+  const execState = typeof session.executionState === 'string' && session.executionState
+    ? session.executionState
+    : sessionExecutionState(session);
+  const label = executionLabel(execState);
+  if (execState === 'working') return { state: execState, tone: 'working', label };
+  if (execState === 'background') return { state: execState, tone: 'background', label };
+  if (execState === 'waitingForInput' || execState === 'failed') return { state: execState, tone: 'intervention', label };
+  if (execState === 'idle') return { state: execState, tone: 'done', label };
+  return { state: execState, tone: 'unknown', label };
+}
+
 export function sortWorkstationBots(bots, liveSessions = []) {
   const list = Array.isArray(bots) ? [...bots] : [];
-  const liveTargets = (Array.isArray(liveSessions) ? liveSessions : [])
-    .map(session => workstationTarget(session))
-    .filter(Boolean);
-  const isLive = (bot) => Boolean(bot?.target && liveTargets.some(target => sameWorkstationTarget(target, bot.target)));
+  const liveEntries = (Array.isArray(liveSessions) ? liveSessions : [])
+    .map(session => ({ session, target: workstationTarget(session) }))
+    .filter(entry => entry.target);
+  const findLive = (bot) => (bot?.target
+    ? (liveEntries.find(entry => sameWorkstationTarget(entry.target, bot.target))?.session || null)
+    : null);
   return list
-    .map((bot, index) => ({
-      bot,
-      index,
-      roleRank: BOT_ROLE_PRIORITY[bot?.role] ?? 2,
-      liveRank: isLive(bot) ? 0 : 1,
-      live: isLive(bot),
-    }))
+    .map((bot, index) => {
+      const session = findLive(bot);
+      const live = Boolean(session);
+      return {
+        bot,
+        index,
+        roleRank: BOT_ROLE_PRIORITY[bot?.role] ?? 2,
+        liveRank: live ? 0 : 1,
+        live,
+        session,
+        presence: botExecutionPresence(session),
+      };
+    })
     .sort((a, b) => (a.roleRank - b.roleRank)
       || (a.liveRank - b.liveRank)
       || String(a.bot?.name || '').localeCompare(String(b.bot?.name || ''))
@@ -240,28 +262,43 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
 
   let pendingClose = null;
 
+  function cancelPendingClose() {
+    if (!pendingClose) return;
+    const activeClose = pendingClose;
+    pendingClose = null;
+    activeClose.cancel();
+  }
+
   function close() {
-    if (pendingClose) return pendingClose;
-    if (!route) return Promise.resolve();
+    if (route && pendingClose) cancelPendingClose();
+    if (!route) return pendingClose ? pendingClose.promise : Promise.resolve();
     const steps = depth;
     stopView();
     if (history.state?.stationKey !== pageKey || !steps) return Promise.resolve();
-    const job = new Promise(resolve => {
-      let settled = false;
-      const done = () => {
-        if (settled) return;
-        settled = true;
-        window.removeEventListener('popstate', done);
-        clearTimeout(fallbackTimer);
-        if (pendingClose === job) pendingClose = null;
-        resolve();
+    let settled = false;
+    let fallbackTimer = null;
+    let onPop = null;
+    let resolvePromise = null;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      if (onPop) window.removeEventListener('popstate', onPop);
+      clearTimeout(fallbackTimer);
+      if (pendingClose?.promise === promise) pendingClose = null;
+      resolvePromise();
+    };
+    const promise = new Promise(resolve => {
+      resolvePromise = resolve;
+      onPop = (event) => {
+        if (event?.state?.stationKey === pageKey) return;
+        finish();
       };
-      const fallbackTimer = setTimeout(done, 1000);
-      window.addEventListener('popstate', done, { once: true });
+      fallbackTimer = setTimeout(finish, 1000);
+      window.addEventListener('popstate', onPop);
       history.go(-steps);
     });
-    pendingClose = job;
-    return job;
+    pendingClose = { promise, cancel: finish };
+    return promise;
   }
 
   function back() {
@@ -286,8 +323,12 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
 
   function navigate(next, trigger, replace = false) {
     if (!available()) return;
-    if (replace && route) history.replaceState({ ...history.state, stationKey: pageKey, stationRoute: next, stationDepth: depth }, '');
-    else {
+    const hadPendingClose = Boolean(pendingClose);
+    if (hadPendingClose) cancelPendingClose();
+    if ((replace && route) || (hadPendingClose && history.state?.stationKey === pageKey)) {
+      depth = Math.max(1, Number(history.state?.stationDepth) || depth || 1);
+      history.replaceState({ ...history.state, stationKey: pageKey, stationRoute: next, stationDepth: depth }, '');
+    } else {
       depth++;
       history.pushState({ ...history.state, stationKey: pageKey, stationRoute: next, stationDepth: depth }, '');
     }
@@ -295,6 +336,7 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
   }
 
   window.addEventListener('popstate', event => {
+    if (pendingClose) return;
     if (available() && event.state?.stationKey === pageKey) {
       depth = event.state.stationDepth; present(event.state.stationRoute);
     } else if (route) stopView();
@@ -379,13 +421,13 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
     const focusKey = botsList.contains(document.activeElement) ? document.activeElement.dataset.focusKey : '';
     const liveSessions = typeof sessions === 'function' ? (sessions() || []) : [];
     const ordered = sortWorkstationBots(bots, liveSessions);
-    lastBotLiveSignature = ordered.map(item => `${item.bot.id}:${item.bot.role || ''}:${item.live ? 1 : 0}`).join('|');
+    lastBotLiveSignature = ordered.map(item => `${item.bot.id}:${item.bot.role || ''}:${item.live ? 1 : 0}:${item.presence.state}`).join('|');
     if (botsCountBadge) {
       botsCountBadge.hidden = ordered.length <= 0;
       botsCountBadge.textContent = ordered.length > 99 ? '99+' : (ordered.length > 0 ? String(ordered.length) : '');
     }
     const nodes = [];
-    for (const { bot, live } of ordered) {
+    for (const { bot, live, presence } of ordered) {
       const row = el('div', null, `station-bot-row${live ? ' is-live' : ' is-offline'}`);
       const home = button('', async control => {
         const current = revision; control.disabled = true;
@@ -400,11 +442,13 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
         home.append(el('span', roleLabel, `station-bot-role${bot.role === 'lead' ? ' station-bot-role-lead' : ''}`));
       }
       if (live) {
-        const dot = el('span', '', 'station-bot-dot');
+        const dot = el('span', '', `station-bot-dot ${presence.tone}`);
+        dot.title = presence.label;
+        dot.dataset.state = presence.state;
         dot.setAttribute('aria-hidden', 'true');
         home.append(dot);
       }
-      home.title = `打开 ${bot.name} 的主会话 · ${bot.target.session}${live ? '（在线）' : '（离线）'}`;
+      home.title = `打开 ${bot.name} 的主会话 · ${bot.target.session}（${live ? presence.label : '离线'}）`;
       home.dataset.focusKey = 'bot:' + bot.id;
       const opened = expanded.has(bot.id);
       const arrow = button('', () => { if (opened) expanded.delete(bot.id); else expanded.add(bot.id); renderBots(); }, 'station-twist');
@@ -2160,7 +2204,7 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
     if (owner === authenticated) {
       if (owner && loaded && bots.length) {
         const liveSessions = typeof sessions === 'function' ? (sessions() || []) : [];
-        const sig = sortWorkstationBots(bots, liveSessions).map(item => `${item.bot.id}:${item.bot.role || ''}:${item.live ? 1 : 0}`).join('|');
+        const sig = sortWorkstationBots(bots, liveSessions).map(item => `${item.bot.id}:${item.bot.role || ''}:${item.live ? 1 : 0}:${item.presence.state}`).join('|');
         if (sig !== lastBotLiveSignature) renderBots();
         else syncNavigation();
       }

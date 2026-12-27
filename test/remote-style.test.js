@@ -110,7 +110,9 @@ test('remote light theme uses the neutral floating surfaces from the supplied re
   assert.match(css, /:root\[data-theme="light"\] \.composer\s*\{[^}]*border-radius:\s*29px;[^}]*background:\s*#fff;[^}]*box-shadow:\s*0 12px 36px #00000012/s);
   assert.match(css, /:root\[data-theme="light"\] \.sheet\s*\{[^}]*background:\s*#fff;/s);
   assert.match(html, /\/remote\.css\?v=66/);
-  assert.match(html, /\/remote\.js\?v=231/);
+  assert.match(html, /\/remote\.js\?v=232/);
+  assert.match(html, /\/workstation\.css\?v=23/);
+  assert.match(appHtml, /\/workstation\.css\?v=23/);
 });
 
 test('a closed mobile drawer cannot cast a shadow over the conversation', () => {
@@ -330,7 +332,7 @@ test('an open Agent session has a labelled touch-sized progress shortcut above t
   assert.match(remoteJs, /const PROGRESS_PROMPT = AUTONOMY_PROGRESS_PROMPT/);
   assert.match(remoteJs, /progressButton'\)\.addEventListener\('click', askProgress\)/);
   assert.match(html, /remote\.css\?v=66/);
-  assert.match(html, /remote\.js\?v=231/);
+  assert.match(html, /remote\.js\?v=232/);
 });
 
 test('remote supports code block copy, scroll memory across thread switches, and Cmd/Ctrl+K quick switch', () => {
@@ -397,6 +399,33 @@ test('liveBotSessionNames excludes only live bot-bound sessions so stale/recreat
   assert.equal(names.has('chief'), true);
   assert.equal(names.has('joelead'), false, 'recreated session whose identity drifted must stay visible in bottom session list');
   assert.equal(names.has('dev'), false);
+});
+
+test('botExecutionPresence and sortWorkstationBots reflect real working/background/waiting/idle states instead of static green', async () => {
+  const { botExecutionPresence, sortWorkstationBots } = await import('../public/workstation.js');
+  const wsCss = fs.readFileSync(new URL('../public/workstation.css', import.meta.url), 'utf8');
+  assert.equal(botExecutionPresence({ status: 'done', hasRunningProcess: false }).tone, 'done');
+  assert.equal(botExecutionPresence({ status: 'working', hasRunningProcess: true }).tone, 'working');
+  assert.equal(botExecutionPresence({ status: 'background', agent: { hasBackgroundProcess: true } }).tone, 'background');
+  assert.equal(botExecutionPresence({ status: 'done', agent: { question: { id: 'q1' } } }).tone, 'intervention');
+  assert.equal(botExecutionPresence({ executionState: 'working' }).tone, 'working');
+  assert.equal(botExecutionPresence({ executionState: 'background' }).tone, 'background');
+  assert.equal(botExecutionPresence(null).tone, 'offline');
+
+  const ordered = sortWorkstationBots(
+    [
+      { id: 'b1', name: 'chief', role: 'lead', target: { session: 'chief', provider: 'agy', threadId: 't1', createdAt: 100 } },
+      { id: 'b2', name: 'quant-lead', role: 'lead', target: { session: 'quant-lead', provider: 'agy', threadId: 't2', createdAt: 200 } },
+    ],
+    [
+      { name: 'chief', createdAt: 100, status: 'working', hasRunningProcess: true, agent: { kind: 'agy', id: 't1' } },
+      { name: 'quant-lead', createdAt: 200, status: 'background', agent: { kind: 'agy', id: 't2', hasBackgroundProcess: true } },
+    ],
+  );
+  assert.equal(ordered.find(x => x.bot.name === 'chief').presence.tone, 'working');
+  assert.equal(ordered.find(x => x.bot.name === 'quant-lead').presence.tone, 'background');
+  assert.match(wsCss, /\.station-bot-dot\.working,[\s\S]*?\.station-bot-dot\.background\s*\{[^}]*#ffd45a/);
+  assert.match(wsCss, /\.station-bot-dot\.intervention\s*\{[^}]*#ff5c5c/);
 });
 
 test('the load-earlier control is styled', () => {

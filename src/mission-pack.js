@@ -239,7 +239,8 @@ export async function loadMissionPack(packRef, { dataDir } = {}) {
 
 export async function acquirePackLock(lockFile, { staleEmptyMs = 10_000, maxAttempts = 5 } = {}) {
   await fs.mkdir(path.dirname(lockFile), { recursive: true, mode: 0o700 });
-  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+
+  const createLock = async () => {
     let handle = null;
     try {
       handle = await fs.open(lockFile, 'wx', 0o600);
@@ -263,69 +264,93 @@ export async function acquirePackLock(lockFile, { staleEmptyMs = 10_000, maxAtte
         await fs.rm(lockFile, { force: true }).catch(() => {});
         throw error;
       }
-      if (error?.code !== 'EEXIST') throw error;
+      if (error?.code === 'EEXIST') return null;
+      throw error;
+    }
+  };
 
-      const inspectLockStale = async () => {
+  const inspectFileState = async (targetFile) => {
+    try {
+      const text = await fs.readFile(targetFile, 'utf8');
+      let raw = null;
+      try { raw = text.trim() ? JSON.parse(text) : null; } catch { raw = null; }
+      if (raw && Number.isSafeInteger(raw.pid) && raw.pid > 0) {
         try {
-          const text = await fs.readFile(lockFile, 'utf8');
-          let raw = null;
-          try { raw = text.trim() ? JSON.parse(text) : null; } catch { raw = null; }
-          if (raw && Number.isSafeInteger(raw.pid) && raw.pid > 0) {
-            try {
-              process.kill(raw.pid, 0);
-              return 'alive';
-            } catch (killErr) {
-              return killErr?.code === 'ESRCH' ? 'stale' : 'alive';
-            }
-          }
-          const stat = await fs.stat(lockFile);
-          return (Date.now() - stat.mtimeMs >= staleEmptyMs) ? 'stale' : 'alive';
-        } catch (readErr) {
-          return readErr?.code === 'ENOENT' ? 'missing' : 'alive';
+          process.kill(raw.pid, 0);
+          return 'alive';
+        } catch (killErr) {
+          return killErr?.code === 'ESRCH' ? 'stale' : 'alive';
         }
-      };
-
-      const status = await inspectLockStale();
-      if (status === 'missing') continue;
-      if (status !== 'stale') return null;
-
-      // Serialize stale-lock recovery via a short-lived exclusive `.recover` lockfile
-      // so two concurrent contenders cannot remove a freshly acquired winner's lock.
-      const recoverFile = `${lockFile}.recover`;
-      let recoverHandle = null;
-      try {
-        recoverHandle = await fs.open(recoverFile, 'wx', 0o600);
-        await recoverHandle.close();
-        recoverHandle = null;
-      } catch (recErr) {
-        if (recoverHandle) await recoverHandle.close().catch(() => {});
-        if (recErr?.code === 'EEXIST') {
-          try {
-            const recStat = await fs.stat(recoverFile);
-            if (Date.now() - recStat.mtimeMs >= staleEmptyMs) {
-              await fs.rm(recoverFile, { force: true }).catch(() => {});
-            }
-          } catch {}
-          await new Promise((resolve) => setTimeout(resolve, 40));
-          continue;
-        }
-        return null;
       }
+      const stat = await fs.stat(targetFile);
+      return (Date.now() - stat.mtimeMs >= staleEmptyMs) ? 'stale' : 'alive';
+    } catch (readErr) {
+      return readErr?.code === 'ENOENT' ? 'missing' : 'alive';
+    }
+  };
 
-      try {
-        const confirmed = await inspectLockStale();
-        if (confirmed === 'stale') {
-          const staleCopy = `${lockFile}.stale.${crypto.randomUUID()}`;
-          try {
-            await fs.rename(lockFile, staleCopy);
-            await fs.rm(staleCopy, { force: true }).catch(() => {});
-          } catch (renameErr) {
-            if (renameErr?.code !== 'ENOENT') return null;
-          }
-        }
-      } finally {
+  const retireStaleFile = async (targetFile) => {
+    const staleCopy = `${targetFile}.stale.${crypto.randomUUID()}`;
+    try {
+      await fs.rename(targetFile, staleCopy);
+      await fs.rm(staleCopy, { force: true }).catch(() => {});
+      return true;
+    } catch (renameErr) {
+      return renameErr?.code === 'ENOENT';
+    }
+  };
+
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    const acquired = await createLock();
+    if (acquired) return acquired;
+
+    const status = await inspectFileState(lockFile);
+    if (status === 'missing') continue;
+    if (status !== 'stale') return null;
+
+    // Serialize stale-lock recovery with a PID/inode-tracked `.recover` lockfile and
+    // acquire the fresh `lockFile` inside the critical section before releasing `.recover`.
+    const recoverFile = `${lockFile}.recover`;
+    let recoverHandle = null;
+    let recIno = null;
+    try {
+      recoverHandle = await fs.open(recoverFile, 'wx', 0o600);
+      await recoverHandle.writeFile(JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() }) + '\n');
+      recIno = (await recoverHandle.stat()).ino;
+      await recoverHandle.close();
+      recoverHandle = null;
+    } catch (recErr) {
+      if (recoverHandle) {
+        await recoverHandle.close().catch(() => {});
         await fs.rm(recoverFile, { force: true }).catch(() => {});
       }
+      if (recErr?.code === 'EEXIST') {
+        if (await inspectFileState(recoverFile) === 'stale') {
+          await retireStaleFile(recoverFile);
+        } else {
+          await new Promise((resolve) => setTimeout(resolve, 40));
+        }
+        continue;
+      }
+      return null;
+    }
+
+    try {
+      const confirmed = await inspectFileState(lockFile);
+      if (confirmed === 'stale') {
+        if (!await retireStaleFile(lockFile)) return null;
+      }
+      if (confirmed === 'stale' || confirmed === 'missing') {
+        const won = await createLock();
+        if (won) return won;
+      }
+    } finally {
+      try {
+        const cur = await fs.stat(recoverFile);
+        if (recIno != null && cur.ino === recIno) {
+          await fs.rm(recoverFile, { force: true }).catch(() => {});
+        }
+      } catch {}
     }
   }
   return null;

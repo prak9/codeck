@@ -1,8 +1,8 @@
 import { bindWorkfiles, uploadWorkContext } from './workfiles.js?v=4';
 import { renderSessionProgress } from './session-progress.js?v=2';
 import { bindHistorySearch } from './history-search.js?v=4';
-import { bindAlwaysOnPanel } from './always-on-panel.js?v=6';
-import { bindWorkstation, workstationTarget } from './workstation.js?v=37';
+import { bindAlwaysOnPanel } from './always-on-panel.js?v=7';
+import { bindWorkstation, workstationTarget } from './workstation.js?v=38';
 import { sessionExecutionState, executionLabel, checkpointLabel } from './execution-status.js?v=3';
 import { createTerminalStream, decodeTerminalSocketMessage } from './terminal-stream.js?v=2';
 import { bindMobileScroll } from './mobile-scroll.js?v=2';
@@ -626,11 +626,12 @@ function updateSessionVisibilitySummary(
   hiddenPrefixes = parseSessionPrefixInput($('#hiddenSessionPrefixesInput').value),
   folderPrefixes = parseSessionPrefixInput($('#folderSessionPrefixesInput').value),
 ) {
-  const { visible, hidden } = sessionVisibilityPartition(hiddenPrefixes);
+  const { visible, hidden, botCount } = sidebarSessionPartition(hiddenPrefixes);
   const folderCount = groupSessionsByPrefix(visible, folderPrefixes)
     .filter((entry) => entry.type === 'folder').length;
+  const botSuffix = botCount > 0 ? `，另有 ${botCount} 个在上方 Bots 展示` : '';
   $('#sessionVisibilitySummary').textContent = state.sessions.length
-    ? `将显示 ${visible.length} 个会话（${folderCount} 个文件夹），隐藏 ${hidden.length} 个。`
+    ? `将显示 ${visible.length} 个会话（${folderCount} 个文件夹），隐藏 ${hidden.length} 个${botSuffix}。`
     : '当前没有运行中的 tmux 会话。';
 }
 
@@ -706,7 +707,7 @@ function sessionEntryHtml(session, index) {
   return `
     <div class="session-entry">
       <button type="button" class="session-row ${session.name === state.active ? 'active' : ''}" data-session="${escapeHtml(session.name)}" data-attention="${escapeHtml(session.checkpoint?.attention?.id || '')}">
-        <span class="session-index">${index + 1}</span>
+        <span class="session-index">${index >= 0 ? index + 1 : 'B'}</span>
         <span class="session-icon">${session.agent ? agentLabels[session.agent.kind]?.icon || '›_' : '$_'}</span>
         <span class="session-copy"><b title="${escapeHtml(session.name)}">${escapeHtml(session.name)}</b><small>${escapeHtml(meta)}</small>${checkpointLabel(session.checkpoint) ? `<small title="${escapeHtml((session.checkpoint?.updatedAt || '') + ' · ' + checkpointLabel(session.checkpoint))}">${escapeHtml(checkpointLabel(session.checkpoint))}</small>` : ''}</span>
         <span class="presence ${status}" title="${statusText}"></span>
@@ -798,13 +799,14 @@ function renderSessions({ force = false } = {}) {
   const visible = sortSessionsStable(rawVisible);
   syncSessionVisibilityButton(hidden.length);
   if ($('#sessionVisibilityDialog').open) updateSessionVisibilitySummary();
-  if (!visible.length) {
+  const query = $('#sessionSearch')?.value || '';
+  if (!query.trim() && !visible.length) {
     list.replaceChildren(sessionListEmpty(hidden.length, botCount));
     return;
   }
   const indexByName = new Map(visible.map((session, index) => [session.name, index]));
-  const query = $('#sessionSearch')?.value || '';
-  const matches = filterSessionNames(visible, query);
+  const searchPool = query.trim() ? sortSessionsStable(sessionVisibilityPartition().visible) : visible;
+  const matches = filterSessionNames(searchPool, query);
   if (!matches.length) {
     list.textContent = '没有匹配的会话，请更换关键词';
     return;
@@ -812,7 +814,7 @@ function renderSessions({ force = false } = {}) {
   const entries = query.trim() ? matches.map(item => ({ type: 'session', item })) : groupSessionsByPrefix(matches, state.folderSessionPrefixes);
   list.innerHTML = entries.map((entry) => entry.type === 'folder'
     ? sessionFolderHtml(entry, indexByName)
-    : sessionEntryHtml(entry.item, indexByName.get(entry.item.name))).join('');
+    : sessionEntryHtml(entry.item, indexByName.has(entry.item.name) ? indexByName.get(entry.item.name) : -1)).join('');
   bindSessionListDelegates(list);
   if (focusedSession) {
     [...list.querySelectorAll('[data-session]')].find((row) => row.dataset.session === focusedSession)?.focus({ preventScroll: true });
@@ -1320,12 +1322,13 @@ function handleQuickSwitchKeydown(event) {
 
 function renderQuickSwitcherList(query = '') {
   const list = $('#switchList');
-  const visible = sessionVisibilityPartition().visible;
-  const indexByName = new Map(visible.map((session, index) => [session.name, index + 1]));
+  const visible = sortSessionsStable(sessionVisibilityPartition().visible);
+  const sidebarVisible = sortSessionsStable(sidebarSessionPartition().visible);
+  const indexByName = new Map(sidebarVisible.map((session, index) => [session.name, index + 1]));
   const matches = filterQuickSwitchSessions(visible, query);
   list.innerHTML = matches.map((session) => `
     <button class="switch-row ${session.name === state.active ? 'active' : ''}" data-switch-session="${escapeHtml(session.name)}">
-      <span class="switch-index">${indexByName.get(session.name) || ''}</span>
+      <span class="switch-index">${indexByName.get(session.name) || 'Bot'}</span>
       <span class="switch-name">${escapeHtml(session.agent?.name || session.name)}</span>
       <small>${session.agent ? `${agentLabels[session.agent.kind]?.name || session.agent.kind} · ${escapeHtml(session.name)}` : 'tmux session'}</small>
     </button>`).join('') || `<p class="list-empty">${query.trim() ? '没有匹配的会话' : '没有可见的 tmux 会话'}</p>`;

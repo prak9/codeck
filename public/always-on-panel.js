@@ -152,8 +152,7 @@ export function bindAlwaysOnPanel({ button, badge, token, enabled = () => true, 
                 method: 'POST',
                 body: JSON.stringify({ decision: 'approved', note: noteInput.value.trim() || null }),
               });
-              statusEl.textContent = `已批准：${item.summary}`;
-              await renderCurrentTab();
+              await renderCurrentTab({ statusMessage: `已批准：${item.summary}` });
             }),
           }, '批准'),
           el('button', {
@@ -164,8 +163,7 @@ export function bindAlwaysOnPanel({ button, badge, token, enabled = () => true, 
                 method: 'POST',
                 body: JSON.stringify({ decision: 'rejected', note: noteInput.value.trim() || null }),
               });
-              statusEl.textContent = `已拒绝：${item.summary}`;
-              await renderCurrentTab();
+              await renderCurrentTab({ statusMessage: `已拒绝：${item.summary}` });
             }),
           }, '拒绝'),
         );
@@ -192,8 +190,7 @@ export function bindAlwaysOnPanel({ button, badge, token, enabled = () => true, 
                 method: 'POST',
                 body: JSON.stringify({ decision: 'accepted' }),
               });
-              statusEl.textContent = `已采纳并更新目标：${prop.title}`;
-              await renderCurrentTab();
+              await renderCurrentTab({ statusMessage: `已采纳并更新目标：${prop.title}` });
             }),
           }, '采纳'),
           el('button', {
@@ -204,8 +201,7 @@ export function bindAlwaysOnPanel({ button, badge, token, enabled = () => true, 
                 method: 'POST',
                 body: JSON.stringify({ decision: 'rejected' }),
               });
-              statusEl.textContent = `已忽略：${prop.title}`;
-              await renderCurrentTab();
+              await renderCurrentTab({ statusMessage: `已忽略：${prop.title}` });
             }),
           }, '忽略'),
         );
@@ -220,26 +216,24 @@ export function bindAlwaysOnPanel({ button, badge, token, enabled = () => true, 
       el('button', {
         type: 'button',
         class: 'always-on-btn',
-        onclick: async () => {
+        onclick: runAction(async () => {
           statusEl.textContent = '正在汇总简报…';
-          try {
-            const res = await apiFetch('/api/always-on/outbox/digest', { method: 'POST', body: JSON.stringify({ title: '个人行动简报' }) });
-            statusEl.textContent = res.count ? `已汇总 ${res.count} 条进展` : '当前没有待汇总的进展';
-            await renderCurrentTab();
-          } catch (e) { statusEl.textContent = e.message; }
-        },
+          const res = await apiFetch('/api/always-on/outbox/digest', { method: 'POST', body: JSON.stringify({ title: '个人行动简报' }) });
+          await renderCurrentTab({
+            statusMessage: res.count ? `已汇总 ${res.count} 条进展` : '当前没有待汇总的进展',
+          });
+        }),
       }, '汇总简报'),
       el('button', {
         type: 'button',
         class: 'always-on-btn',
-        onclick: async () => {
+        onclick: runAction(async () => {
           statusEl.textContent = '正在复盘近期反馈…';
-          try {
-            const res = await apiFetch('/api/always-on/proposals/generate', { method: 'POST' });
-            statusEl.textContent = res.generated ? `发现 ${res.generated} 条优化建议` : '暂无新的优化建议';
-            await renderCurrentTab();
-          } catch (e) { statusEl.textContent = e.message; }
-        },
+          const res = await apiFetch('/api/always-on/proposals/generate', { method: 'POST' });
+          await renderCurrentTab({
+            statusMessage: res.generated ? `发现 ${res.generated} 条优化建议` : '暂无新的优化建议',
+          });
+        }),
       }, '复盘建议'),
     );
     bodyEl.append(utilRow);

@@ -1,8 +1,8 @@
 import { bindWorkfiles, uploadWorkContext } from './workfiles.js?v=4';
 import { renderSessionProgress } from './session-progress.js?v=2';
 import { bindHistorySearch } from './history-search.js?v=4';
-import { bindAlwaysOnPanel } from './always-on-panel.js?v=6';
-import { bindWorkstation, sameWorkstationTarget, workstationTarget } from './workstation.js?v=37';
+import { bindAlwaysOnPanel } from './always-on-panel.js?v=7';
+import { bindWorkstation, sameWorkstationTarget, workstationTarget } from './workstation.js?v=38';
 import { turnStatusLabel, executionLabel, checkpointLabel } from './execution-status.js?v=3';
 import { filterSessionNames } from './session-search.js?v=1';
 import { filterQuickSwitchSessions } from './terminal-ux.js?v=1';
@@ -1139,6 +1139,7 @@ async function loadThreads({ quiet = false } = {}) {
   const generation = state.threadListGeneration;
   const load = (async () => {
     if (!quiet) {
+      threadListRenderSignature = null;
       $('#threadList').replaceChildren(element('div', 'thread-empty', '正在读取会话…'));
     }
     const queuedSnapshot = state.sessionSnapshot;
@@ -1413,11 +1414,12 @@ function updateSessionVisibilitySummary(
   hiddenPrefixes = parseSessionPrefixInput($('#hiddenSessionPrefixesInput').value),
   folderPrefixes = parseSessionPrefixInput($('#folderSessionPrefixesInput').value),
 ) {
-  const { visible, hidden } = sessionVisibilityPartition(hiddenPrefixes);
+  const { visible, hidden, botCount } = sidebarThreadPartition(hiddenPrefixes);
   const folderCount = groupSessionsByPrefix(visible, folderPrefixes, (thread) => thread.tmux?.name)
     .filter((entry) => entry.type === 'folder').length;
+  const botSuffix = botCount > 0 ? `，另有 ${botCount} 个在上方 Bots 展示` : '';
   $('#sessionVisibilitySummary').textContent = state.threads.length
-    ? `将显示 ${visible.length} 个会话（${folderCount} 个文件夹），隐藏 ${hidden.length} 个。`
+    ? `将显示 ${visible.length} 个会话（${folderCount} 个文件夹），隐藏 ${hidden.length} 个${botSuffix}。`
     : '当前没有运行中的 tmux 会话。';
 }
 
@@ -1467,7 +1469,7 @@ function threadProgressSummary(thread) {
   return label ? `C:${label}` : '';
 }
 
-function computeThreadListSignature(visible, hiddenCount, query) {
+function computeThreadListSignature(visible, hiddenCount, query, botCount = 0) {
   return sessionsRenderSignature(visible, {
     row: (thread) => remoteThreadRenderFields(thread, {
       status: threadExecutionState,
@@ -1477,6 +1479,7 @@ function computeThreadListSignature(visible, hiddenCount, query) {
     }),
     extra: [
       String(hiddenCount),
+      String(botCount),
       query,
       String(state.sessionClosePending),
       state.expandedSessionFolders.join('\u001f'),
@@ -1495,9 +1498,11 @@ function setSessionFolderOpen(prefix, open) {
   // The live <details> node already reflects this toggle; refresh the signature so
   // the next 750ms snapshot does not tear down the sidebar DOM unnecessarily.
   if (threadListRenderSignature !== null) {
-    const { visible: rawVisible, hidden } = sidebarThreadPartition();
-    const visible = sortSessionsStable(rawVisible, (thread) => thread.tmux?.name || thread.name || thread.id);
-    threadListRenderSignature = computeThreadListSignature(visible, hidden.length, $('#sessionSearch')?.value || '');
+    const query = $('#sessionSearch')?.value || '';
+    const { visible: rawVisible, hidden, botCount } = sidebarThreadPartition();
+    const listPool = query.trim() ? sessionVisibilityPartition().visible : rawVisible;
+    const visible = sortSessionsStable(listPool, (thread) => thread.tmux?.name || thread.name || thread.id);
+    threadListRenderSignature = computeThreadListSignature(visible, hidden.length, query, botCount);
   }
 }
 
@@ -1553,7 +1558,7 @@ function threadRow(thread, index) {
   const presence = element('span', `presence ${status}`);
   presence.title = statusText;
   button.append(
-    element('span', 'thread-index', index + 1),
+    element('span', 'thread-index', index >= 0 ? index + 1 : 'B'),
     element('span', 'thread-glyph', details.glyph),
     copy,
     presence,
@@ -1651,7 +1656,10 @@ function renderThreadList({ force = false } = {}) {
   syncSessionVisibilityButton(hidden.length);
   if ($('#sessionVisibilityDialog').open) updateSessionVisibilitySummary();
   const query = $('#sessionSearch')?.value || '';
-  const signature = computeThreadListSignature(visible, hidden.length, query);
+  const searchPool = query.trim()
+    ? sortSessionsStable(sessionVisibilityPartition().visible, (thread) => thread.tmux?.name || thread.name || thread.id)
+    : visible;
+  const signature = computeThreadListSignature(searchPool, hidden.length, query, botCount);
   if (!force && signature === threadListRenderSignature) return;
   threadListRenderSignature = signature;
   const scrollTop = list.scrollTop;
@@ -1660,12 +1668,12 @@ function renderThreadList({ force = false } = {}) {
   const focusedTmuxSession = focusedThread?.dataset.tmuxSession;
   const focusedProgress = Boolean(document.activeElement?.closest?.('.thread-progress-button'));
   const focusedFolder = document.activeElement?.closest?.('[data-session-folder]')?.dataset.sessionFolder;
-  if (!visible.length) {
+  if (!query.trim() && !visible.length) {
     list.replaceChildren(threadListEmpty(hidden.length, botCount));
     return;
   }
   const indexByThread = new Map(visible.map((thread, index) => [thread, index]));
-  const matches = filterSessionNames(visible, query, thread => thread.tmux?.name || thread.name || thread.preview);
+  const matches = filterSessionNames(searchPool, query, thread => thread.tmux?.name || thread.name || thread.preview);
   if (!matches.length) {
     list.textContent = '没有匹配的会话，请更换关键词';
     return;
@@ -1673,7 +1681,7 @@ function renderThreadList({ force = false } = {}) {
   const entries = query.trim() ? matches.map(item => ({ type: 'session', item })) : groupSessionsByPrefix(matches, state.folderSessionPrefixes, (thread) => thread.tmux?.name);
   const rows = entries.map((entry) => entry.type === 'folder'
     ? threadFolder(entry, indexByThread)
-    : threadRow(entry.item, indexByThread.get(entry.item)));
+    : threadRow(entry.item, indexByThread.has(entry.item) ? indexByThread.get(entry.item) : -1));
   list.replaceChildren(...rows);
   if (focusedThreadId) {
     [...list.querySelectorAll('[data-thread-id]')]
@@ -4447,8 +4455,14 @@ alwaysOnPanel.sync();
 
 workstation = bindWorkstation({
   host: $('.conversation-shell'), token: () => state.token, enabled: () => workstationOwnerToken === state.token,
-  sessions: () => state.threads.map(thread => ({ name: thread.tmux?.name, createdAt: thread.tmux?.createdAt,
-    agent: { kind: thread.provider, id: thread.id.startsWith('tmux:') ? '' : thread.id }, checkpoint: thread.tmux?.checkpoint })),
+  sessions: () => state.threads.map(thread => ({
+    name: thread.tmux?.name,
+    createdAt: thread.tmux?.createdAt,
+    status: thread.tmux?.status,
+    executionState: threadExecutionState(thread),
+    agent: { kind: thread.provider, id: thread.id.startsWith('tmux:') ? '' : thread.id },
+    checkpoint: thread.tmux?.checkpoint,
+  })),
   active: () => ({ target: workstationTarget(currentWorkfilesTarget()) }),
   openSession: async (target, anchor) => {
     const findMatch = () => state.threads.find(thread => target.threadId
