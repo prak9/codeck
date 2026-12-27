@@ -17,6 +17,7 @@ import {
   applyAgentEvent,
   applyTmuxSnapshot,
   checkpointTerminalActivity,
+  effectiveTurnStatus,
   findTmuxThreadTarget,
   findTmuxThreadReplacement,
   isUserMessageDeliveryReceived,
@@ -32,7 +33,7 @@ import {
   turnErrorText,
   userMessageDeliveryBaseline,
   userMessageText,
-} from './agent-model.js?v=62';
+} from './agent-model.js?v=63';
 import { reconcileChildOrder } from './keyed-children.js?v=1';
 import { remoteThreadRenderFields, sessionsRenderSignature } from './session-render.js?v=3';
 import { composerControlState, composerSubmitAction, createComposerRequestGate, draftAfterSuccessfulSend, sessionStatusAfterSend } from './remote-composer.js?v=7';
@@ -1151,12 +1152,16 @@ async function loadThreads({ quiet = false } = {}) {
     const activeThread = findTmuxThreadTarget(state.threads, state.thread);
     if (activeThread?.tmux && state.thread) {
       const previousQuestion = state.thread.tmux?.question?.id;
+      const previousStatus = state.thread.tmux?.status;
       if (applyTmuxSnapshot(state.thread, activeThread.tmux)) {
         state.threadRefreshUntil = Date.now() + THREAD_COMPLETION_REFRESH_MS;
         state.threadCompletionRefreshUntil = state.threadRefreshUntil;
         refreshActiveThread({ force: true }).catch(() => {});
       }
-      if (previousQuestion !== state.thread.tmux?.question?.id) scheduleThreadRender(false);
+      if (previousQuestion !== state.thread.tmux?.question?.id
+        || (state.provider === 'agy' && previousStatus !== state.thread.tmux?.status)) {
+        scheduleThreadRender(false);
+      }
     }
     const replacement = findTmuxThreadReplacement(state.threads, state.thread);
     if (replacement?.provider === 'shell') openShellThread(replacement, { quiet: true });
@@ -2278,7 +2283,7 @@ function itemNode(item, turn) {
     const node = element('div', 'message assistant-message');
     node._replyItem = item;
     displayReply(node, item);
-    if (effectiveTurnStatus(turn) === 'inProgress' && item === turn.items.at(-1)) node.classList.add('streaming');
+    if (effectiveTurnStatus(turn, state.thread, state.provider) === 'inProgress' && item === turn.items.at(-1)) node.classList.add('streaming');
     return node;
   }
   if (item.codeckImages?.length) {
@@ -2298,7 +2303,7 @@ function itemNode(item, turn) {
 }
 
 function reconcileItemNode(existing, item, turn, agyStatus, itemKey) {
-  const isStreaming = effectiveTurnStatus(turn) === 'inProgress' && item === turn.items.at(-1);
+  const isStreaming = effectiveTurnStatus(turn, state.thread, state.provider) === 'inProgress' && item === turn.items.at(-1);
   if (existing && existing._codeckItem === item) {
     if (item.type === 'agentMessage') {
       existing.classList.toggle('streaming', isStreaming);
@@ -2398,15 +2403,8 @@ function syncAgentOutputActions(existing, text, label = '复制本轮模型输�
   return existing;
 }
 
-function effectiveTurnStatus(turn) {
-  if (turn?.status === 'inProgress' && state.provider === 'agy' && state.thread?.tmux?.status === 'done') {
-    return 'completed';
-  }
-  return turn?.status;
-}
-
 function syncTurnFoot(existing, turn) {
-  const status = effectiveTurnStatus(turn);
+  const status = effectiveTurnStatus(turn, state.thread, state.provider);
   const duration = Number.isFinite(turn.durationMs) ? ` · ${Math.max(.1, turn.durationMs / 1000).toFixed(1)} 秒` : '';
   const footKey = status === 'inProgress' ? 'inProgress' : `${turnStatusLabel(status)}${duration}`;
   if (existing && existing._codeckFootKey === footKey) return existing;

@@ -202,7 +202,19 @@ test('AGY received delivery badge clarifies queued turn wait while session is ac
   f.state.provider = 'agy';
   f.state.thread.provider = 'agy';
   f.state.thread.tmux.status = 'working';
+  f.state.thread.liveOutput = '⠋ Running live AGY tool...';
+  f.state.thread.turns[0].status = 'inProgress';
   await f.context.submitComposer();
+  assert.equal(f.sent.length, 1);
+  assert.equal(f.sent[0].mode, 'followUp', 'working AGY turn must never steer with turnId');
+  assert.equal(f.sent[0].turnId, undefined, 'omitting turnId preserves AgentHub receipt persistence');
+  assert.equal(
+    f.state.thread.turns[0].items.some((entry) => entry.type === 'terminalOutput' && entry.text.includes('Running live AGY tool')),
+    true,
+    'pre-send AGY liveOutput is checkpointed onto the active inProgress turn',
+  );
+  assert.equal(f.state.thread.turns.length, 2, 'follow-up delivery creates its own deliveryOnly turn');
+  assert.equal(f.state.thread.turns[1].deliveryOnly, true);
   const item = f.state.thread.turns.at(-1).items[0];
   assert.equal(
     f.context.itemNode(item, f.state.thread.turns.at(-1)).children.at(-1)?.textContent,

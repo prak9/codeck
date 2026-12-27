@@ -431,6 +431,8 @@ test('AGY history extracts field-3 user prompt items and computes accurate turn 
     // 4. Active AGY inProgress turn MUST still show live tmux activity card, prefer tmux.activity,
     //    and attach checkpointTerminalActivity onto the active AGY turn itself (never an earlier turn or detached localOnly turn)
     const {
+      latestRunningTurn,
+      threadExecutionState,
       shouldShowTerminalActivity,
       agentActivityText,
       checkpointTerminalActivity,
@@ -446,6 +448,8 @@ test('AGY history extracts field-3 user prompt items and computes accurate turn 
         activeTurn,
       ],
     };
+    assert.equal(latestRunningTurn(activeThread), null, 'AGY has no structured streaming/steerable turn');
+    assert.equal(threadExecutionState(activeThread), 'working');
     assert.equal(shouldShowTerminalActivity(activeThread), true);
     assert.equal(agentActivityText(activeThread), '正在运行测试');
     const checkpointed = checkpointTerminalActivity(activeThread, { commandId: 'stop-1' });

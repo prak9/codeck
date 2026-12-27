@@ -651,17 +651,27 @@ export function applyAcceptedUserMessage(currentThread, {
 }
 
 export function latestRunningTurn(thread) {
+  // AGY reads SQLite steps without live structured streaming items or mid-turn steering;
+  // its live progress and follow-up receipts are driven by tmux.status and AgentHub.
+  if (thread?.provider === 'agy') return null;
   if (thread?.tmux?.question || ['done', 'background'].includes(thread?.tmux?.status)) return null;
   const latest = asArray(thread?.turns).findLast(turn => !turn.deliveryOnly && !turn.localOnly);
   return ['inProgress', 'running'].includes(latest?.status) ? latest : null;
+}
+
+export function effectiveTurnStatus(turn, thread, provider = thread?.provider) {
+  const kind = provider || thread?.provider;
+  if (turn?.status === 'inProgress' && kind === 'agy' && thread?.tmux?.status === 'done') {
+    return 'completed';
+  }
+  return turn?.status;
 }
 
 export function checkpointTerminalActivity(currentThread, { commandId, output, turnId } = {}) {
   const capturedOutput = output != null;
   if (!currentThread || currentThread.provider === 'shell' || !commandId
     || (!capturedOutput
-      && (currentThread.tmux?.status !== 'working'
-        || (currentThread.provider !== 'agy' && latestRunningTurn(currentThread))))) return currentThread;
+      && (currentThread.tmux?.status !== 'working' || latestRunningTurn(currentThread)))) return currentThread;
   const text = String(output ?? currentThread.liveOutput ?? currentThread.tmux?.liveOutput ?? '').trimEnd();
   if (!text.trim()) return currentThread;
   const turns = asArray(currentThread.turns);
@@ -738,7 +748,7 @@ export function shouldShowTerminalActivity(thread) {
   if (!tmux) return false;
   if (thread.nativeCommand?.text || tmux.commandOutput?.text) return true;
   if (thread.provider === 'shell' || tmux.available === false) return true;
-  if (latestRunningTurn(thread) && thread.provider !== 'agy') return false;
+  if (latestRunningTurn(thread)) return false;
   if (tmux.status === 'working') return true;
   if (!thread.liveOutput && !tmux.liveOutput) return false;
 
@@ -755,9 +765,6 @@ export function shouldShowTerminalActivity(thread) {
 }
 
 export function agentActivityText(thread) {
-  if (thread?.provider === 'agy' && thread?.tmux?.status === 'working') {
-    return thread.tmux.activity || '终端 Agent 正在工作';
-  }
   const turn = latestRunningTurn(thread);
   if (!turn) return thread?.tmux?.status === 'working'
     ? thread.tmux.activity || '终端 Agent 正在工作'

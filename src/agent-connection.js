@@ -791,7 +791,9 @@ export class AgentHub {
           ...baseline,
           ...(deliveryBaseline ? { deliveryBaseline } : {}),
         });
-        const receiptRecorded = !turnId && provider !== 'shell' && commandId
+        const backendRecordsSteer = provider !== 'shell'
+          && typeof this.registry.backend(provider)?.recordSessionMessage === 'function';
+        const receiptRecorded = (!turnId || !backendRecordsSteer) && provider !== 'shell' && commandId
           && !text.startsWith('/') && (!result?.terminalOutput || result.terminalWorking)
           && this.#recordSessionMessageReceipt(provider, {
             threadId, text, commandId, tmuxSession: sessionName,

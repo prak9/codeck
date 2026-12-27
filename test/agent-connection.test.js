@@ -2341,3 +2341,44 @@ test('expired or already-resolved approval responses purge pendingRequests and d
   assert.equal(hub.clients.get(socket).deliveredRequests.size, 0, 'expired request must be removed from deliveredRequests');
   socket.close();
 });
+
+test('AgentHub still records and restores AGY receipts even when a client sends steer/turnId on an active turn', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const feed = new FakeSnapshotFeed();
+  const agy = new FakeBackend('agy');
+  agy.recordSessionMessage = undefined; // Matches real AgyAgentBackend (no backend-side steer store).
+  const hub = new AgentHub(new AgentRegistry({ agy }, { sendTmuxMessage: async () => ({ inputReceived: true }) }), { threadFeed: feed });
+  const socket = new FakeSocket();
+  hub.handleConnection(socket, { streamVersion: 2 });
+  const target = { provider: 'agy', threadId: 'conv-agy', tmuxSession: 'agy-work' };
+  agy.turns = [{ id: '1611', status: 'inProgress', items: [{ id: 'agy-step-1611', type: 'userMessage', content: [{ type: 'text', text: 'first' }] }] }];
+
+  send(socket, {
+    id: 1,
+    type: 'sendSessionMessage',
+    ...target,
+    commandId: 'cmd-agy-steer-fallback',
+    mode: 'steer',
+    turnId: '1611',
+    text: 'follow up while busy',
+    baselineVersion: 2,
+    baselineUserMessageId: 'agy-step-1611',
+    baselineTurnId: '1611',
+    baselineMatchingTextCount: 0,
+  });
+  await new Promise(setImmediate);
+  assert.equal(socket.sent.find((m) => m.id === 1)?.ok, true);
+
+  send(socket, { id: 2, type: 'openThread', ...target });
+  await new Promise(setImmediate);
+  const opened = socket.sent.find((m) => m.id === 2).result.thread;
+  assert.equal(opened.turns.at(-1).deliveryOnly, true);
+  assert.equal(opened.turns.at(-1).items[0].id, 'delivery:cmd-agy-steer-fallback');
+
+  t.mock.timers.tick(60_001);
+  send(socket, { id: 3, type: 'openThread', ...target });
+  await new Promise(setImmediate);
+  const timedOut = socket.sent.find((m) => m.id === 3).result.thread;
+  assert.equal(timedOut.turns.at(-1).items[0].delivery.dismissible, true);
+  socket.close();
+});

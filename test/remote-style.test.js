@@ -110,7 +110,7 @@ test('remote light theme uses the neutral floating surfaces from the supplied re
   assert.match(css, /:root\[data-theme="light"\] \.composer\s*\{[^}]*border-radius:\s*29px;[^}]*background:\s*#fff;[^}]*box-shadow:\s*0 12px 36px #00000012/s);
   assert.match(css, /:root\[data-theme="light"\] \.sheet\s*\{[^}]*background:\s*#fff;/s);
   assert.match(html, /\/remote\.css\?v=66/);
-  assert.match(html, /\/remote\.js\?v=236/);
+  assert.match(html, /\/remote\.js\?v=237/);
   assert.match(html, /\/workstation\.css\?v=23/);
   assert.match(appHtml, /\/workstation\.css\?v=23/);
 });
@@ -332,7 +332,7 @@ test('an open Agent session has a labelled touch-sized progress shortcut above t
   assert.match(remoteJs, /const PROGRESS_PROMPT = AUTONOMY_PROGRESS_PROMPT/);
   assert.match(remoteJs, /progressButton'\)\.addEventListener\('click', askProgress\)/);
   assert.match(html, /remote\.css\?v=66/);
-  assert.match(html, /remote\.js\?v=236/);
+  assert.match(html, /remote\.js\?v=237/);
 });
 
 test('remote supports code block copy, scroll memory across thread switches, and Cmd/Ctrl+K quick switch', () => {
@@ -387,8 +387,9 @@ test('remote supports code block copy, scroll memory across thread switches, and
   assert.match(appJs, /onBotsChange:\s*\(\)\s*=>\s*renderSessions\(\)/);
   assert.match(remoteJs, /sidebarThreadPartition/);
   assert.match(remoteJs, /onBotsChange:\s*\(\)\s*=>\s*renderThreadList\(\)/);
-  assert.match(remoteJs, /agent-model\.js\?v=62/);
+  assert.match(remoteJs, /agent-model\.js\?v=63/);
   assert.match(remoteJs, /effectiveTurnStatus/);
+  assert.match(remoteJs, /previousStatus !== state\.thread\.tmux\?\.status/);
   assert.match(remoteJs, /node\?\._codeckTurn === turn && node\._codeckAgyStatus === agyStatus/);
   assert.match(swJs, /event\.waitUntil\(writeAndPrune\)/);
 });

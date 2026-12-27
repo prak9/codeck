@@ -4,13 +4,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { reconcileChildOrder } from '../public/keyed-children.js';
 import { agentOutputText, visibleOutput } from '../public/remote-copy.js';
-import { turnErrorText, userMessageText } from '../public/agent-model.js';
+import { effectiveTurnStatus, turnErrorText, userMessageText } from '../public/agent-model.js';
 import { turnStatusLabel } from '../public/execution-status.js';
 
 const source = fs.readFileSync(new URL('../public/remote.js', import.meta.url), 'utf8');
 
 function extractFn(name) {
-  const start = source.search(new RegExp(`^function ${name}\\(`, 'm'));
+  const start = source.search(new RegExp(`^(?:async )?function ${name}\\(`, 'm'));
   assert.ok(start >= 0, `missing function ${name} in public/remote.js`);
   const end = source.slice(start).search(/^}$/m);
   assert.ok(end >= 0, `unterminated function ${name}`);
@@ -125,6 +125,7 @@ function createFixture() {
     reconcileChildOrder,
     agentOutputText,
     visibleOutput,
+    effectiveTurnStatus,
     turnErrorText,
     userMessageText,
     turnStatusLabel,
@@ -146,7 +147,7 @@ function createFixture() {
   });
   for (const fn of [
     'statusText', 'safeJson', 'clippedText', 'updateToolCard', 'toolCard',
-    'toolCardSpec', 'effectiveTurnStatus', 'itemNode', 'reconcileItemNode', 'agentOutputActions',
+    'toolCardSpec', 'itemNode', 'reconcileItemNode', 'agentOutputActions',
     'syncAgentOutputActions', 'syncTurnFoot', 'turnImagesObserveKey',
     'reconcileTurnNode', 'renderTurn',
   ]) {
@@ -246,4 +247,47 @@ test('streaming updates reconcile an active turn in place without recreating unc
   context.reconcileTurnNode(idleSection, agyTurn, '', 'agy:agy-1:agy-work');
   assert.equal(idleSection.querySelector('.assistant-message').classList.contains('streaming'), true);
   assert.ok(idleSection.querySelector('.turn-foot').querySelector('.spinner'));
+
+  // Verify loadThreads schedules thread render on AGY background -> done even without a mounted .terminal-activity card
+  const { tmuxSessionsToThreads, findTmuxThreadTarget, applyTmuxSnapshot, findTmuxThreadReplacement } = await import('../public/agent-model.js');
+  let scheduled = 0;
+  const loadState = {
+    provider: 'agy',
+    providers: ['codex', 'claude', 'qodercli'],
+    token: 'tok',
+    threadListGeneration: 0,
+    sessionSnapshot: {
+      sessions: [{ name: 'agy-work', createdAt: 100, status: 'done', agent: { kind: 'agy', id: 'agy-1' } }],
+    },
+    threads: [],
+    thread: { id: 'agy-1', provider: 'agy', tmux: { name: 'agy-work', createdAt: 100, status: 'background', available: true } },
+    threadLoad: null,
+  };
+  const loadCtx = vm.createContext({
+    state: loadState,
+    requestedTmuxSession: '',
+    threadListRenderSignature: null,
+    THREAD_COMPLETION_REFRESH_MS: 5_000,
+    Date,
+    $: () => new FakeNode('div'),
+    element: (tag, cls, text) => new FakeNode(tag, cls, text),
+    validateOwnerToken: async () => ({ sessions: [] }),
+    tmuxSessionsToThreads,
+    findTmuxThreadTarget,
+    applyTmuxSnapshot,
+    findTmuxThreadReplacement,
+    refreshActiveThread: async () => {},
+    scheduleThreadRender: () => { scheduled += 1; },
+    renderThreadList() {},
+    updateTerminalActivity() {},
+    renderComposerState() {},
+    openShellThread() {},
+    openPendingThread() {},
+    handoffTmuxThread: async () => {},
+    openListedThread: async () => {},
+  });
+  vm.runInContext(extractFn('loadThreads'), loadCtx);
+  await loadCtx.loadThreads({ quiet: true });
+  assert.equal(loadState.thread.tmux.status, 'done');
+  assert.equal(scheduled, 1, 'AGY background -> done must schedule thread render to clear spinner');
 });
