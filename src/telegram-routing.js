@@ -39,7 +39,9 @@ export function validateRoute(plan, context) {
       if (cwd) {
         if (typeof cwd !== 'string') throw new Error('目录格式无效');
         if (cwd.startsWith('~/')) cwd = path.join(os.homedir(), cwd.slice(2));
-        const source = `${context.text}\n${context.clarification?.original || ''}`;
+        const source = [context.text, context.clarification?.original, ...(context.clarification?.answers || [])]
+          .filter(Boolean)
+          .join('\n');
         if (!path.isAbsolute(cwd) || (!context.sessions.some(s => s.cwd === cwd) && !source.includes(a.cwd))) throw new Error('目录不明确，请提供项目路径。');
       } else cwd = context.sessions.find(s => s.name === context.selected?.tmuxSession)?.cwd || process.cwd();
       return { kind: 'create', text: a.text.trim(), provider, cwd };

@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import express from 'express';
 import { createAgentImages, imageReferences } from '../src/agent-images.js';
-import { safeImageSource } from '../public/remote-images.js';
+import { createRemoteImages, safeImageSource } from '../public/remote-images.js';
 import { CodexAgentBackend } from '../src/agent-backends.js';
 import { EventEmitter } from 'node:events';
 import { AgentRegistry } from '../src/agent-connection.js';
@@ -128,4 +128,124 @@ test('image route requires a valid capability and validates file type, size and 
   assert.deepEqual(Buffer.from(await response.arrayBuffer()), png);
   for (const name of ['fake.png', 'link.png', 'large.png', 'missing.png']) assert.notEqual((await fetch(origin + url(name))).status, 200, name);
   assert.equal((await fetch(origin + url('image.png') + 'tampered')).status, 403);
+});
+
+test('createRemoteImages cancels prior job and re-observes cleanly when observeTurn is called again on a reused turn node', async () => {
+  const prevDoc = globalThis.document;
+  const prevLoc = globalThis.location;
+  const prevIO = globalThis.IntersectionObserver;
+  const prevFetch = globalThis.fetch;
+
+  const makeEl = (tag) => {
+    const el = {
+      tag,
+      className: '',
+      children: [],
+      isConnected: true,
+      attributes: {},
+      style: {},
+      setAttribute(k, v) { this.attributes[k] = v; },
+      removeAttribute(k) { delete this.attributes[k]; },
+      addEventListener() {},
+      querySelector() { return null; },
+      querySelectorAll() { return []; },
+      getBoundingClientRect() { return { top: 0, bottom: 100 }; },
+      append(...nodes) { this.children.push(...nodes); },
+      insertBefore(node) { this.children.push(node); },
+      close() {},
+      showModal() {},
+      focus() {},
+    };
+    return el;
+  };
+
+  let ioCallback = null;
+  const observed = new Set();
+  const ioEvents = [];
+  class FakeIntersectionObserver {
+    constructor(cb) { ioCallback = cb; }
+    observe(node) {
+      ioEvents.push(['observe', observed.has(node)]);
+      if (observed.has(node)) return; // Match real spec: observe() on already-observed node is a no-op
+      observed.add(node);
+    }
+    unobserve(node) {
+      ioEvents.push(['unobserve', observed.has(node)]);
+      observed.delete(node);
+    }
+  }
+
+  const fetched = [];
+  const abortedSignals = [];
+  let resolveFirst;
+  globalThis.document = {
+    body: makeEl('body'),
+    createElement: makeEl,
+    createTextNode: (text) => ({ tag: '#text', text }),
+  };
+  globalThis.location = { origin: 'https://codeck.local' };
+  globalThis.IntersectionObserver = FakeIntersectionObserver;
+  globalThis.fetch = async (url, init) => {
+    const idx = fetched.length;
+    fetched.push({ url, signal: init.signal });
+    init.signal.addEventListener('abort', () => abortedSignals.push(idx));
+    if (idx === 0) {
+      await new Promise((resolve, reject) => {
+        resolveFirst = resolve;
+        init.signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')));
+      });
+      return { ok: true, json: async () => ({ images: [{ path: '/a.png', url: '/api/agent-image?t=1', alt: 'stale' }] }) };
+    }
+    return { ok: true, json: async () => ({ images: [{ path: '/b.png', url: '/api/agent-image?t=2', alt: 'fresh' }] }) };
+  };
+
+  try {
+    const root = makeEl('div');
+    const renderer = createRemoteImages({ root, getToken: () => 'tok', changeLayout: fn => fn() });
+    const turnNode = makeEl('section');
+
+    // First observation starts fetching job1
+    renderer.observeTurn(turnNode, {
+      provider: 'codex',
+      threadId: 'th-1',
+      turn: { id: 'turn-1', status: 'completed', completedAt: 100, items: [{ id: 'i1' }] },
+    });
+    ioCallback([{ target: turnNode, isIntersecting: true }]);
+    await new Promise(resolve => setTimeout(resolve, 140));
+    assert.equal(fetched.length, 1);
+
+    // Re-observing the SAME connected node with updated items MUST abort job1 and unobserve before re-observing
+    renderer.observeTurn(turnNode, {
+      provider: 'codex',
+      threadId: 'th-1',
+      turn: { id: 'turn-1', status: 'completed', completedAt: 101, items: [{ id: 'i1' }, { id: 'i2' }] },
+    });
+    assert.deepEqual(abortedSignals, [0], 'prior in-flight job must be aborted on re-observe');
+    assert.ok(ioEvents.some(([op, wasObserved]) => op === 'unobserve' && wasObserved), 'must unobserve before re-observing reused node');
+    resolveFirst?.();
+
+    // New intersection triggers job2 cleanly and inserts exactly one supplemental gallery
+    ioCallback([{ target: turnNode, isIntersecting: true }]);
+    await new Promise(resolve => setTimeout(resolve, 160));
+    const turnFetches = fetched.filter(f => f.url.startsWith('/api/agent-turn-images'));
+    assert.equal(turnFetches.length, 2);
+    const galleries = turnNode.children.filter(c => c.className === 'remote-image-supplement');
+    assert.equal(galleries.length, 1, 'must insert exactly one supplement gallery without stale duplicates');
+
+    // unobserveTurn cancels pending observation cleanly
+    const turnNode2 = makeEl('section');
+    renderer.observeTurn(turnNode2, {
+      provider: 'codex',
+      threadId: 'th-1',
+      turn: { id: 'turn-2', status: 'completed', completedAt: 200, items: [{ id: 'i3' }] },
+    });
+    assert.equal(observed.has(turnNode2), true);
+    renderer.unobserveTurn(turnNode2);
+    assert.equal(observed.has(turnNode2), false);
+  } finally {
+    globalThis.document = prevDoc;
+    globalThis.location = prevLoc;
+    globalThis.IntersectionObserver = prevIO;
+    globalThis.fetch = prevFetch;
+  }
 });

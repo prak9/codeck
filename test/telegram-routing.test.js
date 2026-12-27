@@ -154,3 +154,21 @@ test('understandTelegram supports explicit routerProvider=agy with proxy env and
   );
   assert.equal(spawned, false);
 });
+
+test('validateRoute accepts an absolute cwd supplied in earlier clarification answers', () => {
+  const multiTurnContext = {
+    text: '用 codex',
+    sessions,
+    selected: null,
+    clarification: {
+      original: '帮我新建一个分析任务',
+      answers: ['目录在 /data/new-alpha-repo'],
+    },
+  };
+  const route = validateRoute(
+    { clarification: null, actions: [action('create', null, '帮我新建一个分析任务', '/data/new-alpha-repo', 'codex')] },
+    multiTurnContext,
+  );
+  assert.equal(route.actions[0].kind, 'create');
+  assert.equal(route.actions[0].cwd, '/data/new-alpha-repo');
+});

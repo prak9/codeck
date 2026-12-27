@@ -19,16 +19,38 @@ const IMAGE_MIMES = {
   '.svg': 'image/svg+xml',
 };
 
+const MAX_INLINE_IMAGE_BYTES = 5 * 1024 * 1024;
+const MAX_INLINE_IMAGE_COUNT = 50;
+
 async function inlineLocalMarkdownImages(markdownFile, markdown) {
-  const refs = extractLocalImageRefs(markdown);
+  const refs = extractLocalImageRefs(markdown).slice(0, MAX_INLINE_IMAGE_COUNT);
   if (!refs.length) return undefined;
-  const baseDir = path.dirname(path.resolve(markdownFile));
+  const realBase = await fs.realpath(path.dirname(path.resolve(markdownFile)));
   const images = {};
   for (const ref of refs) {
     const cleanRef = ref.split(/[?#]/)[0];
-    const resolved = path.isAbsolute(cleanRef) ? cleanRef : path.resolve(baseDir, cleanRef);
+    if (path.isAbsolute(cleanRef)) {
+      throw new Error(`Markdown 本地图片禁止使用绝对路径：${ref}`);
+    }
+    const candidate = path.resolve(realBase, cleanRef);
+    if (candidate !== realBase && !candidate.startsWith(`${realBase}${path.sep}`)) {
+      throw new Error(`Markdown 本地图片路径越界：${ref}`);
+    }
+    const resolved = await fs.realpath(candidate);
+    if (resolved !== realBase && !resolved.startsWith(`${realBase}${path.sep}`)) {
+      throw new Error(`Markdown 本地图片符号链接越界：${ref}`);
+    }
     const mime = IMAGE_MIMES[path.extname(resolved).toLowerCase()];
-    if (!mime) continue;
+    if (!mime) {
+      throw new Error(`Markdown 本地图片目标类型不受支持：${ref}`);
+    }
+    const stat = await fs.stat(resolved);
+    if (!stat.isFile()) {
+      throw new Error(`Markdown 本地图片不是普通文件：${ref}`);
+    }
+    if (stat.size > MAX_INLINE_IMAGE_BYTES) {
+      throw new Error(`Markdown 本地图片超过 5 MiB 限制：${ref}`);
+    }
     const bytes = await fs.readFile(resolved);
     images[ref] = `data:${mime};base64,${bytes.toString('base64')}`;
   }

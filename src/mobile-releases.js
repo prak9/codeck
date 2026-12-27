@@ -52,9 +52,30 @@ function parseSha256FromBody(body) {
   return match ? match[1].toLowerCase() : null;
 }
 
+const SAFE_HOST_RE = /^(?:\[[0-9a-fA-F:]+\]|[a-zA-Z0-9.-]+)(?::\d{1,5})?$/u;
+
+function isLoopbackAddress(address) {
+  return address === '127.0.0.1'
+    || address === '::1'
+    || address.startsWith('::ffff:127.');
+}
+
 function requestOrigin(req) {
-  const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim();
-  const host = String(req.headers['x-forwarded-host'] || req.headers.host || '127.0.0.1:4310').split(',')[0].trim();
+  const remote = String(req?.socket?.remoteAddress || '').trim();
+  const trustForwarded = isLoopbackAddress(remote);
+  const rawProto = String(
+    (trustForwarded ? req.headers['x-forwarded-proto'] : null) || req.protocol || 'https',
+  ).split(',')[0].trim().toLowerCase();
+  const proto = rawProto === 'http' || rawProto === 'https' ? rawProto : 'https';
+  const forwardedHost = trustForwarded
+    ? String(req.headers['x-forwarded-host'] || '').split(',')[0].trim()
+    : '';
+  const directHost = String(req.headers.host || '').split(',')[0].trim();
+  const host = (forwardedHost && SAFE_HOST_RE.test(forwardedHost))
+    ? forwardedHost
+    : (directHost && SAFE_HOST_RE.test(directHost))
+      ? directHost
+      : '127.0.0.1:4310';
   return `${proto}://${host}`;
 }
 
@@ -257,6 +278,8 @@ export function createMobileReleaseService({
     if (fileName && !SAFE_IPA_RE.test(fileName)) throw Object.assign(new Error('IPA 文件名格式无效'), { status: 400 });
     const downloadUrl = entry.downloadUrl ? String(entry.downloadUrl).trim() : null;
     if (downloadUrl && !/^https:\/\/\S+$/u.test(downloadUrl)) throw Object.assign(new Error('下载地址必须是有效的 HTTPS URL'), { status: 400 });
+    const altstoreSourceUrl = entry.altstoreSourceUrl ? String(entry.altstoreSourceUrl).trim() : null;
+    if (altstoreSourceUrl && !/^https:\/\/\S+$/u.test(altstoreSourceUrl)) throw Object.assign(new Error('AltStore 源地址必须是有效的 HTTPS URL'), { status: 400 });
     if (!fileName && !downloadUrl) throw Object.assign(new Error('请提供 fileName 或 downloadUrl'), { status: 400 });
 
     const record = {
@@ -266,7 +289,7 @@ export function createMobileReleaseService({
       changelog: String(entry.changelog || '').trim().slice(0, 4000),
       fileName,
       downloadUrl,
-      altstoreSourceUrl: entry.altstoreSourceUrl ? String(entry.altstoreSourceUrl).trim() : null,
+      altstoreSourceUrl,
       size: Number.isFinite(Number(entry.size)) ? Math.max(0, Math.floor(Number(entry.size))) : 0,
       sha256: entry.sha256 && /^[a-f0-9]{64}$/i.test(String(entry.sha256)) ? String(entry.sha256).toLowerCase() : null,
       publishedAt: entry.publishedAt || new Date(now()).toISOString(),
@@ -294,6 +317,8 @@ export function createMobileReleaseService({
     const parsed = [];
     for (const item of versions) {
       if (!item?.version || !item?.downloadURL) continue;
+      const downloadUrl = String(item.downloadURL).trim();
+      if (!/^https:\/\/\S+$/u.test(downloadUrl)) continue;
       const version = String(item.version).replace(/^v/i, '').trim();
       if (!/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/.test(version)) continue;
       const build = Number.isFinite(Number(item.buildVersion)) ? Math.max(1, Math.floor(Number(item.buildVersion))) : 1;
@@ -302,7 +327,7 @@ export function createMobileReleaseService({
         build,
         minOSVersion: String(item.minOSVersion || '17.0').trim(),
         changelog: String(item.localizedDescription || `Codeck iOS ${version}`).trim().slice(0, 4000),
-        downloadUrl: String(item.downloadURL).trim(),
+        downloadUrl,
         altstoreSourceUrl: fallbackSourceUrl,
         size: Number(item.size) || 0,
         sha256: item.sha256 && /^[a-f0-9]{64}$/i.test(String(item.sha256)) ? String(item.sha256).toLowerCase() : null,
@@ -423,10 +448,14 @@ export function createMobileReleaseService({
 
   async function resolveLocalIpaPath(fileName) {
     if (!SAFE_IPA_RE.test(fileName || '')) return null;
-    const target = path.join(rootDir, fileName);
     try {
-      const stat = await fs.stat(target);
-      return stat.isFile() ? target : null;
+      const realRoot = await fs.realpath(rootDir);
+      const target = path.resolve(realRoot, fileName);
+      if (!target.startsWith(`${realRoot}${path.sep}`)) return null;
+      const resolved = await fs.realpath(target);
+      if (!resolved.startsWith(`${realRoot}${path.sep}`)) return null;
+      const stat = await fs.stat(resolved);
+      return stat.isFile() ? resolved : null;
     } catch {
       return null;
     }
@@ -446,7 +475,7 @@ export function mountMobilePublicRoutes(app, service) {
   app.get('/ios/install', async (req, res, next) => {
     try {
       const origin = requestOrigin(req);
-      const release = await service.latestRelease({ origin, force: req.query.refresh === '1' });
+      const release = await service.latestRelease({ origin });
       res.set('Cache-Control', 'no-store');
       res.type('html').send(renderMobileInstallPage({ origin, release, githubRepo: service.githubRepo }));
     } catch (error) { next(error); }
@@ -455,8 +484,8 @@ export function mountMobilePublicRoutes(app, service) {
   app.get('/ios/source.json', async (req, res, next) => {
     try {
       const origin = requestOrigin(req);
-      const releases = await service.listReleases({ origin, force: req.query.refresh === '1' });
-      res.set('Cache-Control', 'public, max-age=60');
+      const releases = await service.listReleases({ origin });
+      res.set('Cache-Control', 'no-store');
       res.json(buildAltStoreSource({ origin, bundleId: service.bundleId, releases, githubRepo: service.githubRepo }));
     } catch (error) { next(error); }
   });
@@ -496,6 +525,7 @@ export function mountMobileApiRoutes(app, service, { ownerOnly }) {
 
   app.post('/api/mobile/release', ownerOnly, async (req, res, next) => {
     try {
+      res.set('Cache-Control', 'private, no-store');
       const saved = await service.saveLocalRelease(req.body || {});
       res.status(201).json(saved);
     } catch (error) {

@@ -153,3 +153,102 @@ test('mobile release service prefers un-rate-limited static altstore-source.json
   assert.equal(latest.sha256, 'b'.repeat(64));
   assert.equal(latest.source, 'github');
 });
+
+test('mobile public routes harden forwarded headers, disable public cache & unauth refresh, validate URLs, and block IPA symlink escapes', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'codeck-mobile-hardening-'));
+  const outside = await fs.mkdtemp(path.join(os.tmpdir(), 'codeck-mobile-outside-'));
+  t.after(async () => {
+    await fs.rm(root, { recursive: true, force: true });
+    await fs.rm(outside, { recursive: true, force: true });
+  });
+
+  // Symlinked IPA outside rootDir must be rejected by resolveLocalIpaPath
+  const outsideIpa = path.join(outside, 'secret.ipa');
+  await fs.writeFile(outsideIpa, 'not-public');
+  await fs.symlink(outsideIpa, path.join(root, 'Escape-1.0.0.ipa'));
+
+  let githubCalls = 0;
+  const service = createMobileReleaseService({
+    directory: root,
+    githubRepo: 'prak9/codeck',
+    fetchImpl: async () => {
+      githubCalls += 1;
+      return {
+        ok: true,
+        json: async () => ({
+          apps: [{
+            bundleIdentifier: 'com.codeck.mobile',
+            versions: [
+              { version: '2.0.0', buildVersion: 2, downloadURL: 'javascript:alert(1)' },
+              { version: '1.5.0', buildVersion: 1, downloadURL: 'https://github.com/prak9/codeck/releases/download/v1.5.0/Codeck.ipa' },
+            ],
+          }],
+        }),
+      };
+    },
+  });
+
+  assert.equal(await service.resolveLocalIpaPath('Escape-1.0.0.ipa'), null, 'symlink outside rootDir must be blocked');
+  await assert.rejects(
+    service.saveLocalRelease({ version: '1.0.0', downloadUrl: 'https://example.com/a.ipa', altstoreSourceUrl: 'javascript:evil()' }),
+    /HTTPS URL/,
+  );
+
+  const app = express();
+  app.use(express.json());
+  const ownerOnly = (req, res, next) => (req.headers.authorization === 'Bearer owner' ? next() : res.status(403).json({ error: 'forbidden' }));
+  mountMobilePublicRoutes(app, service);
+  mountMobileApiRoutes(app, service, { ownerOnly });
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const base = `http://127.0.0.1:${server.address().port}`;
+
+  // 1. Spoofed javascript: proto and malicious host with slashes must be sanitized even from loopback
+  const installRes = await fetch(`${base}/ios/install?refresh=1`, {
+    headers: { 'x-forwarded-proto': 'javascript', 'x-forwarded-host': 'evil.example//attack' },
+  });
+  const installHtml = await installRes.text();
+  assert.doesNotMatch(installHtml, /javascript:/i);
+  assert.doesNotMatch(installHtml, /evil\.example/i);
+
+  // 2. /ios/source.json uses Cache-Control: no-store, strips non-https versions, and ignores unauth ?refresh=1
+  const srcRes1 = await fetch(`${base}/ios/source.json?refresh=1`, {
+    headers: { 'x-forwarded-proto': 'javascript', 'x-forwarded-host': 'bad/host' },
+  });
+  assert.equal(srcRes1.headers.get('cache-control'), 'no-store');
+  const srcJson = await srcRes1.json();
+  assert.doesNotMatch(srcJson.sourceURL, /javascript:|bad\/host/i);
+  assert.equal(srcJson.apps[0].versions.length, 1);
+  assert.equal(srcJson.apps[0].versions[0].version, '1.5.0');
+  const callsAfterFirst = githubCalls;
+  await fetch(`${base}/ios/source.json?refresh=1`);
+  assert.equal(githubCalls, callsAfterFirst, 'unauthenticated ?refresh=1 must not bypass GitHub release cache');
+
+  // 3. POST /api/mobile/release returns Cache-Control: private, no-store
+  const postRes = await fetch(`${base}/api/mobile/release`, {
+    method: 'POST',
+    headers: { Authorization: 'Bearer owner', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ version: '1.6.0', downloadUrl: 'https://example.com/Codeck-1.6.0.ipa' }),
+  });
+  assert.equal(postRes.status, 201);
+  assert.equal(postRes.headers.get('cache-control'), 'private, no-store');
+
+  // 4. Non-loopback peers MUST have even syntactically valid x-forwarded-host/proto ignored
+  const remoteApp = express();
+  remoteApp.use((req, _res, next) => {
+    Object.defineProperty(req, 'socket', { value: { remoteAddress: '203.0.113.9' }, configurable: true });
+    next();
+  });
+  mountMobilePublicRoutes(remoteApp, service);
+  const remoteServer = remoteApp.listen(0, '127.0.0.1');
+  await once(remoteServer, 'listening');
+  t.after(() => new Promise(resolve => remoteServer.close(resolve)));
+  const remotePort = remoteServer.address().port;
+  const nonLoopRes = await fetch(`http://127.0.0.1:${remotePort}/ios/source.json`, {
+    headers: { 'x-forwarded-proto': 'https', 'x-forwarded-host': 'attacker.example:8443' },
+  });
+  const nonLoopJson = await nonLoopRes.json();
+  assert.doesNotMatch(nonLoopJson.sourceURL, /attacker\.example/i);
+  assert.match(nonLoopJson.sourceURL, new RegExp(`^http://127\\.0\\.0\\.1:${remotePort}/ios/source\\.json$`));
+});

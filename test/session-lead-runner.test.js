@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { createSessionLeadRunner } from '../src/session-lead-runner.js';
 
 test('session-lead-runner detects a new turn even when AgentHub sliding window is capped at 20 turns', async () => {
@@ -217,4 +220,67 @@ test('session-lead-runner fails fast on baseline openThread error and ignores de
   assert.doesNotMatch(debriefPrompt, /确定性门禁：通过/);
   await noCriticRunner.updateCheckpoint(diesRecord);
   assert.equal(checkpointPayload.progress.verified, undefined);
+});
+
+test('createSessionLeadRunner uses private per-run mkdtemp by default and rejects symlinked tempDir', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'codeck-lead-sec-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const targetDir = path.join(root, 'real');
+  await fs.mkdir(targetDir, { recursive: true });
+  const linkDir = path.join(root, 'symlink-exchange');
+  await fs.symlink(targetDir, linkDir);
+
+  const symRunner = createSessionLeadRunner({
+    connection: { url: 'https://127.0.0.1:4310' },
+    sessionName: 'quant-lead',
+    tempDir: linkDir,
+    request: async () => ({ sessions: [] }),
+    rpc: async () => ({}),
+  });
+  await assert.rejects(symRunner.runLeadDecision({ title: 't', fullPrompt: 'p' }), /符号链接/);
+
+  // Default tempDir creates an isolated 0700 mkdtemp dir (never shared /tmp/codeck-lead-exchange) and removes it after run
+  let observedBriefPath = '';
+  let observedDirMode = null;
+  let sentCount = 0;
+  const defaultRunner = createSessionLeadRunner({
+    connection: { url: 'https://127.0.0.1:4310' },
+    sessionName: 'quant-lead',
+    initialWaitMs: 0,
+    pollIntervalMs: 1,
+    sleep: async () => {},
+    request: async () => ({
+      sessions: [{ name: 'quant-lead', status: 'done', executionState: 'idle', agent: { kind: 'agy', id: 'agy-1' } }],
+    }),
+    rpc: async (_c, message) => {
+      if (message.type === 'sendSessionMessage') {
+        sentCount += 1;
+        const briefMatch = message.text.match(/(\/[^\s`]+brief-[^\s`]+\.md)/);
+        observedBriefPath = briefMatch?.[1] || '';
+        if (observedBriefPath) {
+          const dir = path.dirname(observedBriefPath);
+          observedDirMode = (await fs.stat(dir)).mode & 0o777;
+          const decisionPath = path.join(dir, path.basename(observedBriefPath).replace(/^brief-/, 'decision-').replace(/\.md$/, '.json'));
+          await fs.writeFile(decisionPath, JSON.stringify({ action: 'skip', topic: 'ok', executiveSummary: '正常' }));
+        }
+        return { submissionStatus: 'submitted' };
+      }
+      return {
+        thread: {
+          id: 'agy-1',
+          turns: sentCount === 0
+            ? [{ id: 't0', status: 'completed', items: [{ type: 'agentMessage', text: 'init' }] }]
+            : [
+              { id: 't0', status: 'completed', items: [{ type: 'agentMessage', text: 'init' }] },
+              { id: 't1', status: 'completed', items: [{ type: 'agentMessage', text: '无异常' }] },
+            ],
+        },
+      };
+    },
+  });
+  const res = await defaultRunner.runLeadDecision({ title: '巡检', fullPrompt: 'sensor' });
+  assert.equal(res.structured.action, 'skip');
+  assert.ok(observedBriefPath && !observedBriefPath.includes('codeck-lead-exchange'));
+  assert.equal(observedDirMode, 0o700);
+  await assert.rejects(fs.access(path.dirname(observedBriefPath)), /ENOENT/);
 });

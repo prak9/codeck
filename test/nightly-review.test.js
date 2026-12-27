@@ -153,6 +153,36 @@ test('createNightlyReviewStore persists draft proposals, stays idempotent per da
     const loaded = await concurrentStore.get('2026-12-27');
     assert.equal(loaded.proposals.find((p) => p.id === rep.proposals[0].id).status, 'approved');
     assert.equal(loaded.proposals.find((p) => p.id === rep.proposals[1].id).status, 'rejected');
+
+    // Invalid date rejects upfront with 400 WITHOUT scanning sessions; concurrent different dates run independently
+    let scannedOnInvalid = 0;
+    let releaseFirst;
+    let firstStarted;
+    const firstReady = new Promise(resolve => { firstStarted = resolve; });
+    const scopedStore = createNightlyReviewStore({
+      directory: path.join(dir, 'scoped'),
+      listSessions: async () => {
+        scannedOnInvalid += 1;
+        return [{ name: 's1', agent: { kind: 'agy', id: 't1' } }];
+      },
+      openThread: async () => {
+        if (!releaseFirst) {
+          firstStarted();
+          await new Promise(resolve => { releaseFirst = resolve; });
+        }
+        return { thread: { turns: [] } };
+      },
+    });
+    await assert.rejects(scopedStore.run({ date: 'not-a-date', force: true }), err => err.status === 400);
+    assert.equal(scannedOnInvalid, 0, 'invalid date must reject before scanning sessions');
+
+    const runA = scopedStore.run({ date: '2026-12-25', force: true });
+    await firstReady;
+    const runB = scopedStore.run({ date: '2026-12-26', force: true });
+    releaseFirst();
+    const [resA, resB] = await Promise.all([runA, runB]);
+    assert.equal(resA.date, '2026-12-25');
+    assert.equal(resB.date, '2026-12-26');
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
   }

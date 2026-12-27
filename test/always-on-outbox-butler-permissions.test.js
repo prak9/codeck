@@ -285,3 +285,55 @@ test('OutboxDispatcher delivers urgent/notify FIFO despite >=100 digest backlog 
     await fs.rm(dir, { recursive: true, force: true });
   }
 });
+
+test('Butler verifies target agent readiness before calling markSubmitting so unready sessions fail cleanly without unknown status', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'codeck-butler-ready-'));
+  const store = new AlwaysOnStore(':memory:');
+  try {
+    const memory = createMemoryStore({ directory: dir });
+    const butler = createButlerOrchestrator({
+      store,
+      memory,
+      listSessions: async () => [
+        { name: 'plain-shell', agent: null },
+        { name: 'agy-sess', agent: { kind: 'agy', id: 'agy-1' } },
+      ],
+      resolveTarget: (session) => {
+        if (!session.agent?.id || session.agent.kind === 'agy') throw new Error('目标会话不支持自动派发');
+        return { provider: session.agent.kind, threadId: session.agent.id, tmuxSession: session.name };
+      },
+      dispatchSession: async () => { throw new Error('must not be called'); },
+      now: () => 20_000,
+    });
+    const runtime = createAlwaysOnRuntime({
+      store,
+      logger: { warn: () => {} },
+      handleScope: (_scopeKey, batch, helpers) => butler.handleBatch(batch, helpers),
+    });
+    try {
+      const e1 = store.enqueueEvent({
+        scopeKey: 'butler',
+        source: 'web',
+        payload: { delegateSession: 'plain-shell', prompt: 'run check' },
+        now: 20_000,
+      }).event;
+      const e2 = store.enqueueEvent({
+        scopeKey: 'butler',
+        source: 'web',
+        payload: { delegateSession: 'agy-sess', prompt: 'run check' },
+        now: 20_001,
+      }).event;
+      await runtime.drainScope('butler');
+      const events = store.listEvents({ scopeKey: 'butler' });
+      assert.equal(events.find(e => e.id === e1.id)?.status, 'failed');
+      assert.equal(events.find(e => e.id === e2.id)?.status, 'failed');
+      assert.equal(events.find(e => e.id === e1.id)?.commandId, null);
+      assert.equal(events.find(e => e.id === e2.id)?.commandId, null);
+    } finally {
+      runtime.close();
+    }
+  } finally {
+    store.close();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});

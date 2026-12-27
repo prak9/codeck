@@ -191,7 +191,19 @@ export function createBotSoulStore({
     };
   }
 
-  async function write(botId, content, { syncDb = true } = {}) {
+  const botLocks = new Map();
+
+  function withBotLock(botId, fn) {
+    const prev = botLocks.get(botId) || Promise.resolve();
+    const run = prev.catch(() => {}).then(fn);
+    const tail = run.then(() => {}, () => {}).finally(() => {
+      if (botLocks.get(botId) === tail) botLocks.delete(botId);
+    });
+    botLocks.set(botId, tail);
+    return run;
+  }
+
+  async function writeUnlocked(botId, content, { syncDb = true } = {}) {
     const bot = requireBot(botId);
     if (typeof content !== 'string' || !content.trim() || content.length > MAX_SOUL_CHARS) {
       throw workstationError(400, `SOUL.md 内容不能为空且不超过 ${MAX_SOUL_CHARS} 字`);
@@ -234,51 +246,59 @@ export function createBotSoulStore({
     };
   }
 
+  async function write(botId, content, options = {}) {
+    return withBotLock(botId, () => writeUnlocked(botId, content, options));
+  }
+
   async function syncFromBot(bot) {
     if (!bot?.id) return null;
-    const file = soulPath(bot.id);
-    let exists = false;
-    try {
-      await fs.access(file);
-      exists = true;
-    } catch {}
-    if (!exists) {
-      return write(bot.id, renderInitialBotSoul(bot), { syncDb: false });
-    }
-    const current = await fs.readFile(file, 'utf8');
-    let next = current;
-    if (typeof bot.purpose === 'string' && bot.purpose.trim()) {
-      const purposeBlock = `## 职责（Purpose）\n${bot.purpose.trim()}\n`;
-      if (/^##\s+[^\n]*(?:职责|Purpose)[^\n]*\n[\s\S]*?(?=^##\s+|(?![\s\S]))/imu.test(next)) {
-        next = next.replace(/^##\s+[^\n]*(?:职责|Purpose)[^\n]*\n[\s\S]*?(?=^##\s+|(?![\s\S]))/imu, `${purposeBlock}\n`);
+    return withBotLock(bot.id, async () => {
+      const file = soulPath(bot.id);
+      let exists = false;
+      try {
+        await fs.access(file);
+        exists = true;
+      } catch {}
+      if (!exists) {
+        return writeUnlocked(bot.id, renderInitialBotSoul(bot), { syncDb: false });
       }
-    }
-    if (next !== current) {
-      return write(bot.id, next, { syncDb: false });
-    }
-    return read(bot.id);
+      const current = await fs.readFile(file, 'utf8');
+      let next = current;
+      if (typeof bot.purpose === 'string' && bot.purpose.trim()) {
+        const purposeBlock = `## 职责（Purpose）\n${bot.purpose.trim()}\n`;
+        if (/^##\s+[^\n]*(?:职责|Purpose)[^\n]*\n[\s\S]*?(?=^##\s+|(?![\s\S]))/imu.test(next)) {
+          next = next.replace(/^##\s+[^\n]*(?:职责|Purpose)[^\n]*\n[\s\S]*?(?=^##\s+|(?![\s\S]))/imu, () => `${purposeBlock}\n`);
+        }
+      }
+      if (next !== current) {
+        return writeUnlocked(bot.id, next, { syncDb: false });
+      }
+      return read(bot.id);
+    });
   }
 
   async function appendEvolutionRule(botId, { date, proposalId = '', rule = '' } = {}) {
-    const current = await read(botId);
-    const { bullet } = buildEvolutionDiff({
-      botId,
-      date: date || now().toISOString().slice(0, 10),
-      proposalId,
-      rule,
-      existingContent: current.content,
+    return withBotLock(botId, async () => {
+      const current = await read(botId);
+      const { bullet } = buildEvolutionDiff({
+        botId,
+        date: date || now().toISOString().slice(0, 10),
+        proposalId,
+        rule,
+        existingContent: current.content,
+      });
+      if (current.content.includes(bullet)) {
+        return { ...current, alreadyPresent: true, backupFile: null, bullet };
+      }
+      let next;
+      if (current.content.includes(EVOLUTION_HEADING)) {
+        next = `${current.content.trimEnd()}\n${bullet}\n`;
+      } else {
+        next = `${current.content.trimEnd()}\n\n${EVOLUTION_HEADING}\n${bullet}\n`;
+      }
+      const written = await writeUnlocked(botId, next, { syncDb: true });
+      return { ...written, alreadyPresent: false, bullet };
     });
-    if (current.content.includes(bullet)) {
-      return { ...current, alreadyPresent: true, backupFile: null, bullet };
-    }
-    let next;
-    if (current.content.includes(EVOLUTION_HEADING)) {
-      next = `${current.content.trimEnd()}\n${bullet}\n`;
-    } else {
-      next = `${current.content.trimEnd()}\n\n${EVOLUTION_HEADING}\n${bullet}\n`;
-    }
-    const written = await write(botId, next, { syncDb: true });
-    return { ...written, alreadyPresent: false, bullet };
   }
 
   async function promptExcerpt(botId, maxChars = 1200) {

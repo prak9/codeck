@@ -886,8 +886,16 @@ function findClaudeSlug(sessionId, claudeHome, now = Date.now()) {
   if (cached?.file === file && cached.signature === signature) return cached.slug;
   const length = Math.min(stat.size, 128 * 1024);
   const buffer = Buffer.alloc(length);
-  const descriptor = fs.openSync(file, 'r');
-  try { fs.readSync(descriptor, buffer, 0, length, stat.size - length); } finally { fs.closeSync(descriptor); }
+  try {
+    const descriptor = fs.openSync(file, 'r');
+    try { fs.readSync(descriptor, buffer, 0, length, stat.size - length); } finally { fs.closeSync(descriptor); }
+  } catch (error) {
+    if (error?.code === 'ENOENT') {
+      index.files.delete(id);
+      index.slugs.delete(id);
+    }
+    return null;
+  }
   const slugs = [...buffer.toString('utf8').matchAll(/"slug"\s*:\s*"([^"]+)"/g)];
   const slug = slugs.at(-1)?.[1] || null;
   index.slugs.set(id, { file, signature, slug });
@@ -896,7 +904,7 @@ function findClaudeSlug(sessionId, claudeHome, now = Date.now()) {
 
 async function readCodexPaneOutput(session) {
   try {
-    const { stdout } = await exec('tmux', ['capture-pane', '-p', '-t', `${session}:`, '-S', '-2000']);
+    const { stdout } = await exec('tmux', ['capture-pane', '-p', '-t', `=${session}:`, '-S', '-2000'], { timeout: 3000 });
     return stdout;
   } catch { return ''; }
 }

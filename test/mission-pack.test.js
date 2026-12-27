@@ -420,4 +420,16 @@ test('acquirePackLock, cooldown backoff, directorTitle, and provider missionExec
   const recoveredOneAttempt = await acquirePackLock(singleTryLock2, { maxAttempts: 1 });
   assert.ok(recoveredOneAttempt, 'stale lock recovery must acquire lock within the critical section even with maxAttempts=1');
   await recoveredOneAttempt();
+
+  // mission-runner.mjs parseArgs rejects missing flag values before --dry-run (never swallowing --dry-run) and propagates realizedProvider
+  const { execFile } = await import('node:child_process');
+  const { promisify } = await import('node:util');
+  const execFileAsync = promisify(execFile);
+  await assert.rejects(
+    execFileAsync(process.execPath, ['scripts/mission-runner.mjs', '--pack', 'demo', '--folder', '--dry-run']),
+    err => /缺少有效参数值/.test(err.stderr || err.message),
+  );
+  const runnerSrc = await fs.readFile(new URL('../scripts/mission-runner.mjs', import.meta.url), 'utf8');
+  assert.match(runnerSrc, /realizedProvider:\s*res\.provider\s*\|\|\s*null/);
+  assert.match(runnerSrc, /tempDir:\s*path\.join\(stateDir,\s*'lead-exchange'\)/);
 });

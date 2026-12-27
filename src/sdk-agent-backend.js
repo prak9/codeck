@@ -254,6 +254,7 @@ export class SdkAgentBackend extends EventEmitter {
     this.rawMessageCacheEntries = rawMessageCacheEntries;
     this.idleTimeoutMs = idleTimeoutMs;
     this.runtimes = new Map();
+    this.startingRuntimes = new Map();
     this.transcriptCache = new Map();
     this.transcriptLoads = new Map();
     this.transcriptGeneration = 0;
@@ -354,10 +355,24 @@ export class SdkAgentBackend extends EventEmitter {
   async sendMessage({ threadId, mode, text }) {
     this.#assertOpen();
     let runtime = this.runtimes.get(threadId);
+    if (runtime?.closing) runtime = null;
     if (!runtime) {
-      const info = await this.getSessionInfo(threadId);
-      if (!info) throw new Error(`${this.label} session not found`);
-      runtime = this.#startRuntime({ threadId, cwd: info.cwd, resume: true });
+      let starting = this.startingRuntimes.get(threadId);
+      if (!starting) {
+        starting = (async () => {
+          const info = await this.getSessionInfo(threadId);
+          this.#assertOpen();
+          if (!info) throw new Error(`${this.label} session not found`);
+          const existing = this.runtimes.get(threadId);
+          if (existing && !existing.closing) return existing;
+          return this.#startRuntime({ threadId, cwd: info.cwd, resume: true });
+        })().finally(() => {
+          if (this.startingRuntimes.get(threadId) === starting) this.startingRuntimes.delete(threadId);
+        });
+        this.startingRuntimes.set(threadId, starting);
+      }
+      runtime = await starting;
+      this.#assertOpen();
     }
     return this.#enqueue(runtime, text, mode === 'steer' ? 'now' : 'next');
   }
@@ -387,6 +402,7 @@ export class SdkAgentBackend extends EventEmitter {
       runtime.query?.close?.();
     }
     this.runtimes.clear();
+    this.startingRuntimes.clear();
     this.transcriptCache.clear();
     this.transcriptLoads.clear();
     this.sessionSource?.close();
@@ -592,7 +608,7 @@ export class SdkAgentBackend extends EventEmitter {
   #enqueue(runtime, text, priority) {
     const cleanText = String(text || '').trim();
     if (!cleanText) throw new Error('Message cannot be empty');
-    if (!runtime.preview) runtime.preview = cleanText.slice(0, 120);
+    if (runtime.closing || runtime.input.closed) throw new Error('Agent input stream is closed');
     clearTimeout(runtime.idleTimer);
     runtime.idleTimer = null;
     const queued = Boolean(runtime.activeTurn);
@@ -609,6 +625,15 @@ export class SdkAgentBackend extends EventEmitter {
       content: [{ type: 'text', text: cleanText }],
     };
     turn.items.push(userItem);
+    runtime.input.push({
+      type: 'user',
+      message: { role: 'user', content: [{ type: 'text', text: cleanText }] },
+      parent_tool_use_id: null,
+      priority,
+      uuid: turn.id,
+      session_id: runtime.threadId,
+    });
+    if (!runtime.preview) runtime.preview = cleanText.slice(0, 120);
     if (runtime.activeTurn) runtime.pendingTurns.push(turn);
     else runtime.activeTurn = turn;
     this.#notify('turn/started', { threadId: runtime.threadId, turn });
@@ -618,30 +643,41 @@ export class SdkAgentBackend extends EventEmitter {
     this.#notify('item/completed', {
       threadId: runtime.threadId, turnId: turn.id, item: userItem, completedAtMs: now,
     });
-    runtime.input.push({
-      type: 'user',
-      message: { role: 'user', content: [{ type: 'text', text: cleanText }] },
-      parent_tool_use_id: null,
-      priority,
-      uuid: turn.id,
-      session_id: runtime.threadId,
-    });
     return { turn, queued };
   }
 
+  #cleanupRuntimeApprovals(runtime, message) {
+    for (const [id, approval] of this.approvals) {
+      if (approval.runtime !== runtime) continue;
+      this.approvals.delete(id);
+      approval.cleanup();
+      approval.resolve(withToolUseId({ behavior: 'deny', message: message || '会话进程已中断', interrupt: true }, approval.options));
+      this.#notify('codeck/approvalCancelled', { threadId: runtime.threadId, requestId: id });
+    }
+  }
+
   async #consume(runtime) {
+    let failureMessage = `${this.label} process stopped unexpectedly`;
     try {
       for await (const message of runtime.query) this.#handleSdkMessage(runtime, message);
-      if (!runtime.closing && runtime.activeTurn) {
-        this.#finishTurn(runtime, { is_error: true, errors: [`${this.label} process stopped unexpectedly`] });
-      }
     } catch (error) {
-      if (!runtime.closing) {
-        this.#notify('error', { threadId: runtime.threadId, message: error.message || String(error) });
-        if (runtime.activeTurn) this.#finishTurn(runtime, { is_error: true, errors: [error.message || String(error)] });
+      failureMessage = error.message || String(error);
+      if (!runtime.closing && !this.closed) {
+        this.#notify('error', { threadId: runtime.threadId, message: failureMessage });
       }
     } finally {
+      const wasClosing = runtime.closing || this.closed;
+      clearTimeout(runtime.idleTimer);
+      runtime.idleTimer = null;
+      runtime.closing = true;
+      runtime.input.close();
       if (this.runtimes.get(runtime.threadId) === runtime) this.runtimes.delete(runtime.threadId);
+      if (!wasClosing) {
+        this.#cleanupRuntimeApprovals(runtime, failureMessage);
+        while (runtime.activeTurn) {
+          this.#finishTurn(runtime, { is_error: true, errors: [failureMessage] }, { scheduleIdle: false });
+        }
+      }
     }
   }
 
@@ -742,7 +778,7 @@ export class SdkAgentBackend extends EventEmitter {
     runtime.tools.delete(block.tool_use_id);
   }
 
-  #finishTurn(runtime, result) {
+  #finishTurn(runtime, result, { scheduleIdle = true } = {}) {
     const turn = runtime.activeTurn;
     if (!turn) return;
     if (!runtime.textItem && result.result) this.#appendAgentText(runtime, result.result);
@@ -771,13 +807,14 @@ export class SdkAgentBackend extends EventEmitter {
     this.#notify('turn/completed', { threadId: runtime.threadId, turn });
     runtime.activeTurn = runtime.pendingTurns.shift() || null;
     runtime.textItem = null;
-    if (!runtime.activeTurn) this.#scheduleIdleClose(runtime);
+    if (!runtime.activeTurn && scheduleIdle && !runtime.closing) this.#scheduleIdleClose(runtime);
   }
 
   #scheduleIdleClose(runtime) {
     clearTimeout(runtime.idleTimer);
     runtime.idleTimer = setTimeout(() => {
-      if (runtime.activeTurn || this.runtimes.get(runtime.threadId) !== runtime) return;
+      if (runtime.activeTurn) return;
+      if (this.runtimes.get(runtime.threadId) === runtime) this.runtimes.delete(runtime.threadId);
       runtime.closing = true;
       runtime.input.close();
       runtime.query?.close?.();
@@ -796,6 +833,7 @@ export class SdkAgentBackend extends EventEmitter {
       const cleanup = () => options.signal?.removeEventListener?.('abort', onAbort);
       const questions = toolName === 'AskUserQuestion' ? normalizedQuestions(input, this.label) : null;
       this.approvals.set(id, {
+        runtime,
         resolve,
         cleanup,
         input,

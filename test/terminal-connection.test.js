@@ -1405,3 +1405,41 @@ test('fast session switch preserves strict FIFO order for input and resize acros
   assert.deepEqual(ptyTerm.sizes.at(-1), [120, 40], 'newer resize must not be overwritten by older queued resize');
   ws.close();
 });
+
+test('TERMINAL_WEBSOCKET_OPTIONS bounds maxPayload and read-only /ws ignores queued inputs and enforces pending cap', async () => {
+  const { TERMINAL_WEBSOCKET_OPTIONS } = await import('../src/websocket-options.js');
+  assert.ok(Number.isInteger(TERMINAL_WEBSOCKET_OPTIONS.maxPayload));
+  assert.ok(TERMINAL_WEBSOCKET_OPTIONS.maxPayload >= 1024 * 1024 && TERMINAL_WEBSOCKET_OPTIONS.maxPayload <= 8 * 1024 * 1024);
+
+  // Read-only connection must not queue raw inputs or transcriptClick into pending
+  const ws = new FakeSocket();
+  let releaseCreate;
+  const createdPromise = handleTerminalConnection(ws, 'work', { width: 80, height: 24 }, dependencies({
+    readOnly: true,
+    createTerminal: () => fakeTerminal(),
+    prepareTerminalAttach: () => new Promise((resolve) => { releaseCreate = () => resolve({ session: 'work' }); }),
+  }));
+  for (let i = 0; i < 300; i += 1) {
+    sendFrame(ws, { type: 'input', data: 'x' });
+    sendFrame(ws, { type: 'transcriptClick', text: 'link' });
+  }
+  assert.equal(ws.closes.length, 0, 'read-only dropped inputs must not fill pending queue or close socket');
+  releaseCreate?.();
+  await createdPromise;
+  ws.close();
+
+  // Writable connection flooding >256 distinct pending frames closes with policy error 1008
+  const wsFlood = new FakeSocket();
+  let releaseFlood;
+  const floodPromise = handleTerminalConnection(wsFlood, 'work', { width: 80, height: 24 }, dependencies({
+    readOnly: false,
+    createTerminal: () => fakeTerminal(),
+    prepareTerminalAttach: () => new Promise((resolve) => { releaseFlood = () => resolve({ session: 'work' }); }),
+  }));
+  for (let i = 0; i < 260; i += 1) {
+    sendFrame(wsFlood, { type: 'input', data: `k${i}` });
+  }
+  assert.equal(wsFlood.closes[0]?.code, 1008);
+  releaseFlood?.();
+  await floodPromise;
+});

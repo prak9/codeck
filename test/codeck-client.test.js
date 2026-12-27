@@ -245,4 +245,32 @@ test('unified CLI provides progressive domain help, routes consolidated subcomma
   assert.ok(captured[1].opts?.timeoutMs >= 195_000);
   await runCodeck(['mission', 'run', '--title', 't', '--prompt', 'p', '--timeout', '240'], conn, { request: captureReq });
   assert.ok(captured[2].opts?.timeoutMs >= 240_000 * 2);
+
+  // 5. Local Markdown image inlining blocks symlinks escaping baseDir, parent traversal, and absolute paths
+  const outsideDir = await fs.mkdtemp(path.join(os.tmpdir(), 'codeck-cli-outside-'));
+  t.after(() => fs.rm(outsideDir, { recursive: true, force: true }));
+  const secretFile = path.join(outsideDir, 'secret.txt');
+  await fs.writeFile(secretFile, 'TOP-SECRET-KEY-DO-NOT-LEAK');
+  await fs.symlink(secretFile, path.join(dir, 'leak.svg'));
+
+  const symlinkMd = path.join(dir, 'symlink.md');
+  await fs.writeFile(symlinkMd, '![diagram](./leak.svg)\n');
+  await assert.rejects(
+    runCodeck(['page', 'publish', symlinkMd, '--title', 't', '--source-key', 'k1'], conn, { request: captureReq }),
+    /符号链接越界|越界/,
+  );
+
+  const traversalMd = path.join(dir, 'traversal.md');
+  await fs.writeFile(traversalMd, '![escape](../outside.png)\n');
+  await assert.rejects(
+    runCodeck(['page', 'publish', traversalMd, '--title', 't', '--source-key', 'k2'], conn, { request: captureReq }),
+    /越界/,
+  );
+
+  const absMd = path.join(dir, 'abs.md');
+  await fs.writeFile(absMd, `![abs](${path.join(outsideDir, 'img.png')})\n`);
+  await assert.rejects(
+    runCodeck(['page', 'publish', absMd, '--title', 't', '--source-key', 'k3'], conn, { request: captureReq }),
+    /绝对路径/,
+  );
 });

@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
+import { StringDecoder } from 'node:string_decoder';
 
 export function codexAppServerEnvironment(environment = process.env) {
   const tmpdir = environment.CODECK_CODEX_TMPDIR;
@@ -82,12 +83,26 @@ export class CodexAppServer extends EventEmitter {
     }
     this.process = processHandle;
     this.stdoutBuffer = '';
-    processHandle.stdout.on('data', (chunk) => this.#consumeStdout(chunk));
-    processHandle.stderr?.on?.('data', (chunk) => this.emit('stderr', String(chunk)));
-    processHandle.once('error', (error) => this.#handleExit(error));
+    this.stdoutDecoder = new StringDecoder('utf8');
+    this.stderrDecoder = new StringDecoder('utf8');
+    processHandle.stdout.setEncoding?.('utf8');
+    processHandle.stderr?.setEncoding?.('utf8');
+    processHandle.stdout.on('data', (chunk) => {
+      if (this.process !== processHandle) return;
+      this.#consumeStdout(chunk);
+    });
+    processHandle.stderr?.on?.('data', (chunk) => {
+      if (this.process !== processHandle) return;
+      const text = Buffer.isBuffer(chunk) ? this.stderrDecoder.write(chunk) : String(chunk);
+      if (text) this.emit('stderr', text);
+    });
+    processHandle.stdin.on?.('error', (error) => this.#handleExit(processHandle, error));
+    processHandle.stdout.on?.('error', (error) => this.#handleExit(processHandle, error));
+    processHandle.stderr?.on?.('error', (error) => this.#handleExit(processHandle, error));
+    processHandle.once('error', (error) => this.#handleExit(processHandle, error));
     processHandle.once('close', (code, signal) => {
       const suffix = signal ? ` (signal ${signal})` : '';
-      this.#handleExit(new Error(`Codex app-server exited with code ${code ?? 'unknown'}${suffix}`));
+      this.#handleExit(processHandle, new Error(`Codex app-server exited with code ${code ?? 'unknown'}${suffix}`));
     });
   }
 
@@ -137,7 +152,7 @@ export class CodexAppServer extends EventEmitter {
   }
 
   #consumeStdout(chunk) {
-    this.stdoutBuffer += String(chunk);
+    this.stdoutBuffer += Buffer.isBuffer(chunk) ? this.stdoutDecoder.write(chunk) : String(chunk);
     while (true) {
       const newline = this.stdoutBuffer.indexOf('\n');
       if (newline < 0) return;
@@ -171,10 +186,14 @@ export class CodexAppServer extends EventEmitter {
     if (message.method) this.emit('notification', message);
   }
 
-  #handleExit(error) {
-    if (!this.process) return;
+  #handleExit(processHandle, error) {
+    if (this.process !== processHandle) return;
     this.process = null;
     this.ready = null;
+    if (processHandle && !processHandle.killed) {
+      try { processHandle.stdin?.end?.(); } catch {}
+      try { processHandle.kill?.(); } catch {}
+    }
     this.#rejectPending(error);
     if (!this.closed) this.emit('exit', error);
   }

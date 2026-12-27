@@ -1,4 +1,4 @@
-import { workfileFormat, readPreviewText, renderWorkfileMarkdown, normalizeWorkfileUrl } from './workfile-preview.js?v=2';
+import { workfileFormat, readPreviewText, renderWorkfileMarkdown, normalizeWorkfileUrl } from './workfile-preview.js?v=3';
 
 const el = (tag, text, className) => {
   const node = document.createElement(tag);
@@ -95,12 +95,16 @@ export function bindWorkfiles({ button, token, getTarget, enabled = () => true, 
         if (!version.url) {
           const open = el('button', '预览'); open.type = 'button'; open.onclick = () => openPreview(record, version, open); actions.append(open);
         }
-        actions.append(link(version.url ? '打开' : '下载', href(version)));
+        const targetHref = href(version);
+        if (targetHref) actions.append(link(version.url ? '打开' : '下载', targetHref));
         if (record.versions.length > 1) {
           const history = el('details'), summary = el('summary', `版本 · ${record.versions.length}`); history.append(summary);
           for (const v of [...record.versions].reverse()) {
             const label = v.revision || new Date(v.at).toLocaleString('zh-CN', { hour12: false });
-            if (v.url) history.append(link(label, href(v)));
+            if (v.url) {
+              const versionHref = href(v);
+              if (versionHref) history.append(link(label, versionHref));
+            }
             else { const open = el('button', label); open.type = 'button'; open.onclick = () => openPreview(record, v, open); history.append(open); }
           }
           actions.append(history);

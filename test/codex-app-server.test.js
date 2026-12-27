@@ -151,3 +151,65 @@ test('a background read aborted during initialization is never sent later', asyn
   assert.equal(process.messages.some(message => message.method === 'thread/items/list'), false);
   app.close();
 });
+
+test('CodexAppServer handles stdin EPIPE errors cleanly and decodes split multi-byte UTF-8 chunks without corruption', async () => {
+  const proc = new FakeProcess();
+  const stdinEvents = new EventEmitter();
+  proc.stdin.on = stdinEvents.on.bind(stdinEvents);
+  proc.stdin.emit = stdinEvents.emit.bind(stdinEvents);
+  const app = new CodexAppServer({ spawnProcess: () => proc });
+  const notifications = [];
+  app.on('notification', (msg) => notifications.push(msg));
+  const { request } = await initialize(app, proc);
+
+  // Split 3-byte UTF-8 sequence for '好' (0xe5 0xa5 0xbd) across two Buffer stdout chunks
+  const fullLine = Buffer.from(`${JSON.stringify({ method: 'item/agentMessage/delta', params: { delta: '你好世界' } })}\n`, 'utf8');
+  const splitIdx = fullLine.indexOf(0xa5);
+  assert.ok(splitIdx > 0);
+  proc.stdout.emit('data', fullLine.subarray(0, splitIdx));
+  proc.stdout.emit('data', fullLine.subarray(splitIdx));
+  assert.equal(notifications.length, 1);
+  assert.equal(notifications[0].params.delta, '你好世界');
+  assert.equal(notifications[0].params.delta.includes('\uFFFD'), false);
+
+  // Emit EPIPE on stdin -> must reject pending RPC cleanly without crashing process
+  const exits = [];
+  app.on('exit', (err) => exits.push(err));
+  assert.doesNotThrow(() => {
+    proc.stdin.emit('error', Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }));
+  });
+  await assert.rejects(request, /EPIPE/);
+  assert.equal(exits.length, 1);
+  assert.equal(proc.killed, true);
+
+  // Stale close/data from dead P1 after P2 respawns must NOT corrupt or tear down P2
+  const makeProc = () => {
+    const p = new FakeProcess();
+    const events = new EventEmitter();
+    p.stdin.on = events.on.bind(events);
+    p.stdin.emit = events.emit.bind(events);
+    // Keep kill() from synchronously emitting close so we can simulate delayed close from P1
+    p.kill = () => { p.killed = true; };
+    return p;
+  };
+  const procs = [makeProc(), makeProc()];
+  let spawnIdx = 0;
+  const respawnApp = new CodexAppServer({ spawnProcess: () => procs[spawnIdx++] });
+  const r1 = await initialize(respawnApp, procs[0]);
+  procs[0].stdin.emit('error', Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }));
+  await assert.rejects(r1.request, /EPIPE/);
+  assert.equal(procs[0].killed, true);
+
+  // Respawn P2 via a new request, then emit stale stdout & delayed close from P1
+  const r2Promise = respawnApp.request('thread/list', { limit: 2 });
+  await waitFor(() => spawnIdx === 2 && procs[1].messages.length === 1);
+  procs[0].stdout.emit('data', Buffer.from('{"garbage_from_p1"\n'));
+  procs[0].emit('close', 1, null);
+  procs[1].answer(procs[1].messages[0].id, {});
+  await waitFor(() => procs[1].messages.length === 3);
+  procs[1].answer(procs[1].messages[2].id, { data: ['p2-ok'] });
+  assert.deepEqual(await r2Promise, { data: ['p2-ok'] });
+  assert.equal(procs[1].killed, false);
+  respawnApp.close();
+  app.close();
+});

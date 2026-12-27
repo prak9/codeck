@@ -510,6 +510,9 @@ export async function handleTerminalConnection(ws, session, viewport, overrides 
       }
       const orderedClientAction = (message.type === 'input' && !protocolReply)
         || message.type === 'resize' || message.type === 'scroll' || message.type === 'transcriptClick';
+      if (readOnly && !protocolReply && (message.type === 'input' || message.type === 'transcriptClick')) {
+        return;
+      }
       if (!terminal || switchingTerminal || deferringFastSwitchInput
         || (!drainingPending && pending.length > 0 && orderedClientAction)
         || (inputOperation && ((message.type === 'input' && !protocolReply)
@@ -517,6 +520,10 @@ export async function handleTerminalConnection(ws, session, viewport, overrides 
         // Retain touch-scroll coalescing without moving a scroll across an input.
         if (message.type === 'scroll' && Number.isInteger(message.lines) && pending.at(-1)?.type === 'scroll') {
           pending.at(-1).lines += message.lines;
+          return;
+        }
+        if (pending.length >= 256) {
+          ws.close(1008, '终端待处理消息队列已满');
           return;
         }
         pending.push(message);

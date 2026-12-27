@@ -254,3 +254,50 @@ test('Inbox quick-decision keyboard shortcuts, focus cycling, and SOUL diff clas
   const classified = classifyDiffLines('--- a\n+++ b\n@@ h @@\n-old\n+new\n ctx');
   assert.deepEqual(classified.map((c) => c.kind), ['meta', 'meta', 'hunk', 'del', 'add', 'ctx']);
 });
+
+test('BotSoulStore preserves $&/$\' patterns in bot.purpose and serializes concurrent appendEvolutionRule writes per bot', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'codeck-soul-hardening-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const alwaysOn = new AlwaysOnStore(path.join(root, 'super-agent.db'));
+  const workstation = new WorkstationStore(alwaysOn.db);
+  t.after(() => alwaysOn.close());
+  const botSoulStore = createBotSoulStore({ directory: path.join(root, 'bots'), workstation });
+
+  const bot = workstation.createBot({
+    name: '量化主管',
+    purpose: '初始职责',
+    instructions: '保留原指令',
+    target: { session: 'quant', createdAt: 1000, provider: 'codex', threadId: 'thr-quant' },
+  });
+  await botSoulStore.syncFromBot(bot);
+
+  // Updating purpose with $& and $' must NOT expand replacement patterns or duplicate sections
+  const updated = workstation.updateBot(bot.id, { purpose: "Track $& and $' PnL $$ daily" });
+  const synced = await botSoulStore.syncFromBot(updated);
+  assert.ok(synced.content.includes("Track $& and $' PnL $$ daily"));
+  assert.equal((synced.content.match(/## 职责（Purpose）/g) || []).length, 1);
+  assert.equal((synced.content.match(/保留原指令/g) || []).length, 1);
+
+  // Concurrent appendEvolutionRule calls for the same bot must preserve BOTH rules without lost updates
+  await Promise.all([
+    botSoulStore.appendEvolutionRule(bot.id, { date: '2026-12-26', proposalId: 'P1', rule: '规则甲：核对成交量口径' }),
+    botSoulStore.appendEvolutionRule(bot.id, { date: '2026-12-27', proposalId: 'P2', rule: '规则乙：检查滑点假设' }),
+  ]);
+  const finalSoul = await botSoulStore.read(bot.id);
+  assert.match(finalSoul.content, /规则甲：核对成交量口径/);
+  assert.match(finalSoul.content, /规则乙：检查滑点假设/);
+
+  // Rejected write inside withBotLock must NOT trigger unhandledRejection or wedge subsequent writes
+  const unhandled = [];
+  const onUnhandled = (reason) => unhandled.push(reason);
+  process.on('unhandledRejection', onUnhandled);
+  try {
+    await assert.rejects(botSoulStore.write(bot.id, '   '), /不能为空/);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(unhandled.length, 0, 'withBotLock must neutralize rejected queue tail');
+    const afterReject = await botSoulStore.appendEvolutionRule(bot.id, { date: '2026-12-27', proposalId: 'P3', rule: '规则丙：失败后不阻塞队列' });
+    assert.match(afterReject.content, /规则丙：失败后不阻塞队列/);
+  } finally {
+    process.off('unhandledRejection', onUnhandled);
+  }
+});

@@ -3,7 +3,7 @@ export function normalizeWorkfileUrl(raw) {
   const trimmed = raw.trim();
   if (!trimmed || /[\s\\]/u.test(trimmed)) return '';
   if (/^\/(?:pages|blackboards)\/[a-zA-Z0-9._-]+(?:\/|[?#]|$)/u.test(trimmed)) return trimmed;
-  if (!/^https?:\/\//i.test(trimmed)) return trimmed;
+  if (!/^https?:\/\//i.test(trimmed)) return '';
   try {
     const parsed = new URL(trimmed);
     if (/^\/(?:pages|blackboards)\/[a-zA-Z0-9._-]+(?:\/|$)/u.test(parsed.pathname)) {
@@ -17,7 +17,7 @@ export function normalizeWorkfileUrl(raw) {
     }
     return parsed.href;
   } catch {
-    return trimmed;
+    return '';
   }
 }
 
@@ -64,8 +64,12 @@ function inline(host, text) {
       if (labelEnd < 0) { plain += text.slice(offset); break; }
       end = text.indexOf(')', labelEnd + 2);
       if (end < 0) { plain += text.slice(offset); break; }
-      const rawHref = normalizeWorkfileUrl(text.slice(labelEnd + 2, end));
-      let url; try { url = new URL(rawHref, location.href); } catch { /* Invalid links remain text. */ }
+      const rawTarget = text.slice(labelEnd + 2, end).trim().replace(/\s+"[^"]*"$/u, '');
+      const rawHref = normalizeWorkfileUrl(rawTarget);
+      let url;
+      if (rawHref) {
+        try { url = new URL(rawHref, location.href); } catch { /* Invalid links remain text. */ }
+      }
       if (url && ['https:', 'http:'].includes(url.protocol)) {
         node = document.createElement('a'); node.textContent = text.slice(offset + 1, labelEnd);
         node.href = rawHref.startsWith('/') ? rawHref : url.href;

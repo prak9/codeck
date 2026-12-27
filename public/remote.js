@@ -1,4 +1,4 @@
-import { bindWorkfiles, uploadWorkContext } from './workfiles.js?v=4';
+import { bindWorkfiles, uploadWorkContext } from './workfiles.js?v=5';
 import { renderSessionProgress } from './session-progress.js?v=2';
 import { bindHistorySearch } from './history-search.js?v=4';
 import { bindAlwaysOnPanel } from './always-on-panel.js?v=7';
@@ -9,7 +9,7 @@ import { filterQuickSwitchSessions } from './terminal-ux.js?v=1';
 import { CONTINUE_PROMPT } from './continue-prompt.js?v=3';
 import { bindTerminalHeartbeat } from './terminal-heartbeat.js?v=3';
 import { clipboardFiles } from './clipboard-files.js?v=1';
-import { createRemoteImages } from './remote-images.js?v=2';
+import { createRemoteImages } from './remote-images.js?v=3';
 import { renderReplyMarkdown } from './remote-markdown.js?v=4';
 import {
   agentActivityText,
@@ -50,7 +50,7 @@ import {
 } from './remote-scroll.js?v=3';
 import { resolveViewportGeometry } from './remote-viewport.js?v=1';
 import { bindMobileDrawerGestures, bindBottomSheetGestures } from './mobile-gestures.js?v=1';
-import { sanitizeOfflineActionUrl } from './sw-policy.js?v=1';
+import { sanitizeOfflineActionUrl } from './sw-policy.js?v=2';
 import { createSpeechInput, mergeSpeechDraft } from './remote-speech.js?v=7';
 import { chooseStopScope } from './session-stop.js?v=1';
 import { autonomyDisplayText, AUTONOMY_PROGRESS_PROMPT, AUTONOMY_PLANNING_PROMPT } from './remote-autonomy.js?v=30';
@@ -2501,6 +2501,7 @@ function reconcileTurnNode(section, turn, agyStatus = '', threadKey = '') {
     section._codeckTurnImagesKey = imagesKey;
     imageRenderer().observeTurn(section, { provider: state.provider, threadId: state.thread?.id, turn });
   } else if (!imagesKey) {
+    if (section._codeckTurnImagesKey) imageRenderer().unobserveTurn?.(section);
     section._codeckTurnImagesKey = '';
   }
   return section;

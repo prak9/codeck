@@ -53,3 +53,60 @@ test('network loss reconnects while visible but waits if hidden before retry fir
   f.page.hidden = false; f.window.dispatchEvent(new Event('online')); f.tick();
   assert.equal(f.calls(), 1); f.recovery.stop();
 });
+
+test('offline drops wait for online event, pre-open 1006 backs off exponentially and stops at maxAttempts', () => {
+  const socket = new EventTarget(), page = new EventTarget(), window = new EventTarget();
+  page.hidden = false;
+  let online = false;
+  const scheduled = [];
+  const calls = [];
+  const recovery = bindTerminalRecovery(socket, (info) => calls.push(info), {
+    page,
+    window,
+    isOnline: () => online,
+    attempt: 2,
+    maxAttempts: 4,
+    baseDelayMs: 1_000,
+    schedule: (fn, delay) => { scheduled.push({ fn, delay }); return scheduled.length; },
+    cancel: () => {},
+  });
+
+  // Offline close must NOT schedule any timer until online fires
+  const closeEvent = Object.assign(new Event('close'), { code: 1006, reason: '' });
+  socket.dispatchEvent(closeEvent);
+  assert.equal(scheduled.length, 0);
+
+  // Coming online schedules with exponential backoff (attempt=2 -> 4_000ms)
+  online = true;
+  window.dispatchEvent(new Event('online'));
+  assert.equal(scheduled.length, 1);
+  assert.equal(scheduled[0].delay, 4_000);
+  scheduled.shift().fn();
+  assert.deepEqual(calls, [{ opened: false, attempt: 2 }]);
+  recovery.stop();
+
+  // At attempt >= maxAttempts without ever opening, 1006 stops auto-retrying until explicit online recovery
+  const socketMax = new EventTarget();
+  const maxScheduled = [];
+  const maxCalls = [];
+  const maxRecovery = bindTerminalRecovery(socketMax, (info) => maxCalls.push(info), {
+    page,
+    window,
+    isOnline: () => true,
+    attempt: 6,
+    maxAttempts: 6,
+    baseDelayMs: 1_000,
+    schedule: (fn, delay) => { maxScheduled.push({ fn, delay }); return maxScheduled.length; },
+    cancel: () => {},
+  });
+  socketMax.dispatchEvent(Object.assign(new Event('close'), { code: 1006, reason: '' }));
+  assert.equal(maxScheduled.length, 0, 'exhausted pre-open 1006 must not loop endlessly');
+
+  // Online event revives exhausted recovery with reset backoff (baseDelayMs) and attempt: 0
+  window.dispatchEvent(new Event('online'));
+  assert.equal(maxScheduled.length, 1);
+  assert.equal(maxScheduled[0].delay, 1_000);
+  maxScheduled.shift().fn();
+  assert.deepEqual(maxCalls, [{ opened: false, attempt: 0 }]);
+  maxRecovery.stop();
+});

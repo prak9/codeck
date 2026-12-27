@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { parseDurationMs } from './always-on-runtime.js';
 import { analyzeBrainDump, materializeBlueprint, runBlueprintDryRun } from './always-on-architect.js';
 import { buildMicroCollectorHtml, generateImprovementProposals, resolveImprovementProposal } from './always-on-feedback.js';
@@ -14,7 +15,74 @@ export function mountAlwaysOnRoutes(app, {
   publishCollectorPage = null,
   resolveSessionTarget,
   ownerOnly,
+  pageAuth = null,
 }) {
+  const VALID_COLLECTOR_SLUG = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
+  const VALID_ENTITY_KEY = /^[a-zA-Z0-9][a-zA-Z0-9_.:/#-]{0,127}$/;
+  const collectorSpecs = new Map();
+
+  function loadCollectorSpec(slug) {
+    if (collectorSpecs.has(slug)) return collectorSpecs.get(slug);
+    const bp = store.getBlueprintBySlug(slug);
+    const row = store.db?.prepare?.(`
+      SELECT entity_key, meta_json FROM entity_links
+      WHERE ref_type = 'collector_page' AND (ref_id = ? OR json_extract(meta_json, '$.slug') = ?)
+      ORDER BY created_at DESC LIMIT 1
+    `)?.get(slug, slug);
+    if (row) {
+      let meta = {};
+      try { meta = JSON.parse(row.meta_json || '{}'); } catch {}
+      const spec = {
+        slug,
+        title: meta.title || (bp ? `${bp.title} · 数据采集` : `数据采集：${slug}`),
+        entityKey: meta.entityKey || row.entity_key || bp?.entityKey || `mission:${slug}`,
+        fields: Array.isArray(meta.fields) ? meta.fields : [],
+      };
+      collectorSpecs.set(slug, spec);
+      return spec;
+    }
+    if (bp) {
+      return {
+        slug,
+        title: `${bp.title} · 数据采集`,
+        entityKey: bp.entityKey,
+        fields: [],
+      };
+    }
+    return null;
+  }
+
+  async function handleCollectorSubmit(slug, body) {
+    if (!VALID_COLLECTOR_SLUG.test(slug || '')) {
+      throw Object.assign(new Error('无效的采集页 slug'), { status: 400 });
+    }
+    const entityKey = String(body?.entityKey || `mission:${slug}`).trim();
+    if (!VALID_ENTITY_KEY.test(entityKey)) {
+      throw Object.assign(new Error('无效的 entityKey'), { status: 400 });
+    }
+    const data = body?.data && typeof body.data === 'object' && !Array.isArray(body.data) ? body.data : {};
+    const summary = Object.entries(data).map(([k, v]) => `${k}: ${String(v).slice(0, 80)}`).join('；') || '提交记录';
+    const enqueued = await runtime.enqueueAndWake({
+      scopeKey: 'butler',
+      source: 'web',
+      payload: {
+        collectorSlug: slug,
+        entityKey,
+        data,
+        reason: `[采集:${slug}] ${summary}`,
+        priority: 'digest',
+      },
+    });
+    store.addEntityLink({
+      entityKey,
+      refType: 'collector',
+      refId: enqueued.event.id,
+      summary,
+      meta: { slug, data },
+    });
+    return { ok: true, entityKey, eventId: enqueued.event.id };
+  }
+
   app.use('/api/always-on', (_req, res, next) => {
     res.set('Cache-Control', 'private, no-store');
     next();
@@ -317,54 +385,79 @@ export function mountAlwaysOnRoutes(app, {
   // v2: Micro-Collector Page generator & submitter
   app.post('/api/always-on/collectors/:slug/publish', ownerOnly, async (req, res, next) => {
     try {
-      const bp = store.getBlueprintBySlug(req.params.slug);
-      const title = req.body?.title || (bp ? `${bp.title} · 数据采集` : `数据采集：${req.params.slug}`);
-      const entityKey = req.body?.entityKey || bp?.entityKey || `mission:${req.params.slug}`;
-      const html = buildMicroCollectorHtml({ slug: req.params.slug, title, entityKey, fields: req.body?.fields || [] });
+      const slug = String(req.params.slug || '').trim();
+      if (!VALID_COLLECTOR_SLUG.test(slug)) {
+        return res.status(400).json({ error: '无效的采集页 slug' });
+      }
+      const bp = store.getBlueprintBySlug(slug);
+      const title = String(req.body?.title || (bp ? `${bp.title} · 数据采集` : `数据采集：${slug}`)).trim().slice(0, 160);
+      const entityKey = String(req.body?.entityKey || bp?.entityKey || `mission:${slug}`).trim();
+      if (!VALID_ENTITY_KEY.test(entityKey)) {
+        return res.status(400).json({ error: '无效的 entityKey' });
+      }
+      const fields = Array.isArray(req.body?.fields) ? req.body.fields.slice(0, 12) : [];
+      const submitUrl = pageAuth
+        ? `/collectors/${encodeURIComponent(slug)}/submit`
+        : `/api/always-on/collectors/${encodeURIComponent(slug)}/submit`;
+      const html = buildMicroCollectorHtml({ slug, title, entityKey, fields, submitUrl });
+      collectorSpecs.set(slug, { slug, title, entityKey, fields });
       let published = null;
       if (publishCollectorPage) {
         published = await publishCollectorPage({
+          slug,
           title,
           html,
-          sourceKey: `collector:${req.params.slug}`,
+          sourceKey: `collector:${slug}`,
           session: bp?.targetSession || undefined,
         });
+      } else if (pageAuth) {
+        published = { id: slug, url: `/collectors/${encodeURIComponent(slug)}` };
       }
       store.addEntityLink({
         entityKey,
         refType: 'collector_page',
-        refId: published?.id || req.params.slug,
+        refId: published?.id || slug,
         summary: `生成微型采集页：${title}`,
-        meta: { url: published?.url || null },
+        meta: { url: published?.url || null, slug, title, entityKey, fields },
       });
-      res.status(201).json({ slug: req.params.slug, entityKey, url: published?.url || null, html });
+      res.status(201).json({ slug, entityKey, url: published?.url || null, html });
     } catch (error) { next(error); }
   });
   app.post('/api/always-on/collectors/:slug/submit', ownerOnly, async (req, res, next) => {
     try {
-      const body = req.body || {};
-      const entityKey = String(body.entityKey || `mission:${req.params.slug}`).trim();
-      const data = body.data && typeof body.data === 'object' ? body.data : {};
-      const summary = Object.entries(data).map(([k, v]) => `${k}: ${String(v).slice(0, 80)}`).join('；') || '提交记录';
-      const enqueued = await runtime.enqueueAndWake({
-        scopeKey: 'butler',
-        source: 'web',
-        payload: {
-          collectorSlug: req.params.slug,
-          entityKey,
-          data,
-          reason: `[采集:${req.params.slug}] ${summary}`,
-          priority: 'digest',
-        },
-      });
-      store.addEntityLink({
-        entityKey,
-        refType: 'collector',
-        refId: enqueued.event.id,
-        summary,
-        meta: { slug: req.params.slug, data },
-      });
-      res.status(201).json({ ok: true, entityKey, eventId: enqueued.event.id });
+      const result = await handleCollectorSubmit(String(req.params.slug || '').trim(), req.body || {});
+      res.status(201).json(result);
     } catch (error) { next(error); }
   });
+  if (pageAuth) {
+    app.get('/collectors/:slug', pageAuth, (req, res) => {
+      const slug = String(req.params.slug || '').trim();
+      if (!VALID_COLLECTOR_SLUG.test(slug)) return res.status(400).type('text/plain').send('无效的采集页 slug');
+      const spec = loadCollectorSpec(slug);
+      if (!spec) return res.status(404).type('text/plain').send('采集页不存在');
+      const nonce = crypto.randomBytes(18).toString('base64');
+      res.set({
+        'Cache-Control': 'private, no-store',
+        'Content-Security-Policy': `default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${nonce}'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`,
+        'X-Frame-Options': 'DENY',
+        'X-Content-Type-Options': 'nosniff',
+        'Referrer-Policy': 'no-referrer',
+      });
+      res.type('html').send(buildMicroCollectorHtml({
+        ...spec,
+        submitUrl: `/collectors/${encodeURIComponent(slug)}/submit`,
+        nonce,
+      }));
+    });
+    app.post('/collectors/:slug/submit', pageAuth, async (req, res, next) => {
+      try {
+        res.set('Cache-Control', 'private, no-store');
+        if (req.get('X-Codeck-Collector-Action') !== 'submit' || req.get('Sec-Fetch-Site') === 'cross-site') {
+          return res.sendStatus(403);
+        }
+        const result = await handleCollectorSubmit(String(req.params.slug || '').trim(), req.body || {});
+        res.status(201).json(result);
+      } catch (error) { next(error); }
+    });
+  }
 }

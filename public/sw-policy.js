@@ -9,6 +9,7 @@ const BLOCKED_PREFIXES = [
   '/api/',
   '/pages/',
   '/blackboards/',
+  '/collectors/',
   '/uploads/',
   '/ios/',
   '/ws',

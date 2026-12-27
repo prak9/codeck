@@ -1787,3 +1787,30 @@ test('AGY pane detection preserves its native terminal identity without inventin
     assert.equal((await detect()).get('agy-work').id, null, 'ambiguous ownership must not open either conversation');
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
+
+test('readCodexPaneOutput targets exact tmux session (=prefix) and findClaudeSlug tolerates unreadable transcript files', async () => {
+  const agentsSrc = fs.readFileSync(new URL('../src/agents.js', import.meta.url), 'utf8');
+  assert.match(agentsSrc, /capture-pane', '-p', '-t', `=\$\{session\}:`/, 'readCodexPaneOutput must use exact tmux = prefix');
+
+  // Make Claude transcript unreadable (EACCES) — detectPaneAgents must still resolve the session without crashing
+  if (typeof process.getuid === 'function' && process.getuid() === 0) return;
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'codeck-claude-eacces-'));
+  const claudeDir = path.join(root, '.claude', 'projects', 'proj-a');
+  fs.mkdirSync(claudeDir, { recursive: true });
+  const sessionId = '33333333-4444-5555-6666-777777777777';
+  const transcript = path.join(claudeDir, `${sessionId}.jsonl`);
+  fs.writeFileSync(transcript, '{"slug":"my-slug"}\n');
+  fs.chmodSync(transcript, 0o000);
+  try {
+    writeProcProcess(root, { pid: 10, ppid: 1, command: '/bin/bash', children: [11], cwd: root });
+    writeProcProcess(root, { pid: 11, ppid: 10, command: `claude --resume ${sessionId}`, startTicks: 100, cwd: root });
+    const detected = await detectPaneAgents([{ session: 'claude-work', pid: 10, paneId: '%8' }], { HOME: root }, {
+      procRoot: root, clockTicks: 100, now: 1_000_000, uptimeMs: 100_000,
+    });
+    assert.equal(detected.get('claude-work')?.kind, 'claude');
+    assert.equal(detected.get('claude-work')?.id, sessionId);
+  } finally {
+    fs.chmodSync(transcript, 0o600);
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

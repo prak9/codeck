@@ -239,7 +239,7 @@ export function createNightlyReviewStore({
 } = {}) {
   const rootDir = path.resolve(directory);
   const draftDir = path.resolve(proposedDir);
-  let activeRun = null;
+  const activeRuns = new Map();
 
   const jsonPath = (date) => {
     if (!DATE_RE.test(date || '')) throw Object.assign(new Error('日期格式需为 YYYY-MM-DD'), { status: 400 });
@@ -285,10 +285,15 @@ export function createNightlyReviewStore({
   }
 
   async function run({ date, force = false, turnLimit = 20 } = {}) {
-    if (activeRun) return activeRun;
+    const current = now();
+    const targetDate = date || localDateKey(current);
+    jsonPath(targetDate); // Validate date format upfront before coalescing or scanning sessions.
+    const existingRun = activeRuns.get(targetDate);
+    if (existingRun) {
+      if (!force || existingRun.force) return existingRun.promise;
+    }
     const execute = async () => {
-      const current = now();
-      const targetDate = date || localDateKey(current);
+      if (existingRun) await existingRun.promise.catch(() => {});
       if (!force) {
         const existing = await get(targetDate);
         if (existing) return existing;
@@ -313,8 +318,12 @@ export function createNightlyReviewStore({
       };
       return withDateLock(targetDate, () => saveReport(report));
     };
-    activeRun = execute().finally(() => { activeRun = null; });
-    return activeRun;
+    const entry = { force: Boolean(force), promise: null };
+    entry.promise = execute().finally(() => {
+      if (activeRuns.get(targetDate) === entry) activeRuns.delete(targetDate);
+    });
+    activeRuns.set(targetDate, entry);
+    return entry.promise;
   }
 
   const dateQueues = new Map();

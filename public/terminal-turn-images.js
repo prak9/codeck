@@ -1,4 +1,4 @@
-import { createRemoteImages, safeImageSource } from './remote-images.js?v=2';
+import { createRemoteImages, safeImageSource } from './remote-images.js?v=3';
 
 export function bindTerminalTurnImages({ host, getSession, getToken, api }) {
   const strip = host.querySelector('.terminal-turn-image-strip');

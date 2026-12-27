@@ -180,4 +180,50 @@ test('isolated HTTPS server resists malformed WS upgrade, honors webAuthEnabled 
   });
   assert.equal(missingBot.status, 404);
   assert.match(missingBot.headers['content-type'] || '', /application\/json/);
+
+  // 5. Micro-Collector publishes to authenticated /collectors/:slug (outside opaque page sandbox) with nonce CSP + CSRF check
+  const pubPayload = JSON.stringify({ title: '周报采集', entityKey: 'mission:smoke-col' });
+  const pubCol = await httpsRequest(port, '/api/always-on/collectors/smoke-col/publish', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${ownerToken}`,
+      'Content-Type': 'application/json',
+      'Content-Length': String(Buffer.byteLength(pubPayload)),
+    },
+    body: pubPayload,
+  });
+  assert.equal(pubCol.status, 201);
+  assert.equal(JSON.parse(pubCol.body).url, '/collectors/smoke-col');
+
+  const colPage = await httpsRequest(port, '/collectors/smoke-col', {
+    headers: { Authorization: `Bearer ${ownerToken}` },
+  });
+  assert.equal(colPage.status, 200);
+  assert.match(colPage.headers['content-security-policy'] || '', /connect-src 'self'/);
+  assert.match(colPage.headers['content-security-policy'] || '', /script-src 'nonce-/);
+
+  const submitPayload = JSON.stringify({ entityKey: 'mission:smoke-col', data: { observation: 'ok' } });
+  const submitNoCsrf = await httpsRequest(port, '/collectors/smoke-col/submit', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${ownerToken}`,
+      'Content-Type': 'application/json',
+      'Content-Length': String(Buffer.byteLength(submitPayload)),
+    },
+    body: submitPayload,
+  });
+  assert.equal(submitNoCsrf.status, 403);
+
+  const submitOk = await httpsRequest(port, '/collectors/smoke-col/submit', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${ownerToken}`,
+      'Content-Type': 'application/json',
+      'X-Codeck-Collector-Action': 'submit',
+      'Content-Length': String(Buffer.byteLength(submitPayload)),
+    },
+    body: submitPayload,
+  });
+  assert.equal(submitOk.status, 201);
+  assert.equal(JSON.parse(submitOk.body).ok, true);
 });

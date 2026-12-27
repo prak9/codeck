@@ -264,6 +264,7 @@ const parseBrowserActionJson = (req, res, next) => (
 );
 app.use('/pages', parseBrowserActionJson);
 app.use('/blackboards', parseBrowserActionJson);
+app.use('/collectors', parseBrowserActionJson);
 mountClipboardRoutes(app, { store: clipboardStore, ownerOnly });
 mountBlackboardRoutes(app, {
   store: blackboardStore,
@@ -327,10 +328,7 @@ mountAlwaysOnRoutes(app, {
   },
   credentialProxy: alwaysOnProxy,
   listSessions: async () => (await sessionSnapshotForAuth({ owner: true })).sessions,
-  publishCollectorPage: async ({ title, html, sourceKey, session }) => {
-    const saved = await pageStore.publish({ title, html, source: { key: sourceKey, ...(session ? { session } : {}) } });
-    return { id: saved.id, url: `/pages/${saved.id}` };
-  },
+  publishCollectorPage: async ({ slug }) => ({ id: slug, url: `/collectors/${encodeURIComponent(slug)}` }),
   runtime: {
     enqueueAndWake: (...args) => alwaysOnRuntime.enqueueAndWake(...args),
     wake: (...args) => alwaysOnRuntime.wake(...args),
@@ -338,6 +336,7 @@ mountAlwaysOnRoutes(app, {
   },
   resolveSessionTarget: async name => sessionTarget(await listSessions(), name),
   ownerOnly,
+  pageAuth,
 });
 mountMobileApiRoutes(app, mobileReleases, { ownerOnly });
 
@@ -827,10 +826,11 @@ const alwaysOnButler = createButlerOrchestrator({
   memory: alwaysOnMemory,
   outboxDispatcher: alwaysOnOutbox,
   listSessions: async () => (await sessionSnapshotForAuth({ owner: true })).sessions,
-  dispatchSession: async ({ session, prompt, commandId }) => {
-    const target = sessionTarget([session], session.name);
+  resolveTarget: (session) => sessionTarget([session], session.name),
+  dispatchSession: async ({ session, target, prompt, commandId }) => {
+    const resolved = target || sessionTarget([session], session.name);
     return sessionRpc({ url: `https://127.0.0.1:${port}`, token: accessToken, ca: String(tls.cert) }, {
-      type: 'sendSessionMessage', ...target, text: `${prompt}\n\n调度请求标识：${commandId}`, commandId,
+      type: 'sendSessionMessage', ...resolved, text: `${prompt}\n\n调度请求标识：${commandId}`, commandId,
     });
   },
 });

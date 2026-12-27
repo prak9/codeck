@@ -80,14 +80,23 @@ function parseArgs(argv) {
     overrides: {},
   };
 
+  const nextFlagValue = (idx, flag, { allowEmpty = false } = {}) => {
+    if (idx + 1 >= argv.length) throw new Error(`${flag} 缺少参数值\n${USAGE}`);
+    const val = argv[idx + 1];
+    if (typeof val !== 'string' || val.startsWith('--') || (!allowEmpty && !val.length)) {
+      throw new Error(`${flag} 缺少有效参数值：${val}\n${USAGE}`);
+    }
+    return val;
+  };
+
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--help' || arg === '-h') opts.help = true;
     else if (arg === '--list') opts.list = true;
-    else if (arg === '--pack') opts.pack = argv[++i];
-    else if (arg === '--mode') opts.mode = argv[++i];
+    else if (arg === '--pack') opts.pack = nextFlagValue(i++, arg);
+    else if (arg === '--mode') opts.mode = nextFlagValue(i++, arg);
     else if (arg === '--opt') {
-      const pair = String(argv[++i] || '');
+      const pair = nextFlagValue(i++, arg);
       const eq = pair.indexOf('=');
       if (eq <= 0) throw new Error(`--opt 必须为 KEY=VALUE 格式：${pair}`);
       opts.adapterOptions[pair.slice(0, eq).trim()] = parseOptValue(pair.slice(eq + 1));
@@ -96,23 +105,23 @@ function parseArgs(argv) {
     else if (arg === '--ignore-health') opts.ignoreHealth = true;
     else if (arg === '--print-soul') opts.printSoul = true;
     else if (arg === '--json') opts.json = true;
-    else if (arg === '--cwd') opts.overrides.cwd = argv[++i];
-    else if (arg === '--lead') opts.overrides.leadProvider = argv[++i];
-    else if (arg === '--worker') opts.overrides.workerProvider = argv[++i];
-    else if (arg === '--critic') opts.overrides.criticProvider = argv[++i];
+    else if (arg === '--cwd') opts.overrides.cwd = nextFlagValue(i++, arg);
+    else if (arg === '--lead') opts.overrides.leadProvider = nextFlagValue(i++, arg);
+    else if (arg === '--worker') opts.overrides.workerProvider = nextFlagValue(i++, arg);
+    else if (arg === '--critic') opts.overrides.criticProvider = nextFlagValue(i++, arg);
     else if (arg === '--no-critic') opts.overrides.skipCritic = true;
-    else if (arg === '--lead-model') opts.overrides.leadModel = argv[++i];
-    else if (arg === '--worker-model') opts.overrides.workerModel = argv[++i];
-    else if (arg === '--critic-model') opts.overrides.criticModel = argv[++i];
-    else if (arg === '--max-rounds') opts.overrides.maxReviewRounds = Number(argv[++i]);
-    else if (arg === '--escalation') opts.overrides.escalationPolicy = argv[++i];
-    else if (arg === '--folder') opts.overrides.folder = argv[++i];
-    else if (arg === '--bot') opts.overrides.bot = argv[++i];
-    else if (arg === '--lead-session') opts.overrides.leadSession = argv[++i];
-    else if (arg === '--director-title') opts.overrides.directorTitle = argv[++i];
-    else if (arg === '--timeout') opts.overrides.timeoutMs = Math.round(Number(argv[++i]) * 1000);
-    else if (arg === '--cooldown-minutes') opts.overrides.cooldownMinutes = Number(argv[++i]);
-    else if (arg === '--blocker-cooldown-minutes') opts.overrides.blockerCooldownMinutes = Number(argv[++i]);
+    else if (arg === '--lead-model') opts.overrides.leadModel = nextFlagValue(i++, arg);
+    else if (arg === '--worker-model') opts.overrides.workerModel = nextFlagValue(i++, arg);
+    else if (arg === '--critic-model') opts.overrides.criticModel = nextFlagValue(i++, arg);
+    else if (arg === '--max-rounds') opts.overrides.maxReviewRounds = Number(nextFlagValue(i++, arg));
+    else if (arg === '--escalation') opts.overrides.escalationPolicy = nextFlagValue(i++, arg);
+    else if (arg === '--folder') opts.overrides.folder = nextFlagValue(i++, arg);
+    else if (arg === '--bot') opts.overrides.bot = nextFlagValue(i++, arg);
+    else if (arg === '--lead-session') opts.overrides.leadSession = nextFlagValue(i++, arg, { allowEmpty: true });
+    else if (arg === '--director-title') opts.overrides.directorTitle = nextFlagValue(i++, arg);
+    else if (arg === '--timeout') opts.overrides.timeoutMs = Math.round(Number(nextFlagValue(i++, arg)) * 1000);
+    else if (arg === '--cooldown-minutes') opts.overrides.cooldownMinutes = Number(nextFlagValue(i++, arg));
+    else if (arg === '--blocker-cooldown-minutes') opts.overrides.blockerCooldownMinutes = Number(nextFlagValue(i++, arg));
     else throw new Error(`未知参数：${arg}\n${USAGE}`);
   }
   return opts;
@@ -265,6 +274,7 @@ async function main() {
         connection,
         sessionName: effective.leadSession,
         directorTitle: effective.directorTitle,
+        tempDir: path.join(stateDir, 'lead-exchange'),
       });
       missionRunner = async (params) => {
         if (params.role === 'lead') {
@@ -284,6 +294,7 @@ async function main() {
             output: res.output,
             humanBrief: res.humanBrief,
             structured: res.structured,
+            realizedProvider: res.provider || null,
             model: params.model || null,
           };
         }

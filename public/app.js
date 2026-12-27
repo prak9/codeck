@@ -1,4 +1,4 @@
-import { bindWorkfiles, uploadWorkContext } from './workfiles.js?v=4';
+import { bindWorkfiles, uploadWorkContext } from './workfiles.js?v=5';
 import { renderSessionProgress } from './session-progress.js?v=2';
 import { bindHistorySearch } from './history-search.js?v=4';
 import { bindAlwaysOnPanel } from './always-on-panel.js?v=7';
@@ -9,13 +9,13 @@ import { bindMobileScroll } from './mobile-scroll.js?v=2';
 import { CONTINUE_PROMPT } from './continue-prompt.js?v=3';
 import { bindTranscriptClick } from './terminal-transcript-click.js?v=1';
 import { bindTerminalHeartbeat } from './terminal-heartbeat.js?v=3';
-import { bindTerminalRecovery } from './terminal-recovery.js?v=1';
+import { bindTerminalRecovery } from './terminal-recovery.js?v=2';
 import { AUTONOMY_PROGRESS_PROMPT, AUTONOMY_PLANNING_PROMPT } from './remote-autonomy.js?v=30';
 import { clipboardFiles, readClipboardPayload } from './clipboard-files.js?v=1';
 import { bindTerminalPalette } from './terminal-palette.js?v=1';
 import { enableTerminalLinks } from './terminal-links.js?v=4';
 import { createTerminalImagePreview } from './terminal-image-preview.js?v=1';
-import { bindTerminalTurnImages } from './terminal-turn-images.js?v=1';
+import { bindTerminalTurnImages } from './terminal-turn-images.js?v=2';
 import { filterSessionNames } from './session-search.js?v=1';
 import { bindTerminalTextSelection } from './terminal-text-selection.js?v=1';
 import {
@@ -98,7 +98,7 @@ import {
 } from './terminal-ux.js?v=1';
 import { bindBottomSheetGestures, bindMobileDrawerGestures } from './mobile-gestures.js?v=1';
 import { resolveViewportGeometry } from './remote-viewport.js?v=1';
-import { sanitizeOfflineActionUrl } from './sw-policy.js?v=1';
+import { sanitizeOfflineActionUrl } from './sw-policy.js?v=2';
 
 let outputHistory;
 let workfilesPanel;
@@ -1598,7 +1598,7 @@ function markActiveSession(session) {
   }
 }
 
-async function connect(session, { recovery = false } = {}) {
+async function connect(session, { recovery = false, recoveryAttempt = 0 } = {}) {
   if (state.active === session && state.socket && state.socket.readyState <= WebSocket.OPEN) {
     syncTerminalSessionLocation(session);
     $('#sidebar').classList.remove('open');
@@ -1650,8 +1650,11 @@ async function connect(session, { recovery = false } = {}) {
   const terminalWrites = createTerminalWriteQueue(terminal);
   state.cancelTerminalWrite = terminalWrites.cancel;
   const terminalElement = $('#terminal');
-  terminalElement.style.visibility = 'hidden';
-  const reset = needsReset && !reuseSocket ? resetTerminalInput(terminal) : Promise.resolve();
+  let reset = Promise.resolve();
+  if (!recovery) {
+    terminalElement.style.visibility = 'hidden';
+    reset = needsReset && !reuseSocket ? resetTerminalInput(terminal) : Promise.resolve();
+  }
   fitTerminalView({ suppressResize: reuseSocket });
 
   const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -1687,13 +1690,41 @@ async function connect(session, { recovery = false } = {}) {
   state.cancelTerminalAck = outputAcknowledger.cancel;
   let terminalResetReady = !needsReset;
   state.socket = socket;
-  const terminalRecovery = bindTerminalRecovery(socket, () => {
+  const terminalRecovery = bindTerminalRecovery(socket, ({ opened = true, attempt = recoveryAttempt } = {}) => {
     if (state.connectionId !== connectionId || state.socket !== socket || state.active !== session) return;
-    // Fresh transport and output flow, never replay queued keystrokes or submissions.
-    state.socket = null;
-    socket.close();
-    void connect(session, { recovery: true });
-  });
+    const finishReconnect = (nextAttempt) => {
+      if (state.connectionId !== connectionId || state.socket !== socket || state.active !== session) return;
+      // Fresh transport and output flow, never replay queued keystrokes or submissions.
+      state.socket = null;
+      socket.close();
+      void connect(session, nextAttempt > 0 ? { recovery: true, recoveryAttempt: nextAttempt } : { recovery: true });
+    };
+    if (opened) {
+      finishReconnect(0);
+      return;
+    }
+    void (async () => {
+      try {
+        const probe = await fetch('/api/health', {
+          headers: state.token ? { Authorization: `Bearer ${state.token}` } : {},
+          cache: 'no-store',
+        });
+        if (state.connectionId !== connectionId || state.socket !== socket || state.active !== session) return;
+        if (probe.status === 401 || probe.status === 403) {
+          showTerminalDisconnect('访问令牌已失效，请重新输入访问令牌');
+          if (!$('#tokenDialog').open) $('#tokenDialog').showModal();
+          return;
+        }
+        if (probe.status === 429) {
+          showTerminalDisconnect('认证失败次数过多，请稍后再试');
+          return;
+        }
+      } catch {
+        // Transient network/offline failure — continue with backed-off recovery.
+      }
+      finishReconnect(attempt + 1);
+    })();
+  }, { attempt: recoveryAttempt });
   state.cancelTerminalRecovery = terminalRecovery.stop;
   syncTerminalAccess();
   const enableTerminalInput = () => {
@@ -1731,7 +1762,16 @@ async function connect(session, { recovery = false } = {}) {
     revealGate.cancel();
   };
   socket.onopen = reuseSocket ? null : () => {
-    enableTerminalInput();
+    if (recovery && needsReset && !terminalResetReady) {
+      terminalElement.style.visibility = 'hidden';
+      resetTerminalInput(terminal).then(() => {
+        if (state.connectionId !== connectionId || state.active !== session || state.socket !== socket) return;
+        terminalResetReady = true;
+        enableTerminalInput();
+      });
+    } else {
+      enableTerminalInput();
+    }
     markConnected();
     resizeGate.send(terminal.cols, terminal.rows);
   };
@@ -1840,10 +1880,12 @@ async function connect(session, { recovery = false } = {}) {
     }
   }
 
-  await reset;
-  if (state.connectionId !== connectionId || state.active !== session || state.socket !== socket) return;
-  terminalResetReady = true;
-  enableTerminalInput();
+  if (!recovery || socket.readyState === WebSocket.OPEN) {
+    await reset;
+    if (state.connectionId !== connectionId || state.active !== session || state.socket !== socket) return;
+    terminalResetReady = true;
+    enableTerminalInput();
+  }
 }
 
 function openNewDialog() {

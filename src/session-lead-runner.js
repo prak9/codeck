@@ -83,7 +83,7 @@ export function createSessionLeadRunner({
   sleep = defaultSleep,
   pollIntervalMs = 5_000,
   initialWaitMs = 5_000,
-  tempDir = path.join(os.tmpdir(), 'codeck-lead-exchange'),
+  tempDir = null,
   now = () => Date.now(),
 } = {}) {
   const cleanName = String(sessionName || '').trim();
@@ -232,10 +232,28 @@ export function createSessionLeadRunner({
     sensorHeadline = '',
     timeoutMs = 420_000,
   } = {}) {
-    await fs.mkdir(tempDir, { recursive: true, mode: 0o700 });
+    let exchangeDir;
+    let ephemeralDir = false;
+    if (tempDir) {
+      await fs.mkdir(tempDir, { recursive: true, mode: 0o700 });
+      const st = await fs.lstat(tempDir);
+      if (st.isSymbolicLink() || !st.isDirectory()) {
+        throw new Error(`Lead 交换目录不能为符号链接或非目录：${tempDir}`);
+      }
+      if (typeof process.getuid === 'function' && st.uid !== process.getuid()) {
+        throw new Error(`Lead 交换目录属主不匹配当前用户：${tempDir}`);
+      }
+      if ((st.mode & 0o077) !== 0) {
+        await fs.chmod(tempDir, 0o700);
+      }
+      exchangeDir = tempDir;
+    } else {
+      exchangeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'codeck-lead-'));
+      ephemeralDir = true;
+    }
     const token = `${Date.now().toString(36)}-${crypto.randomUUID().slice(0, 6)}`;
-    const briefFile = path.join(tempDir, `brief-${token}.md`);
-    const decisionFile = path.join(tempDir, `decision-${token}.json`);
+    const briefFile = path.join(exchangeDir, `brief-${token}.md`);
+    const decisionFile = path.join(exchangeDir, `decision-${token}.json`);
     const briefContent = [
       String(fullPrompt || '').trim(),
       '',
@@ -280,6 +298,7 @@ export function createSessionLeadRunner({
     } finally {
       await fs.rm(decisionFile, { force: true }).catch(() => {});
       await fs.rm(briefFile, { force: true }).catch(() => {});
+      if (ephemeralDir) await fs.rm(exchangeDir, { recursive: true, force: true }).catch(() => {});
     }
   }
 

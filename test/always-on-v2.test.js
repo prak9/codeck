@@ -175,10 +175,67 @@ test('Micro-Collector HTML is self-contained, and all v2 routes + CLI commands e
 
     const tl = await runCodeck(['entity', 'timeline', created.entityKey], {}, { request });
     assert.ok(tl.links.length >= 3);
+
+    // Invalid entityKey MUST fail with 400 BEFORE publishing collector page
+    let rejectedPub = false;
+    const badPubRes = await fetch(`${baseUrl}/api/always-on/collectors/weekly-report/publish`, {
+      method: 'POST',
+      headers: { 'x-owner': '1', 'content-type': 'application/json' },
+      body: JSON.stringify({ entityKey: 'bad</script><script>alert(1)' }),
+    });
+    assert.equal(badPubRes.status, 400);
+    rejectedPub = true;
+    assert.equal(rejectedPub, true);
   } finally {
     runtime.close();
     store.close();
     await new Promise(resolve => server.close(resolve));
     await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('generateImprovementProposals never regenerates accepted proposals and collector HTML escapes </script> & guards storage', async () => {
+  const store = new AlwaysOnStore(':memory:');
+  try {
+    const bp = store.putBlueprint({
+      slug: 'weekly-check',
+      title: '周报检查',
+      goal: '每周五汇总',
+      targetSession: 'research',
+      entityKey: 'mission:weekly-check',
+    });
+    store.createApproval({
+      scopeKey: 'session:research',
+      sessionName: 'research',
+      summary: '擅自修改生产配置',
+      action: { kind: 'edit_prod' },
+    });
+    const [apr] = store.listApprovals({ status: 'pending' });
+    store.resolveApproval(apr.id, { status: 'rejected', note: '必须人工复核' });
+
+    const first = generateImprovementProposals({ store, now: 1000 });
+    assert.equal(first.generated, 1);
+    await resolveImprovementProposal({ store, id: first.proposals[0].id, decision: 'accepted', now: 2000 });
+    const afterAccept = store.getBlueprintBySlug('weekly-check');
+    assert.equal(afterAccept.version, 2);
+
+    // Calling generate again after acceptance MUST NOT recreate the same proposal
+    const second = generateImprovementProposals({ store, now: 3000 });
+    assert.equal(second.generated, 0);
+
+    // Collector HTML escapes </script> and wraps storage lookup in try/catch
+    const html = buildMicroCollectorHtml({
+      slug: 'demo',
+      title: '测试采集',
+      entityKey: 'entity:</SCRIPT><script>x()</script>',
+      submitUrl: '/collectors/demo/submit',
+      nonce: 'nonce-123',
+    });
+    assert.match(html, /<script nonce="nonce-123">/);
+    assert.doesNotMatch(html.slice(html.indexOf('<script')), /<\/script><script>/i);
+    assert.match(html, /try\s*\{\s*token\s*=\s*localStorage\.getItem/);
+    assert.match(html, /'X-Codeck-Collector-Action':\s*'submit'/);
+  } finally {
+    store.close();
   }
 });

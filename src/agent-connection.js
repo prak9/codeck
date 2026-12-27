@@ -1281,6 +1281,12 @@ export class AgentHub {
   #broadcastNotification(message) {
     const { provider, method, params } = message;
     if (method === 'turn/started' || method === 'turn/completed') this.#invalidateSessionFeed();
+    if (method === 'codeck/approvalCancelled' && params?.requestId != null) {
+      const key = approvalKey(provider, params.requestId);
+      this.pendingRequests.delete(key);
+      for (const client of this.clients.values()) client.deliveredRequests.delete(key);
+      return;
+    }
     if (method === 'turn/completed') {
       const turnId = params?.turn?.id || params?.turnId;
       for (const [key, entry] of this.pendingRequests) {

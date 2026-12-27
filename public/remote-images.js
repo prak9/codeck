@@ -48,14 +48,14 @@ export function createRemoteImages({ root, getToken }) {
     while (running < 2 && queue.length) {
       const job = queue.shift();
       job.queued = false;
-      if (!job.node.isConnected || !job.visible || job.done || job.controller) continue;
+      if (!job.node.isConnected || !job.visible || job.done || job.controller || tracked.get(job.node) !== job) continue;
       running += 1;
       const controller = new AbortController();
       job.controller = controller;
       Promise.resolve().then(() => job.load(controller.signal)).catch(() => {}).finally(() => {
         if (job.controller === controller) job.controller = null;
         running -= 1;
-        if (controller.signal.aborted && job.visible && job.node.isConnected) enqueue(job);
+        if (controller.signal.aborted && job.visible && job.node.isConnected && tracked.get(job.node) === job) enqueue(job);
         pump();
       });
     }
@@ -81,7 +81,18 @@ export function createRemoteImages({ root, getToken }) {
       } else if (job.release && previewOwner !== job.node) job.release();
     }
   }, { root, rootMargin: '240px' });
-  const track = job => { tracked.set(job.node, job); observer.observe(job.node); };
+  const untrack = node => {
+    const prev = tracked.get(node);
+    if (!prev) return;
+    prev.visible = false;
+    prev.done = true;
+    clearTimeout(prev.visibilityTimer);
+    tracked.delete(node);
+    observer.unobserve(node);
+    prev.controller?.abort();
+    prev.release?.();
+  };
+  const track = job => { untrack(job.node); tracked.set(job.node, job); observer.observe(job.node); };
   const authFetch = (url, signal) => fetch(url, {
     headers: { Authorization: `Bearer ${getToken()}` },
     signal: AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
@@ -156,6 +167,7 @@ export function createRemoteImages({ root, getToken }) {
   };
 
   const observeTurn = (node, { provider, threadId, turn }) => {
+    untrack(node);
     if (provider !== 'codex' || !threadId || !turn.id || !['completed', 'interrupted', 'failed'].includes(turn.status) || turn.deliveryOnly) return;
     const key = JSON.stringify([provider, threadId, turn.id, turn.status, turn.completedAt || null, (turn.items || []).map(item => item.id)]);
     const known = new Set((turn.items || []).flatMap(item => (item.codeckImages || []).map(ref => ref.path)));
@@ -174,13 +186,13 @@ export function createRemoteImages({ root, getToken }) {
         const response = await authFetch(`/api/agent-turn-images?${new URLSearchParams({ provider, threadId, turnId: turn.id })}`, signal);
         if (!response.ok) throw new Error('图片信息暂时无法读取');
         const result = await response.json();
-        if (signal.aborted || !node.isConnected) return;
+        if (signal.aborted || !node.isConnected || tracked.get(node) !== job) return;
         const refs = Array.isArray(result.images) ? result.images : [];
         turnCache.set(key, refs);
         if (turnCache.size > 200) turnCache.delete(turnCache.keys().next().value);
-        append(refs); job.done = true; observer.unobserve(node);
+        append(refs); job.done = true; observer.unobserve(node); tracked.delete(node);
       } catch {
-        if (signal.aborted || !node.isConnected) return;
+        if (signal.aborted || !node.isConnected || tracked.get(node) !== job) return;
         job.done = true;
         const retry = make('button', 'remote-image-retry', '图片信息未能加载，点击重试');
         retry.type = 'button';
@@ -198,5 +210,5 @@ export function createRemoteImages({ root, getToken }) {
       job.controller?.abort(); job.release?.(); observer.unobserve(node); tracked.delete(node);
     }
   };
-  return { figure, observeTurn, prune };
+  return { figure, observeTurn, unobserveTurn: untrack, prune };
 }

@@ -13,7 +13,7 @@ export function generateImprovementProposals({ store, now = Date.now() }) {
   const created = [];
 
   function alreadyProposed(blueprintId, title) {
-    return existingProposals.some(p => p.blueprintId === blueprintId && p.title === title && p.status !== 'accepted');
+    return existingProposals.some(p => p.blueprintId === blueprintId && p.title === title);
   }
 
   for (const bp of blueprints) {
@@ -34,6 +34,7 @@ export function generateImprovementProposals({ store, now = Date.now() }) {
             now,
           });
           created.push(proposal);
+          existingProposals.push(proposal);
         }
       }
     }
@@ -57,6 +58,7 @@ export function generateImprovementProposals({ store, now = Date.now() }) {
           now,
         });
         created.push(proposal);
+        existingProposals.push(proposal);
       }
     }
 
@@ -78,6 +80,7 @@ export function generateImprovementProposals({ store, now = Date.now() }) {
           now,
         });
         created.push(proposal);
+        existingProposals.push(proposal);
       }
     }
   }
@@ -146,11 +149,21 @@ function escapeHtml(text) {
  * compatible with Codeck Published Pages. Submissions POST directly to
  * /api/always-on/collectors/:slug/submit (owner auth) and correlate via entityKey.
  */
-export function buildMicroCollectorHtml({ slug, title, entityKey, fields = [] }) {
+export function buildMicroCollectorHtml({
+  slug,
+  title,
+  entityKey,
+  fields = [],
+  submitUrl = `/api/always-on/collectors/${encodeURIComponent(slug)}/submit`,
+  nonce = '',
+}) {
   const safeFields = (Array.isArray(fields) && fields.length ? fields : [
     { name: 'observation', label: '观察 / 进展记录', type: 'textarea', required: true },
     { name: 'outcome', label: '结果评价（好 / 一般 / 需改进）', type: 'text', required: false },
   ]).slice(0, 12);
+  const safeEntityKeyJson = JSON.stringify(String(entityKey ?? '')).replace(/<\/script/giu, '<\\/script');
+  const safeSubmitUrlJson = JSON.stringify(String(submitUrl || '')).replace(/<\/script/giu, '<\\/script');
+  const scriptNonceAttr = nonce ? ` nonce="${escapeHtml(nonce)}"` : '';
 
   const inputsHtml = safeFields.map(f => {
     const name = escapeHtml(f.name || 'field');
@@ -191,19 +204,27 @@ export function buildMicroCollectorHtml({ slug, title, entityKey, fields = [] })
     <p id="status" role="status"></p>
   </form>
 </main>
-<script>
+<script${scriptNonceAttr}>
 const form = document.getElementById('collectorForm');
 const statusEl = document.getElementById('status');
 form.addEventListener('submit', async (event) => {
   event.preventDefault();
-  const token = localStorage.getItem('codeck-token') || sessionStorage.getItem('codeck-token') || '';
+  let token = '';
+  try {
+    token = localStorage.getItem('codeck-token') || sessionStorage.getItem('codeck-token') || '';
+  } catch {}
   const data = Object.fromEntries(new FormData(form).entries());
   statusEl.textContent = '正在提交…';
   try {
-    const res = await fetch('/api/always-on/collectors/${encodeURIComponent(slug)}/submit', {
+    const res = await fetch(${safeSubmitUrlJson}, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) },
-      body: JSON.stringify({ entityKey: ${JSON.stringify(entityKey)}, data }),
+      credentials: 'same-origin',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Codeck-Collector-Action': 'submit',
+        ...(token ? { Authorization: 'Bearer ' + token } : {}),
+      },
+      body: JSON.stringify({ entityKey: ${safeEntityKeyJson}, data }),
     });
     const body = await res.json();
     if (!res.ok) throw new Error(body.error || '提交失败');

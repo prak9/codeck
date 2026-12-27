@@ -662,3 +662,100 @@ test('one malformed transcript line loses only itself, not the history before it
   assert.match(rendered, /第三句/);
   assert.equal(sdkCalls, 0, '自己解析成功就不该再回落到会截断的 SDK 读取器');
 });
+
+test('concurrent sendMessage deduplicates runtime startup, idle-close emits no phantom turns, and crash cleans queued turns & approvals', async () => {
+  const queries = [];
+  let infoCalls = 0;
+  let releaseInfo;
+  const backend = new SdkAgentBackend({
+    provider: 'claude',
+    label: 'Claude Code',
+    idleTimeoutMs: 20,
+    query: ({ prompt, options }) => {
+      const q = new FakeQuery(prompt);
+      q.options = options;
+      q.failedError = null;
+      const origNext = q.next.bind(q);
+      q.next = () => {
+        if (q.failedError) return Promise.reject(q.failedError);
+        return new Promise((resolve, reject) => {
+          q.waiters.push((val) => {
+            if (val?.__reject) reject(val.__reject);
+            else resolve(val);
+          });
+          if (q.messages.length) {
+            const waiter = q.waiters.pop();
+            waiter({ value: q.messages.shift(), done: false });
+          } else if (q.closed) {
+            const waiter = q.waiters.pop();
+            waiter({ done: true });
+          }
+        });
+      };
+      q.fail = (err) => {
+        q.failedError = err;
+        q.closed = true;
+        for (const waiter of q.waiters.splice(0)) waiter({ __reject: err });
+      };
+      void origNext;
+      queries.push(q);
+      return q;
+    },
+    listSessions: async () => [],
+    getSessionInfo: async (id) => {
+      infoCalls += 1;
+      if (releaseInfo) await releaseInfo;
+      return { sessionId: id, cwd: '/srv/project', lastModified: Date.now() };
+    },
+    getSessionMessages: async () => [],
+  });
+
+  // 1. Concurrent sendMessage on idle thread spawns exactly ONE query (no leaked child process)
+  let unlock;
+  releaseInfo = new Promise(resolve => { unlock = resolve; });
+  const p1 = backend.sendMessage({ threadId: 'thr-race', mode: 'steer', text: 'first' });
+  const p2 = backend.sendMessage({ threadId: 'thr-race', mode: 'followUp', text: 'second' });
+  unlock();
+  releaseInfo = null;
+  const [r1, r2] = await Promise.all([p1, p2]);
+  assert.equal(queries.length, 1, 'concurrent sendMessage must share one spawned runtime');
+  assert.equal(infoCalls, 1);
+  assert.equal(r1.queued, false);
+  assert.equal(r2.queued, true);
+
+  // 2. Crash with queued pendingTurn AND unresolved approval fails BOTH turns and cancels approval
+  const notifications = [];
+  const approvalsCancelled = [];
+  backend.on('notification', (msg) => {
+    notifications.push(msg);
+    if (msg.method === 'codeck/approvalCancelled') approvalsCancelled.push(msg.params.requestId);
+  });
+  const requests = [];
+  backend.on('serverRequest', (req) => requests.push(req));
+  const permPromise = queries[0].options.canUseTool('Bash', { command: 'ls' }, { toolUseID: 'tool-1' });
+  await waitFor(() => requests.length === 1);
+  assert.equal(backend.approvals.size, 1);
+
+  queries[0].fail(new Error('child crashed'));
+  const permDecision = await permPromise;
+  assert.equal(permDecision.behavior, 'deny');
+  await waitFor(() => notifications.filter(m => m.method === 'turn/completed').length === 2);
+  assert.equal(backend.approvals.size, 0, 'crashed runtime must clear all owned approvals');
+  assert.equal(approvalsCancelled.length, 1);
+  assert.equal(backend.runtimes.size, 0);
+
+  // 3. Idle-close removes runtime synchronously and late sendMessage starts a clean runtime without phantom turn
+  const notifications2 = [];
+  backend.on('notification', (msg) => notifications2.push(msg));
+  await backend.sendMessage({ threadId: 'thr-idle', mode: 'steer', text: 'ping' });
+  assert.equal(queries.length, 2);
+  queries[1].emitMessage({ type: 'result', subtype: 'success', is_error: false, result: 'pong' });
+  await waitFor(() => notifications2.some(m => m.method === 'turn/completed'));
+  await new Promise(resolve => setTimeout(resolve, 45));
+  assert.equal(queries[1].closed, true);
+  assert.equal(backend.runtimes.has('thr-idle'), false);
+
+  await backend.sendMessage({ threadId: 'thr-idle', mode: 'steer', text: 'after-idle' });
+  assert.equal(queries.length, 3);
+  backend.close();
+});

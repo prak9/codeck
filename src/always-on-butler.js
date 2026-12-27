@@ -10,6 +10,7 @@ export function createButlerOrchestrator({
   memory,
   outboxDispatcher = null,
   listSessions = async () => [],
+  resolveTarget = null,
   dispatchSession = null,
   planner = null,
   enabled = true,
@@ -111,9 +112,17 @@ export function createButlerOrchestrator({
           results.push({ type: 'delegate', status: 'missing' });
           continue;
         }
+        const target = resolveTarget
+          ? resolveTarget(session)
+          : (session.agent?.kind && session.agent?.id
+            ? { provider: session.agent.kind, threadId: session.agent.id, tmuxSession: session.name }
+            : null);
+        if (!target) {
+          throw new Error(`目标会话 ${action.sessionName} 尚无就绪的 Agent，未执行派发`);
+        }
         const commandId = `butler-${crypto.randomUUID()}`;
         if (action.eventId) helpers?.markSubmitting?.(commandId, [action.eventId]);
-        await dispatchSession({ session, prompt: action.prompt, commandId });
+        await dispatchSession({ session, target, prompt: action.prompt, commandId });
         if (action.followUpMs && action.followUpMs > 0) {
           store.putTimer({
             kind: 'follow_up',

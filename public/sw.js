@@ -3,7 +3,7 @@
  */
 
 const CACHE_NAME = 'codeck-static-v1';
-const BLOCKED_PREFIXES = ['/api/', '/pages/', '/blackboards/', '/uploads/', '/ios/', '/ws', '/agent'];
+const BLOCKED_PREFIXES = ['/api/', '/pages/', '/blackboards/', '/collectors/', '/uploads/', '/ios/', '/ws', '/agent'];
 const STATIC_EXACT_PATHS = new Set(['/app-icon.png', '/manifest.webmanifest']);
 const VERSIONED_EXT_RE = /\.(?:js|mjs|css|woff2?|png|svg)$/i;
 
