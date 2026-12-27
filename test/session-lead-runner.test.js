@@ -102,6 +102,8 @@ test('session-lead-runner fails fast on baseline openThread error and ignores de
             turns: [
               { id: 't1', status: 'completed', items: [{ type: 'agentMessage', text: 'old' }] },
               { id: 't2', status: 'completed', items: [{ type: 'agentMessage', text: '真实回复' }] },
+              // Trailing unresolved deliveryOnly receipt must not mask t2!
+              { id: 'delivery-turn:stale', deliveryOnly: true, status: 'completed', items: [{ type: 'userMessage', text: 'pending' }] },
             ],
           },
         };
@@ -116,4 +118,66 @@ test('session-lead-runner fails fast on baseline openThread error and ignores de
   const res = await runner.runTurn({ prompt: 'hi', timeoutMs: 5_000, initialWaitMs: 0, pollMs: 1 });
   assert.equal(res.turnId, 't2');
   assert.equal(res.output, '真实回复');
+
+  // Disabled-Critic postDebrief and updateCheckpoint report deterministic gate wording without 盲审/SKIPPED
+  let debriefPrompt = '';
+  let checkpointPayload = null;
+  let turnSeq = 0;
+  const noCriticRunner = createSessionLeadRunner({
+    connection: { url: 'https://127.0.0.1:4310', token: 'tok' },
+    sessionName: 'invest-lead',
+    directorTitle: '投研主管',
+    initialWaitMs: 0,
+    pollIntervalMs: 1,
+    sleep: async () => {},
+    request: async (_c, endpoint, method, body) => {
+      if (method === 'PUT' && endpoint.includes('/checkpoint')) {
+        checkpointPayload = body;
+        return { ok: true };
+      }
+      return {
+        sessions: [{ name: 'invest-lead', status: 'done', executionState: 'idle', agent: { kind: 'agy', id: 'agy-inv' } }],
+      };
+    },
+    rpc: async (_c, message) => {
+      if (message.type === 'sendSessionMessage') {
+        debriefPrompt = message.text;
+        turnSeq += 1;
+        return { submissionStatus: 'submitted' };
+      }
+      return {
+        thread: {
+          id: 'agy-inv',
+          turns: turnSeq === 0
+            ? [{ id: 't0', status: 'completed', items: [{ type: 'agentMessage', text: 'init' }] }]
+            : [
+              { id: 't0', status: 'completed', items: [{ type: 'agentMessage', text: 'init' }] },
+              { id: 't1', status: 'completed', items: [{ type: 'agentMessage', text: '已复盘' }] },
+            ],
+        },
+      };
+    },
+  });
+  const noCriticRecord = {
+    title: '每日投研',
+    outcome: 'SURVIVES',
+    summary: '宁德时代通过 5 关',
+    providers: { lead: { requested: 'agy' }, worker: { requested: 'agy' }, critic: { requested: null } },
+    leadPlan: { topic: 'catl', executiveSummary: '宁德时代通过 5 关' },
+    rounds: [{
+      round: 1,
+      worker: { parsed: { summary: '一手财报核验通过' } },
+      critic: { verdict: 'SKIPPED', summary: '已关闭 Critic 审稿' },
+    }],
+    escalation: { escalated: true },
+  };
+  await noCriticRunner.postDebrief(noCriticRecord);
+  assert.match(debriefPrompt, /确定性门禁：通过/);
+  assert.match(debriefPrompt, /候选通过验证/);
+  assert.doesNotMatch(debriefPrompt, /异构审稿人裁决|候选通过盲审|SKIPPED/);
+
+  await noCriticRunner.updateCheckpoint(noCriticRecord);
+  assert.match(checkpointPayload.progress.current, /候选通过验证/);
+  assert.match(checkpointPayload.progress.verified, /确定性门禁通过/);
+  assert.doesNotMatch(checkpointPayload.progress.verified, /冷启动审稿|SKIPPED/);
 });

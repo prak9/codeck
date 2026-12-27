@@ -326,7 +326,7 @@ export class WorkstationStore {
           .run(randomUUID(), now, row.id);
         bots += 1;
       }
-      for (const row of this.db.prepare('SELECT id, target, outputs FROM workstation_tasks').all()) {
+      for (const row of this.db.prepare('SELECT id, target, anchor, outputs FROM workstation_tasks').all()) {
         let target;
         try { target = JSON.parse(row.target); } catch { target = null; }
         let taskOutputs;
@@ -346,10 +346,21 @@ export class WorkstationStore {
           })
           : taskOutputs;
         if (!targetMatched && !outputsChanged) continue;
-        const nextTarget = targetMatched ? JSON.stringify(canonicalTarget({ ...target, session: to })) : row.target;
+        let nextTarget = row.target;
+        let updatedTarget = false;
+        if (targetMatched) {
+          const candidateTarget = JSON.stringify(canonicalTarget({ ...target, session: to }));
+          const conflict = this.db.prepare('SELECT id FROM workstation_tasks WHERE target = ? AND anchor = ? AND id != ?')
+            .get(candidateTarget, row.anchor, row.id);
+          if (!conflict) {
+            nextTarget = candidateTarget;
+            updatedTarget = true;
+          }
+        }
+        if (!updatedTarget && !outputsChanged) continue;
         this.db.prepare('UPDATE workstation_tasks SET target = ?, outputs = ?, updated_at = ? WHERE id = ?')
           .run(nextTarget, JSON.stringify(nextOutputs), now, row.id);
-        if (targetMatched) tasks += 1;
+        if (updatedTarget) tasks += 1;
       }
       for (const row of this.db.prepare('SELECT id, target FROM workstation_runs').all()) {
         let target;

@@ -65,7 +65,15 @@ export function sortWorkstationBots(bots, liveSessions = []) {
       || (a.index - b.index));
 }
 
-export function bindWorkstation({ host, token, enabled, active, sessions, openSession, openDrawer, closeDrawer, newSession, openLegacy }) {
+export function liveBotSessionNames(bots, liveSessions = []) {
+  const names = new Set();
+  for (const { bot, live } of sortWorkstationBots(bots, liveSessions)) {
+    if (live && bot?.target?.session) names.add(bot.target.session);
+  }
+  return names;
+}
+
+export function bindWorkstation({ host, token, enabled, active, sessions, openSession, openDrawer, closeDrawer, newSession, openLegacy, onBotsChange }) {
   const nav = document.getElementById('workstationNav');
   const botsSection = document.getElementById('botsSection');
   const botsCountBadge = document.getElementById('botsCountBadge');
@@ -75,7 +83,7 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
   panel.innerHTML = '<div class="station-inner"><header class="station-heading"><h2 id="stationTitle" tabindex="-1"></h2><div class="station-actions" data-tools></div></header><p class="station-error" role="status" hidden></p><div data-body></div></div>';
   host.append(panel);
   const heading = panel.querySelector('h2'), tools = panel.querySelector('[data-tools]'), body = panel.querySelector('[data-body]'), error = panel.querySelector('[role=status]');
-  let tasks = [], bots = [], authenticated = '', timer, generation = 0, lastBotLiveSignature = '';
+  let tasks = [], bots = [], authenticated = '', timer, generation = 0, lastBotLiveSignature = '', lastBotSessionsKey = '';
   let route = null, opener = null, revision = 0, inflight, loaded = false, pendingRead = 0;
   const expanded = new Set(), inerted = new Set();
   const legacy = new URLSearchParams(location.search).get('workstation') === 'legacy';
@@ -230,12 +238,30 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
     opener = null;
   }
 
+  let pendingClose = null;
+
   function close() {
+    if (pendingClose) return pendingClose;
     if (!route) return Promise.resolve();
     const steps = depth;
     stopView();
     if (history.state?.stationKey !== pageKey || !steps) return Promise.resolve();
-    return new Promise(resolve => { window.addEventListener('popstate', resolve, { once: true }); history.go(-steps); });
+    const job = new Promise(resolve => {
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        window.removeEventListener('popstate', done);
+        clearTimeout(fallbackTimer);
+        if (pendingClose === job) pendingClose = null;
+        resolve();
+      };
+      const fallbackTimer = setTimeout(done, 1000);
+      window.addEventListener('popstate', done, { once: true });
+      history.go(-steps);
+    });
+    pendingClose = job;
+    return job;
   }
 
   function back() {
@@ -313,7 +339,16 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
 
   function syncNavigation() {
     for (const entry of nav.querySelectorAll('[aria-current]')) entry.removeAttribute('aria-current');
-    if (!route) return;
+    if (!route) {
+      const currentTarget = typeof active === 'function' ? active()?.target : null;
+      if (currentTarget) {
+        const matched = bots.find(bot => bot?.target && sameWorkstationTarget(bot.target, currentTarget));
+        if (matched) {
+          botsList.querySelector(`[data-focus-key="bot:${CSS.escape(matched.id)}"]`)?.setAttribute('aria-current', 'page');
+        }
+      }
+      return;
+    }
     if (route.view === 'inbox') inboxButton?.setAttribute('aria-current', 'page');
     else if (route.view === 'pages') pagesButton?.setAttribute('aria-current', 'page');
     else if (route.view === 'automations') automationButton.setAttribute('aria-current', 'page');
@@ -322,6 +357,21 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
       const control = route.view === 'bind' ? document.getElementById('bindBotButton')
         : botsList.querySelector(`[data-focus-key="${route.view === 'detail' ? 'task' : 'manage'}:${CSS.escape(route.id)}"]`);
       control?.setAttribute('aria-current', 'page');
+    }
+  }
+
+  function botSessionNames() {
+    if (!authenticated || legacy || !bots.length) return new Set();
+    const liveSessions = typeof sessions === 'function' ? (sessions() || []) : [];
+    return liveBotSessionNames(bots, liveSessions);
+  }
+
+  function notifyBotSessionsChange(liveSessions) {
+    const names = authenticated && !legacy ? liveBotSessionNames(bots, liveSessions) : new Set();
+    const nextKey = [...names].sort().join('\0');
+    if (nextKey !== lastBotSessionsKey) {
+      lastBotSessionsKey = nextKey;
+      if (typeof onBotsChange === 'function') queueMicrotask(() => onBotsChange(names));
     }
   }
 
@@ -375,6 +425,7 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
     botsList.replaceChildren(...nodes);
     syncBotsDisclosure();
     syncNavigation();
+    notifyBotSessionsChange(liveSessions);
     if (focusKey) [...botsList.querySelectorAll('button')].find(node => node.dataset.focusKey === focusKey)?.focus({ preventScroll: true });
   }
 
@@ -2111,6 +2162,7 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
         const liveSessions = typeof sessions === 'function' ? (sessions() || []) : [];
         const sig = sortWorkstationBots(bots, liveSessions).map(item => `${item.bot.id}:${item.bot.role || ''}:${item.live ? 1 : 0}`).join('|');
         if (sig !== lastBotLiveSignature) renderBots();
+        else syncNavigation();
       }
       return;
     }
@@ -2140,5 +2192,5 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
     poll(); timer = setInterval(poll, 30_000);
   }
 
-  return { sync, close, visible: () => Boolean(route) };
+  return { sync, close, visible: () => Boolean(route), closing: () => Boolean(pendingClose), botSessionNames };
 }

@@ -99,17 +99,13 @@ export const CLI_GROUP_HELP = Object.freeze({
   mission: `codeck mission — 自主闭环、实例 Mission Packs 与多引擎决策会诊
   codeck mission list [--bot NAME_OR_ID] [--escalated-only]
   codeck mission show ID
-  codeck mission run --title TITLE (--prompt TEXT | --file BRIEF.md) [--bot NAME_OR_ID] [--cwd /project] [--lead codex] [--worker codex] [--critic claude] [--max-rounds 2] [--escalation major_only|always_page|always_inbox] [--folder missions] [--timeout SECONDS] [--dry-run]
+  codeck mission run --title TITLE (--prompt TEXT | --file BRIEF.md) [--bot NAME_OR_ID] [--cwd /project] [--lead codex] [--worker codex] [--critic claude | --no-critic] [--max-rounds 2] [--escalation major_only|always_page|always_inbox] [--folder missions] [--timeout SECONDS] [--dry-run]
   codeck mission pack list [--json]
   codeck mission pack run NAME_OR_PATH [--mode NAME] [--dry-run] [--force] [--opt K=V] [--json]
   codeck mission council list|show ID|run --title TITLE (--prompt TEXT|--file BRIEF.md) [--providers codex,claude,agy] [--cwd /project] [--publish] [--folder council] [--timeout SECONDS]`,
 
   health: `codeck health — 宿主机节点健康与过载体检
   codeck health [--refresh]`,
-
-  filing: `codeck filing — 财报原文抓取、中英对照翻译（agy neon-medium）与 Outbox 双栏阅读页发布
-  codeck filing list TICKER [--market us|hk|cn] [--form 10-K|10-Q|20-F] [--limit N] [--archive]
-  codeck filing read TICKER [PERIOD] [--mode core|full|--full] [--section ITEM] [--model gemini-4-neon-medium] [--concurrency 4] [--folder filings] [--session NAME] [--no-publish]`,
 
   legacy: `历史兼容命令（冻结的 Always-On 层与旧平铺别名，继续向后兼容但不推荐新脚本依赖）：
   旧平铺别名（均已收口至上方 8 大领域）：
@@ -158,7 +154,6 @@ export const CLI_HELP = `Codeck 统一 CLI — 原生 Agent 控制面、公共�
   inbox        待办收件箱与复盘（list / propose / accept / dismiss / review）
   bot          Bot 组织、SOUL 与 Telegram（list / show / create / update / org / soul / telegram / bind-telegram）
   mission      自主任务、Mission Packs 与多引擎会诊（list / show / run / pack / council）
-  filing       财报原文抓取、中英对照翻译与 Outbox 双栏发布（list / read）
   health       宿主机节点健康体检（health [--refresh]）
 
 兼容层：
@@ -265,8 +260,8 @@ export async function runCodeck(argv, connection, { request = clientRequest, rpc
     action = 'show';
   }
   const positional = [], options = {};
-  const allowed = new Set(['layout', 'folder', 'file', 'record', 'repo', 'commit', 'evidence', 'provider', 'providers', 'fallback', 'worktree', 'cwd', 'title', 'id', 'source-key', 'session', 'purpose', 'role', 'parent', 'mission-file', 'lead', 'worker', 'critic', 'max-rounds', 'escalation', 'escalated-only', 'dry-run', 'older-than-days', 'keep-latest', 'text', 'pinned', 'telegram', 'revision', 'in', 'at', 'reason', 'to', 'note', 'ttl', 'out', 'kind', 'summary', 'prompt', 'bot', 'dedupe-key', 'url', 'source', 'source-session', 'allow-agy', 'refresh', 'publish', 'timeout', 'apply-soul', 'root', 'docs', 'desc', 'path', 'goal', 'focus', 'model', 'diff', 'blackboard', 'doc', 'note-id', 'scope', 'section-map', 'name']);
-  const booleanFlags = new Set(['allow-agy', 'refresh', 'publish', 'apply-soul', 'escalated-only', 'dry-run', 'pinned', 'diff']);
+  const allowed = new Set(['layout', 'folder', 'file', 'record', 'repo', 'commit', 'evidence', 'provider', 'providers', 'fallback', 'worktree', 'cwd', 'title', 'id', 'source-key', 'session', 'purpose', 'role', 'parent', 'mission-file', 'lead', 'worker', 'critic', 'no-critic', 'max-rounds', 'escalation', 'escalated-only', 'dry-run', 'older-than-days', 'keep-latest', 'text', 'pinned', 'telegram', 'revision', 'in', 'at', 'reason', 'to', 'note', 'ttl', 'out', 'kind', 'summary', 'prompt', 'bot', 'dedupe-key', 'url', 'source', 'source-session', 'allow-agy', 'refresh', 'publish', 'timeout', 'apply-soul', 'root', 'docs', 'desc', 'path', 'goal', 'focus', 'model', 'diff', 'blackboard', 'doc', 'note-id', 'scope', 'section-map', 'name']);
+  const booleanFlags = new Set(['allow-agy', 'refresh', 'publish', 'apply-soul', 'escalated-only', 'dry-run', 'pinned', 'diff', 'no-critic']);
   for (let i = 0; i < args.length; i++) {
     if (!args[i].startsWith('--')) { positional.push(args[i]); continue; }
     const key = args[i].slice(2);
@@ -282,7 +277,7 @@ export async function runCodeck(argv, connection, { request = clientRequest, rpc
     'session:checkpoint': ['file', 'record'], 'session:list': [], 'session:read': [], 'session:send': ['file', 'allow-agy'], 'session:create': ['provider', 'cwd', 'worktree'], 'session:handoff': ['to', 'provider', 'fallback', 'cwd', 'blackboard', 'doc', 'note'],
     'health:show': ['refresh'], 'system:health': ['refresh'],
     'council:list': [], 'council:show': [], 'council:run': ['title', 'prompt', 'file', 'providers', 'cwd', 'publish', 'folder', 'timeout'],
-    'mission:list': ['bot', 'escalated-only'], 'mission:show': [], 'mission:run': ['title', 'prompt', 'file', 'bot', 'cwd', 'lead', 'worker', 'critic', 'max-rounds', 'escalation', 'folder', 'timeout', 'dry-run'],
+    'mission:list': ['bot', 'escalated-only'], 'mission:show': [], 'mission:run': ['title', 'prompt', 'file', 'bot', 'cwd', 'lead', 'worker', 'critic', 'no-critic', 'max-rounds', 'escalation', 'folder', 'timeout', 'dry-run'],
     'workfiles:list': [], 'workfiles:add': ['record'],
     'history:search': ['provider'], 'history:context': [], 'history:link': ['repo', 'commit', 'provider'],
     'context:search': ['scope', 'provider', 'blackboard'], 'context:overview': [],
@@ -774,10 +769,13 @@ export function formatClientResult(value) {
     return value.missions.map((m) => `${m.id}\t${m.outcome}\t${m.escalation?.escalated ? 'ESCALATED' : 'silent'}\t${m.rounds}轮\t${m.title}${m.page?.url ? `\t${m.page.url}` : ''}`).join('\n') || '暂无自主任务记录';
   }
   if (value.outcome && value.providers && value.escalation) {
+    const hasCritic = Boolean(value.providers.critic?.requested);
+    const criticText = value.providers.critic?.requested || 'off';
+    const roundText = hasCritic ? `共 ${(value.rounds || []).length} 轮互审` : `共 ${(value.rounds || []).length} 轮执行`;
     const lines = [
       `Mission ${value.id}：${value.title}`,
       `终态：${value.outcome}（${value.escalation.escalated ? '已升级 Inbox' : '静默归档'} · ${value.escalation.reason}）`,
-      `角色：Lead=${value.providers.lead?.requested} / Worker=${value.providers.worker?.requested} / Critic=${value.providers.critic?.requested}（共 ${(value.rounds || []).length} 轮互审）`,
+      `角色：Lead=${value.providers.lead?.requested} / Worker=${value.providers.worker?.requested} / Critic=${criticText}（${roundText}）`,
       `摘要：${value.summary || '—'}`,
     ];
     if (value.page?.url) lines.push(`Page：${value.page.url}`);

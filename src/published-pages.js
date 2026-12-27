@@ -318,6 +318,8 @@ export function createPageStore(directory) {
           await mutate(summary.id, async () => {
             const page = await get(summary.id);
             if (page.source?.session !== oldName) return;
+            if (provider && page.source?.provider && page.source.provider !== provider) return;
+            if (threadId && page.source?.threadId && page.source.threadId !== threadId) return;
             const mismatchedComment = (page.comments || []).some((c) => (
               c?.target?.tmuxSession === oldName
               && ((provider && c.target.provider && c.target.provider !== provider)

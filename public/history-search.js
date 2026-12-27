@@ -135,6 +135,7 @@ export function bindHistorySearch({ token }) {
               commit: linkForm.elements.commit.value,
             }),
           });
+          if (run !== generation || ctxRun !== contextGeneration || !dialog.open) return;
           await showHistoryContext(id, run);
         } catch (error) {
           linkForm.querySelector('span').textContent = error.message;

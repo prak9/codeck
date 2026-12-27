@@ -854,13 +854,93 @@ test('MissionLoop supports disabling Critic cleanly, maps HARD_BLOCKER/unknown v
   });
   assert.equal(weird.outcome, 'HARD_BLOCKER');
 
-  // 3) extractStructuredJson handles escaped quotes and trailing pseudo-JSON braces
+  // 3) extractStructuredJson handles escaped quotes, trailing pseudo-JSON braces,
+  //    leading `}` (no infinite loop on lastIndexOf(-1)), and pathological many-`}` outputs
   assert.deepEqual(
     extractStructuredJson('ok {"summary":"say \\"hello\\" {nested}","verdict":"AGREE"} trailing {not json}'),
     { summary: 'say "hello" {nested}', verdict: 'AGREE' },
   );
+  assert.equal(extractStructuredJson('} truncated'), null);
+  assert.equal(extractStructuredJson('}'.repeat(40_000)), null);
 
   // 4) formatExecutionError preserves already-formatted error without double-prefixing
   const formattedOnce = Object.assign(new Error('沙盒研究员（agy）执行超时（超过 20 分钟 预算被终止）'), { formatted: true });
   assert.equal(formatExecutionError(formattedOnce, { role: 'worker', provider: 'agy' }), formattedOnce.message);
+
+  // 5) CLI `mission run --no-critic` validates cleanly & formatClientResult prints Critic=off (never null)
+  let postedBody = null;
+  const cliNoCritic = await runCodeck(
+    ['mission', 'run', '--title', '日常巡检', '--prompt', '检查状态', '--lead', 'agy', '--worker', 'agy', '--no-critic', '--dry-run'],
+    { url: 'https://127.0.0.1:4310' },
+    {
+      request: async (_c, endpoint, method, body) => {
+        assert.equal(endpoint, '/api/missions');
+        assert.equal(method, 'POST');
+        postedBody = body;
+        return dry;
+      },
+    },
+  );
+  assert.equal(postedBody.skipCritic, true);
+  assert.match(formatClientResult(cliNoCritic), /Critic=off（共 0 轮执行）/);
+  assert.doesNotMatch(formatClientResult(cliNoCritic), /Critic=null/);
+
+  // 6) bot.missionConfig.skipCritic: true can be overridden by explicit criticProvider or skipCritic: false
+  const alwaysOn = new AlwaysOnStore(path.join(root, 'override-bot.db'));
+  const workstation = new WorkstationStore(alwaysOn.db);
+  t.after(() => alwaysOn.close());
+  const skipBot = workstation.createBot({
+    name: '默认关闭审稿主管',
+    purpose: '测试覆盖',
+    role: 'lead',
+    missionConfig: { enabled: true, leadProvider: 'agy', workerProvider: 'agy', skipCritic: true },
+    target: { session: 'skip-bot', createdAt: 1000, provider: 'agy', threadId: 'th-skip' },
+  });
+  const overrideLoop = createMissionLoop({
+    directory: path.join(root, 'missions-override'),
+    workstation,
+    runner: async () => ({ output: '' }),
+  });
+  const inheritedOff = await overrideLoop.run({
+    title: '继承关闭',
+    objective: '默认关闭',
+    botId: skipBot.id,
+    dryRun: true,
+  });
+  assert.equal(inheritedOff.providers.critic.requested, null);
+  const explicitOn = await overrideLoop.run({
+    title: '显式开启 Critic',
+    objective: '覆盖 Bot 默认配置',
+    botId: skipBot.id,
+    criticProvider: 'codex',
+    dryRun: true,
+  });
+  assert.equal(explicitOn.providers.critic.requested, 'codex');
+
+  // 7) Disabled-Critic veto markdown and SURVIVES Inbox card use deterministic gate wording (no 盲审 / 异构审稿 SKIPPED / off)
+  const vetoMd = renderMissionMarkdown(vetoed);
+  assert.match(vetoMd, /确定性门禁/);
+  assert.doesNotMatch(vetoMd, /冷启动审稿人（`off`）/);
+
+  const inboxPayloads = [];
+  const noCriticEscalationLoop = createMissionLoop({
+    directory: path.join(root, 'missions-inbox'),
+    runner: async ({ role }) => {
+      if (role === 'lead') {
+        return { output: '```json\n{"action":"explore","topic":"clean_gate","hypothesis":"h","falsifier":"f","workerBrief":"w"}\n```' };
+      }
+      return { output: '```json\n{"status":"completed","claimedVerdict":"SURVIVES","summary":"通过硬门禁","artifacts":["/tmp/a.md"]}\n```' };
+    },
+  });
+  await noCriticEscalationLoop.run({
+    title: '无 Critic 升级文案校验',
+    objective: '验证 Inbox 卡片不含盲审/SKIPPED',
+    leadProvider: 'agy',
+    workerProvider: 'agy',
+    skipCritic: true,
+    pushInboxFn: async (proposal) => { inboxPayloads.push(proposal); return { id: 'p-clean', created: true }; },
+  });
+  assert.equal(inboxPayloads.length, 1);
+  assert.match(inboxPayloads[0].summary, /候选通过验证/);
+  assert.doesNotMatch(inboxPayloads[0].summary, /候选通过盲审|异构审稿|SKIPPED/);
 });

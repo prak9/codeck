@@ -83,6 +83,9 @@ function buildRouterInput(context) {
 }
 
 function understandWithAgy(context, { signal, proxy, spawnProcess = spawn }) {
+  if (signal?.aborted) {
+    return Promise.reject(new Error('任务理解超时或已取消，没有执行操作。'));
+  }
   const prompt = `${INSTRUCTIONS}\n\n输入数据（JSON）：\n${JSON.stringify(buildRouterInput(context))}`;
   return new Promise((resolve, reject) => {
     const child = spawnProcess('agy', [
@@ -101,10 +104,10 @@ function understandWithAgy(context, { signal, proxy, spawnProcess = spawn }) {
     let stderr = '';
     let killTimer = null;
     const armForceKill = () => {
-      if (killTimer || child.exitCode !== null || child.signalCode !== null) return;
+      if (killTimer || child.exitCode != null || child.signalCode != null) return;
       killTimer = setTimeout(() => {
         killTimer = null;
-        if (child.exitCode === null && child.signalCode === null) {
+        if (child.exitCode == null && child.signalCode == null) {
           try { child.kill?.('SIGKILL'); } catch {}
         }
       }, 3_000);

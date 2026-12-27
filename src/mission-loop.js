@@ -33,6 +33,15 @@ export const OUTCOME_META = Object.freeze({
   DRY_RUN: { label: '预检模式', callout: 'NOTE' },
 });
 
+export function resolveOutcomeMeta(record) {
+  const base = OUTCOME_META[record?.outcome] || { label: record?.outcome || '未知状态', callout: 'NOTE' };
+  const hasCritic = Boolean(record?.providers?.critic?.requested);
+  if (!hasCritic && record?.outcome === 'SURVIVES') {
+    return { ...base, label: '候选通过验证' };
+  }
+  return base;
+}
+
 const ROLE_LABELS = Object.freeze({
   lead: '主管',
   worker: '沙盒研究员',
@@ -154,7 +163,10 @@ export function extractStructuredJson(text) {
   }
 
   // Fallback: scan closing braces from right to left and locate balanced JSON objects.
-  for (let end = raw.lastIndexOf('}'); end !== -1; end = raw.lastIndexOf('}', end - 1)) {
+  // Cap candidate probes to avoid O(N^2) stalls on pathological large outputs with many unmatched `}`.
+  let scanned = 0;
+  for (let end = raw.lastIndexOf('}'); end !== -1 && scanned < 256; end = end > 0 ? raw.lastIndexOf('}', end - 1) : -1) {
+    scanned += 1;
     let depth = 0;
     let inString = false;
     for (let i = end; i >= 0; i -= 1) {
@@ -279,7 +291,9 @@ export function buildLeadPrompt({
     '  "falsifier": "明确证伪条件",',
     '  "editableSurface": "允许改动的单一可调面或模块",',
     '  "workerBrief": "交给隔离沙盒 Worker 的精确、精干、限时可落盘的执行与证伪指令",',
-    '  "criticChecklist": ["独立冷启动 Critic 必须逐项核对的 3-5 条客观硬指标/红线"],',
+    criticEnabled
+      ? '  "criticChecklist": ["独立冷启动 Critic 必须逐项核对的 3-5 条客观硬指标/红线"],'
+      : '  "criticChecklist": ["客观硬指标与红线核验清单（3-5 条）"],',
     '  "escalationOutcome": "若 action=escalate，填 MAJOR_DISCONFIRMATION 或 HARD_BLOCKER",',
     '  "reason": "为何选择此动作的简要业务依据"',
     '}',
@@ -454,19 +468,23 @@ export function shouldEscalateOutcome(outcome, escalationPolicy = 'major_only') 
 
 export function renderMissionMarkdown(record) {
   const hasCritic = Boolean(record.providers?.critic?.requested);
-  const baseMeta = OUTCOME_META[record.outcome] || { label: record.outcome || '未知状态', callout: 'NOTE' };
-  const meta = !hasCritic && record.outcome === 'SURVIVES'
-    ? { ...baseMeta, label: '候选通过验证' }
-    : baseMeta;
+  const meta = resolveOutcomeMeta(record);
   const lastRound = record.rounds.at(-1);
   const topicText = record.leadPlan?.topic && record.leadPlan.topic !== record.title ? record.leadPlan.topic : '';
   const headline = record.summary || record.leadPlan?.executiveSummary || '已完成本轮研判。';
   const decisionNeeded = String(record.leadPlan?.decisionNeeded || '').trim();
   const criticText = lastRound?.critic
-    ? (lastRound.critic.verdict === 'SKIPPED'
-      ? '已关闭（确定性守门直判）'
-      : `${lastRound.critic.verdict}${lastRound.critic.summary ? ` · ${sanitizePlainSummary(lastRound.critic.summary, 80)}` : ''}`)
+    ? (!hasCritic
+      ? (lastRound.critic.verdict === 'REJECT'
+        ? `确定性门禁否决 · ${sanitizePlainSummary(lastRound.critic.summary, 80)}`
+        : '已关闭（确定性守门直判）')
+      : (lastRound.critic.verdict === 'SKIPPED'
+        ? '已关闭（确定性守门直判）'
+        : `${lastRound.critic.verdict}${lastRound.critic.summary ? ` · ${sanitizePlainSummary(lastRound.critic.summary, 80)}` : ''}`))
     : (hasCritic ? '未进入审稿' : '已关闭');
+  const roundsCell = hasCritic
+    ? `${record.rounds.length} / ${record.maxReviewRounds + 1} 轮`
+    : `${record.rounds.length} 轮`;
 
   const lines = [
     `# ${record.title}${topicText ? ` · ${topicText}` : ''}`,
@@ -477,7 +495,7 @@ export function renderMissionMarkdown(record) {
     '',
     `| 结论状态 | 核心选题 | 内部轮次 | 总耗时 | ${hasCritic ? '异构审稿结论' : '门禁核验'} |`,
     '| :--- | :--- | :--- | :--- | :--- |',
-    `| **${meta.label}** (\`${record.outcome}\`) | ${topicText || '—'} | ${record.rounds.length} / ${record.maxReviewRounds + 1} 轮 | ${formatDurationHuman(record.durationMs)} | ${criticText.replace(/\|/gu, '／')} |`,
+    `| **${meta.label}** (\`${record.outcome}\`) | ${topicText || '—'} | ${roundsCell} | ${formatDurationHuman(record.durationMs)} | ${criticText.replace(/\|/gu, '／')} |`,
     '',
   ];
 
@@ -515,7 +533,11 @@ export function renderMissionMarkdown(record) {
         }
       }
       if (round.critic) {
-        if (round.critic.verdict === 'SKIPPED') {
+        if (!hasCritic) {
+          lines.push(round.critic.verdict === 'REJECT'
+            ? `- **确定性门禁**：**REJECT** — ${round.critic.summary || '确定性证据守门硬否决'}`
+            : `- **审稿门禁**：${round.critic.summary || '已关闭外部 Critic，按确定性守门与沙盒验证直判'}`);
+        } else if (round.critic.verdict === 'SKIPPED') {
           lines.push(`- **审稿门禁**：${round.critic.summary || '已关闭外部 Critic，按确定性守门与沙盒验证直判'}`);
         } else {
           lines.push(`- **冷启动审稿人（\`${round.critic.realizedProvider || round.critic.requestedProvider || 'off'}\`）**：**${round.critic.verdict}**${round.critic.summary ? ` — ${round.critic.summary}` : ''}`);
@@ -714,7 +736,7 @@ export function createMissionLoop({
     leadProvider = '',
     workerProvider = '',
     criticProvider = '',
-    skipCritic = false,
+    skipCritic = undefined,
     leadModel = '',
     workerModel = '',
     criticModel = '',
@@ -757,11 +779,14 @@ export function createMissionLoop({
     const effectiveWorkerTimeout = clampTimeout(workerTimeoutMs, boundedTimeout);
     const effectiveCriticTimeout = clampTimeout(criticTimeoutMs, boundedTimeout);
 
-    const effectiveSkipCritic = Boolean(skipCritic || botMission.skipCritic);
+    const hasExplicitCritic = criticProvider !== '' && criticProvider !== undefined;
+    const effectiveSkipCritic = skipCritic !== undefined
+      ? Boolean(skipCritic)
+      : (hasExplicitCritic ? false : Boolean(botMission.skipCritic));
     const providers = await resolveRoleProviders({
       leadProvider: leadProvider || botMission.leadProvider || '',
       workerProvider: workerProvider || botMission.workerProvider || '',
-      criticProvider: criticProvider !== '' && criticProvider !== undefined
+      criticProvider: hasExplicitCritic
         ? criticProvider
         : (botMission.criticProvider ?? ''),
       skipCritic: effectiveSkipCritic,
@@ -1275,8 +1300,9 @@ export function createMissionLoop({
       }
 
       if (record.escalation.pushInbox) {
+        const hasCritic = Boolean(record.providers?.critic?.requested);
         const lastRound = record.rounds.at(-1);
-        const meta = OUTCOME_META[record.outcome] || { label: record.outcome };
+        const meta = resolveOutcomeMeta(record);
         const summarizeForInbox = (raw, maxLen) => {
           const clean = String(raw || '').trim();
           if (!clean) return '';
@@ -1288,14 +1314,17 @@ export function createMissionLoop({
         const topicSuffix = record.leadPlan?.topic && record.leadPlan.topic !== record.title
           ? ` · ${record.leadPlan.topic}`
           : '';
+        const gateLine = hasCritic && lastRound?.critic?.summary
+          ? `- **异构审稿**：${lastRound.critic.verdict} — ${summarizeForInbox(lastRound.critic.summary, 240)}`
+          : (!hasCritic && lastRound?.critic?.verdict === 'REJECT' && lastRound.critic.summary
+            ? `- **确定性门禁**：${summarizeForInbox(lastRound.critic.summary, 240)}`
+            : '');
         const inboxSummary = [
           `**${meta.label}**：${summarizeForInbox(record.summary, record.page?.url ? 420 : 900)}`,
           record.leadPlan?.executiveSummary && record.leadPlan.executiveSummary !== record.summary
             ? `- **主管判断**：${sanitizePlainSummary(record.leadPlan.executiveSummary, 220)}`
             : (record.leadPlan?.hypothesis ? `- **核心假设**：${sanitizePlainSummary(record.leadPlan.hypothesis, 220)}` : ''),
-          lastRound?.critic?.summary
-            ? `- **异构审稿**：${lastRound.critic.verdict} — ${summarizeForInbox(lastRound.critic.summary, 240)}`
-            : '',
+          gateLine,
           decisionLine ? `- **需要你拍板**：${decisionLine}` : '',
         ].filter(Boolean).join('\n');
         const evidenceText = record.page?.url
@@ -1434,7 +1463,7 @@ export function mountMissionLoopRoutes(app, { ownerOnly, missionLoop }) {
         leadProvider: body.leadProvider,
         workerProvider: body.workerProvider,
         criticProvider: body.criticProvider,
-        skipCritic: Boolean(body.skipCritic),
+        skipCritic: body.skipCritic !== undefined ? Boolean(body.skipCritic) : undefined,
         allowHomogeneousCritic: Boolean(body.allowHomogeneousCritic),
         maxReviewRounds: body.maxReviewRounds,
         escalationPolicy: body.escalationPolicy,

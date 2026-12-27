@@ -218,6 +218,18 @@ test('resolveDownloadPath and saveUploadStream block symlink escapes outside upl
       () => saveFileUpload(Buffer.from('overwrite'), 'escape.txt', '', root),
       /非法的上传路径/,
     );
+    // Dangling/broken symlink ancestor must also be rejected cleanly (not bypassed or 500 EEXIST)
+    const danglingDir = path.join(root, 'dangling-dir');
+    fs.symlinkSync(path.join(outside, 'does-not-exist'), danglingDir);
+    assert.throws(() => resolveDownloadPath(path.join(danglingDir, 'sub', 'file.txt'), root), /非法下载路径/);
+    await assert.rejects(
+      saveUploadStream(Readable.from([Buffer.from('x')]), { root, relativePath: 'dangling-dir/sub', fileName: 'a.txt' }),
+      /非法的上传路径/,
+    );
+    assert.throws(
+      () => saveFileUpload(Buffer.from('x'), 'a.txt', 'dangling-dir/sub', root),
+      /非法的上传路径/,
+    );
     assert.equal(fs.readFileSync(secretFile, 'utf8'), 'top-secret');
   } finally {
     fs.rmSync(root, { recursive: true, force: true });

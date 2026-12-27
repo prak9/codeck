@@ -1,8 +1,8 @@
 import { bindWorkfiles, uploadWorkContext } from './workfiles.js?v=4';
 import { renderSessionProgress } from './session-progress.js?v=2';
-import { bindHistorySearch } from './history-search.js?v=3';
-import { bindAlwaysOnPanel } from './always-on-panel.js?v=5';
-import { bindWorkstation, workstationTarget } from './workstation.js?v=36';
+import { bindHistorySearch } from './history-search.js?v=4';
+import { bindAlwaysOnPanel } from './always-on-panel.js?v=6';
+import { bindWorkstation, workstationTarget } from './workstation.js?v=37';
 import { sessionExecutionState, executionLabel, checkpointLabel } from './execution-status.js?v=3';
 import { createTerminalStream, decodeTerminalSocketMessage } from './terminal-stream.js?v=2';
 import { bindMobileScroll } from './mobile-scroll.js?v=2';
@@ -609,6 +609,19 @@ function sessionVisibilityPartition(prefixes = state.hiddenSessionPrefixes) {
   return partitionSessionsByPrefix(state.sessions, prefixes);
 }
 
+function sidebarSessionPartition(prefixes = state.hiddenSessionPrefixes) {
+  const { visible, hidden } = sessionVisibilityPartition(prefixes);
+  const botSessions = workstation?.botSessionNames?.() || new Set();
+  if (!botSessions.size) return { visible, hidden, botCount: 0, botKey: '' };
+  const nonBot = visible.filter((session) => !botSessions.has(session.name));
+  return {
+    visible: nonBot,
+    hidden,
+    botCount: visible.length - nonBot.length,
+    botKey: [...botSessions].sort().join(','),
+  };
+}
+
 function updateSessionVisibilitySummary(
   hiddenPrefixes = parseSessionPrefixInput($('#hiddenSessionPrefixesInput').value),
   folderPrefixes = parseSessionPrefixInput($('#folderSessionPrefixesInput').value),
@@ -665,7 +678,7 @@ function setSessionFolderOpen(prefix, open) {
   );
 }
 
-function sessionListEmpty(hiddenCount) {
+function sessionListEmpty(hiddenCount, botCount = 0) {
   const empty = document.createElement('div');
   empty.className = 'list-empty';
   const glyph = document.createElement('span');
@@ -673,7 +686,7 @@ function sessionListEmpty(hiddenCount) {
   const copy = document.createElement('p');
   copy.textContent = hiddenCount
     ? `当前浏览器隐藏了 ${hiddenCount} 个会话`
-    : '还没有 tmux 会话';
+    : (botCount > 0 ? '所有运行中会话均已在上方 Bots 展示' : '还没有 tmux 会话');
   empty.append(glyph, copy);
   if (hiddenCount) {
     const button = document.createElement('button');
@@ -742,8 +755,7 @@ function bindSessionListDelegates(list) {
     if (row && list.contains(row)) {
       event.preventDefault();
       if (row.dataset.session) {
-        if (workstation?.visible()) workstation.close().then(() => connect(row.dataset.session));
-        else connect(row.dataset.session);
+        switchToSession(row.dataset.session, { forceReconnect: true });
       }
     }
   });
@@ -766,6 +778,7 @@ function renderSessions({ force = false } = {}) {
   // 服务端在任一会话工作时按 750ms 推送, 而 activityAt / agent.activity 每秒都在
   // 变。侧栏显示的相对时间是分桶的, 多数帧渲染结果完全一样 —— 没变就别重建 DOM,
   // 那是和 xterm 抢主线程、让打字发涩的原因。
+  const { visible: rawVisible, hidden, botCount, botKey } = sidebarSessionPartition();
   const signature = sessionsRenderSignature(state.sessions, {
     status: session => `${resolveSessionStatus(session)}:${sessionExecutionLabel(session)}`,
     timeLabel: timeAgo,
@@ -774,7 +787,7 @@ function renderSessions({ force = false } = {}) {
     canManage: state.canManage,
     extra: [
       $('#sessionSearch')?.value || '', state.overview, state.expandedSessionFolders.join(','),
-      state.folderSessionPrefixes.join(','), state.hiddenSessionPrefixes.join(','),
+      state.folderSessionPrefixes.join(','), state.hiddenSessionPrefixes.join(','), botKey,
     ].join('|'),
   });
   if (!force && signature === sessionRenderSignature) return;
@@ -782,12 +795,11 @@ function renderSessions({ force = false } = {}) {
   const scrollTop = list.scrollTop;
   const focusedSession = document.activeElement?.closest?.('[data-session]')?.dataset.session;
   const focusedFolder = document.activeElement?.closest?.('[data-session-folder]')?.dataset.sessionFolder;
-  const { visible: rawVisible, hidden } = sessionVisibilityPartition();
   const visible = sortSessionsStable(rawVisible);
   syncSessionVisibilityButton(hidden.length);
   if ($('#sessionVisibilityDialog').open) updateSessionVisibilitySummary();
   if (!visible.length) {
-    list.replaceChildren(sessionListEmpty(hidden.length));
+    list.replaceChildren(sessionListEmpty(hidden.length, botCount));
     return;
   }
   const indexByName = new Map(visible.map((session, index) => [session.name, index]));
@@ -1210,24 +1222,24 @@ function parseDigit(event) {
 
 function getSessionByIndex(index) {
   if (!Number.isInteger(index) || index < 1) return null;
-  return sessionVisibilityPartition().visible[index - 1] || null;
+  return sortSessionsStable(sidebarSessionPartition().visible)[index - 1] || null;
 }
 
 let switchSessionSeq = 0;
 
-function switchToSession(sessionName) {
+function switchToSession(sessionName, { forceReconnect = false } = {}) {
   if (!sessionName) return false;
   const seq = ++switchSessionSeq;
   const finish = () => {
     if (seq !== switchSessionSeq) return;
-    if (state.active === sessionName) {
+    if (state.active === sessionName && !forceReconnect) {
       if (!$('#terminalView').hidden) focusTerminalInput();
       return;
     }
     connect(sessionName);
   };
-  if (workstation?.visible()) {
-    void workstation.close().then(finish);
+  if (workstation?.visible() || workstation?.closing()) {
+    void workstation.close().then(finish, finish);
     return true;
   }
   finish();
@@ -2780,5 +2792,6 @@ workstation = bindWorkstation({
   openSession: target => connect(target.session), newSession: openNewDialog,
   closeDrawer: () => { setMobileSidebarOpen(false); },
   openLegacy: (tab, opener) => alwaysOnPanel.open(tab, opener),
+  onBotsChange: () => renderSessions(),
 });
 workstation.sync();

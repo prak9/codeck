@@ -221,7 +221,7 @@ export async function handoffSession({
     },
   });
   const realizedProvider = launch.realizedProvider;
-  await invalidateSessions?.();
+  try { await invalidateSessions?.(); } catch {}
 
   const brief = buildHandoffBrief({
     sourceSession: source,
@@ -253,10 +253,12 @@ export async function handoffSession({
       try {
         await submitBrief(resolvedTarget, brief, { client: realizedProvider });
         briefSent = true;
-        await invalidateSessions?.();
       } catch (error) {
         briefSent = false;
         briefError = error?.message || String(error);
+      }
+      if (briefSent) {
+        try { await invalidateSessions?.(); } catch {}
       }
     }
   }

@@ -110,7 +110,7 @@ test('remote light theme uses the neutral floating surfaces from the supplied re
   assert.match(css, /:root\[data-theme="light"\] \.composer\s*\{[^}]*border-radius:\s*29px;[^}]*background:\s*#fff;[^}]*box-shadow:\s*0 12px 36px #00000012/s);
   assert.match(css, /:root\[data-theme="light"\] \.sheet\s*\{[^}]*background:\s*#fff;/s);
   assert.match(html, /\/remote\.css\?v=66/);
-  assert.match(html, /\/remote\.js\?v=230/);
+  assert.match(html, /\/remote\.js\?v=231/);
 });
 
 test('a closed mobile drawer cannot cast a shadow over the conversation', () => {
@@ -330,7 +330,7 @@ test('an open Agent session has a labelled touch-sized progress shortcut above t
   assert.match(remoteJs, /const PROGRESS_PROMPT = AUTONOMY_PROGRESS_PROMPT/);
   assert.match(remoteJs, /progressButton'\)\.addEventListener\('click', askProgress\)/);
   assert.match(html, /remote\.css\?v=66/);
-  assert.match(html, /remote\.js\?v=230/);
+  assert.match(html, /remote\.js\?v=231/);
 });
 
 test('remote supports code block copy, scroll memory across thread switches, and Cmd/Ctrl+K quick switch', () => {
@@ -368,8 +368,35 @@ test('remote supports code block copy, scroll memory across thread switches, and
   assert.match(historySearchJs, /contextController/);
   assert.match(alwaysOnJs, /renderController/);
   assert.match(alwaysOnJs, /stopSpeech\(\)/);
-  assert.match(appJs, /workstation\.close\(\)\.then\(/);
+  assert.match(alwaysOnJs, /statusMessage/);
+  assert.doesNotMatch(alwaysOnJs, /await renderTimers\(\)/);
+  assert.match(historySearchJs, /ctxRun !== contextGeneration \|\| !dialog\.open/);
+  assert.match(wsJs, /pendingClose/);
+  assert.match(wsJs, /liveBotSessionNames/);
+  assert.match(appJs, /workstation\?\.closing\(\)/);
+  assert.match(appJs, /switchToSession\(row\.dataset\.session/);
+  assert.match(appJs, /sidebarSessionPartition/);
+  assert.match(appJs, /onBotsChange:\s*\(\)\s*=>\s*renderSessions\(\)/);
+  assert.match(remoteJs, /sidebarThreadPartition/);
+  assert.match(remoteJs, /onBotsChange:\s*\(\)\s*=>\s*renderThreadList\(\)/);
   assert.match(swJs, /event\.waitUntil\(writeAndPrune\)/);
+});
+
+test('liveBotSessionNames excludes only live bot-bound sessions so stale/recreated sessions stay reachable', async () => {
+  const { liveBotSessionNames } = await import('../public/workstation.js');
+  const bots = [
+    { id: 'b1', name: 'chief', role: 'lead', target: { session: 'chief', provider: 'agy', threadId: 't-chief', createdAt: 100 } },
+    { id: 'b2', name: 'joe', role: 'worker', target: { session: 'joelead', provider: 'agy', threadId: 't-old', createdAt: 200 } },
+  ];
+  const liveSessions = [
+    { name: 'chief', createdAt: 100, agent: { kind: 'agy', id: 't-chief' } },
+    { name: 'joelead', createdAt: 300, agent: { kind: 'agy', id: 't-new' } },
+    { name: 'dev', createdAt: 400, agent: { kind: 'codex', id: 't-dev' } },
+  ];
+  const names = liveBotSessionNames(bots, liveSessions);
+  assert.equal(names.has('chief'), true);
+  assert.equal(names.has('joelead'), false, 'recreated session whose identity drifted must stay visible in bottom session list');
+  assert.equal(names.has('dev'), false);
 });
 
 test('the load-earlier control is styled', () => {

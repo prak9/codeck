@@ -73,6 +73,7 @@ export function createControlPlane({
             leadProvider: mc.leadProvider || null,
             workerProvider: mc.workerProvider || null,
             criticProvider: mc.criticProvider || null,
+            skipCritic: Boolean(mc.skipCritic),
             escalationPolicy: mc.escalationPolicy || 'major_only',
           }
           : null,

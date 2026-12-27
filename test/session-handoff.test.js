@@ -283,6 +283,26 @@ test('cross-provider hot handoff preserves workfiles, tracks workstation tasks/b
     assert.equal(resSubmitFail.copiedWorkfiles, 1);
     assert.equal(resSubmitFail.reboundBots, 1);
     assert.equal(workstation.bot(bot.id).target.threadId, 'codex-t3');
+
+    // invalidateSessions throwing after submitBrief succeeded must NOT flip briefSent back to false
+    const resInvalidateFail = await handoffSession({
+      sourceName: 'research',
+      client: 'agy',
+      sendBrief: true,
+    }, {
+      listSessions: async () => sessions,
+      killSession: async (name) => { sessions = sessions.filter((s) => s.name !== name); },
+      createSession: async (opts) => {
+        sessions.push({ name: opts.name, createdAt: 4000, agent: { kind: opts.client, id: 'agy-t4', cwd: opts.cwd } });
+      },
+      submitBrief: async () => {},
+      invalidateSessions: async () => { throw new Error('cache refresh glitch'); },
+      checkpoints,
+      workfiles,
+      workstation,
+    });
+    assert.equal(resInvalidateFail.briefSent, true);
+    assert.equal(resInvalidateFail.briefError, undefined);
   } finally {
     alwaysOn.close();
     await fs.rm(dir, { recursive: true, force: true });

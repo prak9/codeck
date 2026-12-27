@@ -38,7 +38,8 @@ const USAGE = `用法：node scripts/mission-runner.mjs --pack <NAME|PATH> [opti
   --cwd PATH                 覆盖工作目录
   --lead PROVIDER            覆盖主管引擎（codex|claude|agy|qodercli）
   --worker PROVIDER          覆盖沙盒执行引擎
-  --critic PROVIDER          覆盖冷启动异构审稿引擎
+  --critic PROVIDER          覆盖冷启动异构审稿引擎（传 none 可关闭 Critic）
+  --no-critic                关闭外部 Critic，仅用确定性证据守门与沙盒验证直判
   --lead-model MODEL         覆盖主管模型名
   --worker-model MODEL       覆盖沙盒执行模型名
   --critic-model MODEL       覆盖审稿模型名

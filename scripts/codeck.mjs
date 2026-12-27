@@ -10,7 +10,6 @@ import {
   runCodeck,
   formatClientResult,
 } from '../src/codeck-client.js';
-import { formatFilingResult, runFilingCommand } from '../src/codeck-filing.js';
 
 const args = process.argv.slice(2);
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -55,9 +54,6 @@ try {
     console.log(formatCliHelp(args[0]));
   } else if (args.length === 1 && args[0] !== 'health' && (Object.hasOwn(CLI_GROUP_HELP, args[0]) || args[0] === 'bb')) {
     console.log(formatCliHelp(args[0]));
-  } else if (args[0] === 'filing') {
-    const result = await runFilingCommand(args.slice(1));
-    console.log(args.includes('--json') ? JSON.stringify(result) : formatFilingResult(result));
   } else {
     const result = await runCodeck(args, await loadClientConnection());
     console.log(args.includes('--json') ? JSON.stringify(result) : formatClientResult(result));

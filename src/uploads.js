@@ -129,7 +129,7 @@ export async function saveUploadStream(request, { fileName, relativePath, conten
     : resolveUploadPath(relativePath, fileName, root);
   await fs.promises.mkdir(root, { recursive: true, mode: 0o700 });
   const realRoot = await fs.promises.realpath(root);
-  const existingAncestor = nearestExistingRealpath(path.dirname(target));
+  const existingAncestor = nearestExistingRealpath(path.dirname(target), '非法的上传路径');
   if (existingAncestor && !isContainedInRoot(realRoot, existingAncestor)) {
     throw new Error('非法的上传路径');
   }
@@ -204,10 +204,23 @@ function isContainedInRoot(rootDir, targetPath) {
   return relation !== '..' && !relation.startsWith(`..${path.sep}`) && !path.isAbsolute(relation);
 }
 
-function nearestExistingRealpath(targetPath) {
+function nearestExistingRealpath(targetPath, brokenSymlinkMessage = '非法的上传路径') {
   let cursor = targetPath;
   while (true) {
-    if (fs.existsSync(cursor)) return fs.realpathSync(cursor);
+    let stat = null;
+    try {
+      stat = fs.lstatSync(cursor);
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+    if (stat) {
+      try {
+        return fs.realpathSync(cursor);
+      } catch (error) {
+        if (stat.isSymbolicLink()) throw new Error(brokenSymlinkMessage);
+        if (error.code !== 'ENOENT') throw error;
+      }
+    }
     const parent = path.dirname(cursor);
     if (parent === cursor) return null;
     cursor = parent;
@@ -233,7 +246,7 @@ export function resolveDownloadPath(rawPath, root = uploadRoot) {
       if (!isContainedInRoot(realRoot, realTarget)) throw new Error('非法下载路径');
       return realTarget;
     }
-    const existingAncestor = nearestExistingRealpath(path.dirname(target));
+    const existingAncestor = nearestExistingRealpath(path.dirname(target), '非法下载路径');
     if (existingAncestor && !isContainedInRoot(realRoot, existingAncestor)) {
       throw new Error('非法下载路径');
     }
@@ -246,7 +259,7 @@ export function saveFileUpload(content, fileName, relativePath, root = uploadRoo
   const target = resolveUploadPath(relativePath, fileName, root);
   fs.mkdirSync(root, { recursive: true, mode: 0o700 });
   const realRoot = fs.realpathSync(root);
-  const existingAncestor = nearestExistingRealpath(path.dirname(target));
+  const existingAncestor = nearestExistingRealpath(path.dirname(target), '非法的上传路径');
   if (existingAncestor && !isContainedInRoot(realRoot, existingAncestor)) {
     throw new Error('非法的上传路径');
   }
@@ -259,8 +272,14 @@ export function saveFileUpload(content, fileName, relativePath, root = uploadRoo
   let existing = null;
   try { existing = fs.lstatSync(canonicalTarget); } catch (error) { if (error.code !== 'ENOENT') throw error; }
   if (existing?.isSymbolicLink()) throw new Error('非法的上传路径');
-  fs.writeFileSync(canonicalTarget, content, { mode: 0o600 });
-  return canonicalTarget;
+  const temporary = path.join(realParent, `.upload-${crypto.randomUUID()}.part`);
+  try {
+    fs.writeFileSync(temporary, content, { flag: 'wx', mode: 0o600 });
+    fs.renameSync(temporary, canonicalTarget);
+    return canonicalTarget;
+  } finally {
+    try { fs.rmSync(temporary, { force: true }); } catch {}
+  }
 }
 
 export function saveImageUpload(content, contentType, root = uploadRoot) {

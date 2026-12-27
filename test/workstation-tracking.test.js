@@ -218,7 +218,8 @@ test('one-to-one Telegram bindings are owner-only and survive restart, retries a
   assert.equal(handoff.reboundBots, 1);
   assert.notEqual(reopened.telegramBinding(7).key, beforeHandoffKey, 'recordHandoff bumps Telegram revision on Bot rebind');
 
-  // Session rename also updates pinned workfile outputs (session + identity) and survives malformed proposals
+  // Session rename also updates pinned workfile outputs (session + identity), skips malformed proposals,
+  // and survives UNIQUE(target, anchor) task collisions without rolling back the transaction
   const outTask = f.store.trackTask({
     title: '带产物任务',
     anchor: 'turn:9',
@@ -227,18 +228,25 @@ test('one-to-one Telegram bindings are owner-only and survive restart, retries a
   f.store.updateTask(outTask.id, {
     output: { kind: 'workfile', session: 'alpha', identity: 'old-id-1', itemId: 'item-1', versionId: 'v1', title: '报告' },
   });
+  const collisionTask = f.store.trackTask({
+    title: '冲突目标任务',
+    anchor: 'turn:9',
+    target: { session: 'beta', createdAt: 7000, provider: 'agy', threadId: 't-alpha' },
+  });
   f.store.createProposal({
-    title: '无合法 target 的提案',
+    title: '畸形 target 的提案',
     prompt: '核查',
     dispatchMode: 'session',
-    dispatchConfig: { target: { session: 'alpha', provider: 'invalid-provider' } },
+    dispatchConfig: { target: { session: 'alpha', createdAt: 7000, provider: '', threadId: 't-alpha' } },
   });
   const outRename = f.store.recordSessionRename('alpha', 'beta', {
     createdAt: 7000,
     workfileIdentityMap: { 'old-id-1': 'new-id-1' },
   });
   assert.equal(outRename.outputs, 1);
+  assert.equal(outRename.proposals, 0, 'malformed proposal target is skipped safely');
   const updatedOutTask = f.store.task(outTask.id);
   assert.equal(updatedOutTask.outputs[0].session, 'beta');
   assert.equal(updatedOutTask.outputs[0].identity, 'new-id-1');
+  assert.ok(f.store.task(collisionTask.id));
 });

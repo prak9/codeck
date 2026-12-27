@@ -62,8 +62,8 @@ function isDisabledCriticSpec(spec) {
   return false;
 }
 
-function normalizeRoleSpec(spec, fallbackProvider = '', fallbackModel = '') {
-  if (spec === false || spec === null) return { provider: 'none', model: '' };
+function normalizeRoleSpec(spec, fallbackProvider = '', fallbackModel = '', { allowDisable = false } = {}) {
+  if (allowDisable && (spec === false || spec === null)) return { provider: 'none', model: '' };
   if (typeof spec === 'string') {
     return { provider: spec.trim() || fallbackProvider, model: fallbackModel };
   }
@@ -159,11 +159,15 @@ export async function loadMissionPack(packRef, { dataDir } = {}) {
   const lead = normalizeRoleSpec(raw.lead, raw.leadProvider || 'agy', raw.leadModel || '');
   const worker = normalizeRoleSpec(raw.worker, raw.workerProvider || lead.provider, raw.workerModel || '');
   const skipCritic = Boolean(raw.skipCritic) || isDisabledCriticSpec(raw.critic) || isDisabledCriticSpec(raw.criticProvider);
-  const criticExplicit = raw.critic !== undefined || Boolean(raw.criticProvider) || raw.skipCritic !== undefined;
+  const criticExplicit = Boolean(
+    (typeof raw.critic === 'string' && raw.critic.trim())
+    || (raw.critic && typeof raw.critic === 'object' && String(raw.critic.provider || '').trim())
+    || String(raw.criticProvider || '').trim(),
+  );
   const defaultCritic = worker.provider === 'codex' ? 'agy' : 'codex';
   const critic = skipCritic
     ? { provider: 'none', model: '' }
-    : normalizeRoleSpec(raw.critic, raw.criticProvider || defaultCritic, raw.criticModel || '');
+    : normalizeRoleSpec(raw.critic, raw.criticProvider || defaultCritic, raw.criticModel || '', { allowDisable: true });
 
   const soulPath = resolvePackFile(packDir, raw.soulFile || 'SOUL.md');
   let soulMarkdown = '';
@@ -261,35 +265,66 @@ export async function acquirePackLock(lockFile, { staleEmptyMs = 10_000, maxAtte
       }
       if (error?.code !== 'EEXIST') throw error;
 
-      let shouldRecover = false;
-      try {
-        const text = await fs.readFile(lockFile, 'utf8');
-        let raw = null;
-        try { raw = text.trim() ? JSON.parse(text) : null; } catch { raw = null; }
-        if (raw && Number.isSafeInteger(raw.pid) && raw.pid > 0) {
-          try {
-            process.kill(raw.pid, 0);
-            return null;
-          } catch (killErr) {
-            if (killErr?.code === 'ESRCH') shouldRecover = true;
-            else return null; // EPERM or other: process exists or unknown, do not steal lock
+      const inspectLockStale = async () => {
+        try {
+          const text = await fs.readFile(lockFile, 'utf8');
+          let raw = null;
+          try { raw = text.trim() ? JSON.parse(text) : null; } catch { raw = null; }
+          if (raw && Number.isSafeInteger(raw.pid) && raw.pid > 0) {
+            try {
+              process.kill(raw.pid, 0);
+              return 'alive';
+            } catch (killErr) {
+              return killErr?.code === 'ESRCH' ? 'stale' : 'alive';
+            }
           }
-        } else {
           const stat = await fs.stat(lockFile);
-          if (Date.now() - stat.mtimeMs >= staleEmptyMs) shouldRecover = true;
+          return (Date.now() - stat.mtimeMs >= staleEmptyMs) ? 'stale' : 'alive';
+        } catch (readErr) {
+          return readErr?.code === 'ENOENT' ? 'missing' : 'alive';
         }
-      } catch (readErr) {
-        if (readErr?.code === 'ENOENT') continue;
+      };
+
+      const status = await inspectLockStale();
+      if (status === 'missing') continue;
+      if (status !== 'stale') return null;
+
+      // Serialize stale-lock recovery via a short-lived exclusive `.recover` lockfile
+      // so two concurrent contenders cannot remove a freshly acquired winner's lock.
+      const recoverFile = `${lockFile}.recover`;
+      let recoverHandle = null;
+      try {
+        recoverHandle = await fs.open(recoverFile, 'wx', 0o600);
+        await recoverHandle.close();
+        recoverHandle = null;
+      } catch (recErr) {
+        if (recoverHandle) await recoverHandle.close().catch(() => {});
+        if (recErr?.code === 'EEXIST') {
+          try {
+            const recStat = await fs.stat(recoverFile);
+            if (Date.now() - recStat.mtimeMs >= staleEmptyMs) {
+              await fs.rm(recoverFile, { force: true }).catch(() => {});
+            }
+          } catch {}
+          await new Promise((resolve) => setTimeout(resolve, 40));
+          continue;
+        }
         return null;
       }
 
-      if (!shouldRecover) return null;
-      const staleCopy = `${lockFile}.stale.${crypto.randomUUID()}`;
       try {
-        await fs.rename(lockFile, staleCopy);
-        await fs.rm(staleCopy, { force: true }).catch(() => {});
-      } catch (renameErr) {
-        if (renameErr?.code !== 'ENOENT') return null;
+        const confirmed = await inspectLockStale();
+        if (confirmed === 'stale') {
+          const staleCopy = `${lockFile}.stale.${crypto.randomUUID()}`;
+          try {
+            await fs.rename(lockFile, staleCopy);
+            await fs.rm(staleCopy, { force: true }).catch(() => {});
+          } catch (renameErr) {
+            if (renameErr?.code !== 'ENOENT') return null;
+          }
+        }
+      } finally {
+        await fs.rm(recoverFile, { force: true }).catch(() => {});
       }
     }
   }
@@ -344,7 +379,7 @@ export function resolveEffectivePackSettings(loaded, { mode = '', adapterOptions
   const modeHasCritic = modeCfg?.critic !== undefined || modeCfg?.criticProvider !== undefined || modeCfg?.skipCritic !== undefined;
   const modeCriticDisabled = Boolean(modeCfg?.skipCritic) || isDisabledCriticSpec(modeCfg?.critic) || isDisabledCriticSpec(modeCfg?.criticProvider);
   const modeCritic = modeHasCritic && !modeCriticDisabled
-    ? normalizeRoleSpec(modeCfg.critic, modeCfg.criticProvider || '', modeCfg.criticModel || '')
+    ? normalizeRoleSpec(modeCfg.critic, modeCfg.criticProvider || '', modeCfg.criticModel || '', { allowDisable: true })
     : null;
 
   const overrideHasCritic = overrides.criticProvider !== undefined || overrides.skipCritic !== undefined;

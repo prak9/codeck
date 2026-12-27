@@ -139,4 +139,18 @@ test('understandTelegram supports explicit routerProvider=agy with proxy env and
   await assert.rejects(abortPromise);
   await new Promise((resolve) => setTimeout(resolve, 3200));
   assert.ok(signals.includes('SIGKILL'), `expected SIGKILL escalation, got ${JSON.stringify(signals)}`);
+
+  // Pre-aborted signal must short-circuit before spawning agy
+  let spawned = false;
+  const preAborted = new AbortController();
+  preAborted.abort();
+  await assert.rejects(
+    understandTelegram(agyContext, {
+      routerProvider: 'agy',
+      signal: preAborted.signal,
+      spawnProcess: () => { spawned = true; throw new Error('should not spawn'); },
+    }),
+    /已取消/,
+  );
+  assert.equal(spawned, false);
 });

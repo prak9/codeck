@@ -1,8 +1,8 @@
 import { bindWorkfiles, uploadWorkContext } from './workfiles.js?v=4';
 import { renderSessionProgress } from './session-progress.js?v=2';
-import { bindHistorySearch } from './history-search.js?v=3';
-import { bindAlwaysOnPanel } from './always-on-panel.js?v=5';
-import { bindWorkstation, sameWorkstationTarget, workstationTarget } from './workstation.js?v=36';
+import { bindHistorySearch } from './history-search.js?v=4';
+import { bindAlwaysOnPanel } from './always-on-panel.js?v=6';
+import { bindWorkstation, sameWorkstationTarget, workstationTarget } from './workstation.js?v=37';
 import { turnStatusLabel, executionLabel, checkpointLabel } from './execution-status.js?v=3';
 import { filterSessionNames } from './session-search.js?v=1';
 import { filterQuickSwitchSessions } from './terminal-ux.js?v=1';
@@ -1401,6 +1401,14 @@ function sessionVisibilityPartition(prefixes = state.hiddenSessionPrefixes) {
   return partitionSessionsByPrefix(state.threads, prefixes, (thread) => thread.tmux?.name);
 }
 
+function sidebarThreadPartition(prefixes = state.hiddenSessionPrefixes) {
+  const { visible, hidden } = sessionVisibilityPartition(prefixes);
+  const botSessions = workstation?.botSessionNames?.() || new Set();
+  if (!botSessions.size) return { visible, hidden, botCount: 0 };
+  const nonBot = visible.filter((thread) => !botSessions.has(thread.tmux?.name));
+  return { visible: nonBot, hidden, botCount: visible.length - nonBot.length };
+}
+
 function updateSessionVisibilitySummary(
   hiddenPrefixes = parseSessionPrefixInput($('#hiddenSessionPrefixesInput').value),
   folderPrefixes = parseSessionPrefixInput($('#folderSessionPrefixesInput').value),
@@ -1487,19 +1495,19 @@ function setSessionFolderOpen(prefix, open) {
   // The live <details> node already reflects this toggle; refresh the signature so
   // the next 750ms snapshot does not tear down the sidebar DOM unnecessarily.
   if (threadListRenderSignature !== null) {
-    const { visible: rawVisible, hidden } = sessionVisibilityPartition();
+    const { visible: rawVisible, hidden } = sidebarThreadPartition();
     const visible = sortSessionsStable(rawVisible, (thread) => thread.tmux?.name || thread.name || thread.id);
     threadListRenderSignature = computeThreadListSignature(visible, hidden.length, $('#sessionSearch')?.value || '');
   }
 }
 
-function threadListEmpty(hiddenCount) {
+function threadListEmpty(hiddenCount, botCount = 0) {
   const empty = element('div', 'thread-empty');
   empty.append(
     element('span', '', '∅'),
     document.createTextNode(hiddenCount
       ? `当前浏览器隐藏了 ${hiddenCount} 个会话`
-      : '当前没有运行中的 tmux 会话。'),
+      : (botCount > 0 ? '所有运行中会话均已在上方 Bots 展示' : '当前没有运行中的 tmux 会话。')),
   );
   if (hiddenCount) {
     const button = element('button', 'visibility-empty-button', '调整显示');
@@ -1560,7 +1568,7 @@ function threadRow(thread, index) {
   button.addEventListener('click', async () => {
     const current = currentListedThread();
     const currentTmux = current.tmux || {};
-    if (workstation?.visible()) await workstation.close();
+    if (workstation?.visible() || workstation?.closing()) await workstation.close();
     if (currentTmux.checkpoint?.attention?.id) fetch(`/api/sessions/${encodeURIComponent(currentTmux.name)}/attention/read`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}` }, body: JSON.stringify({ id: currentTmux.checkpoint.attention.id }) }).catch(() => {});
     openListedThread(current).catch((error) => setLiveMessage(error.message));
   });
@@ -1576,7 +1584,7 @@ function threadRow(thread, index) {
   progress.addEventListener('click', async () => {
     const current = currentListedThread();
     const currentTmux = current.tmux || {};
-    if (workstation?.visible()) await workstation.close();
+    if (workstation?.visible() || workstation?.closing()) await workstation.close();
     openListedThread(current).then(() => {
       if (state.provider === current.provider && state.thread?.id === current.id
         && state.thread.tmux?.name === currentTmux.name && state.thread.tmux?.createdAt === currentTmux.createdAt) {
@@ -1638,7 +1646,7 @@ function renderThreadList({ force = false } = {}) {
     },
   });
   const list = $('#threadList');
-  const { visible: rawVisible, hidden } = sessionVisibilityPartition();
+  const { visible: rawVisible, hidden, botCount } = sidebarThreadPartition();
   const visible = sortSessionsStable(rawVisible, (thread) => thread.tmux?.name || thread.name || thread.id);
   syncSessionVisibilityButton(hidden.length);
   if ($('#sessionVisibilityDialog').open) updateSessionVisibilitySummary();
@@ -1653,7 +1661,7 @@ function renderThreadList({ force = false } = {}) {
   const focusedProgress = Boolean(document.activeElement?.closest?.('.thread-progress-button'));
   const focusedFolder = document.activeElement?.closest?.('[data-session-folder]')?.dataset.sessionFolder;
   if (!visible.length) {
-    list.replaceChildren(threadListEmpty(hidden.length));
+    list.replaceChildren(threadListEmpty(hidden.length, botCount));
     return;
   }
   const indexByThread = new Map(visible.map((thread, index) => [thread, index]));
@@ -4228,7 +4236,7 @@ $('#switchList')?.addEventListener('click', async (event) => {
   const row = event.target?.closest?.('.switch-row');
   if (!row?._codeckThread) return;
   $('#switchDialog')?.close();
-  if (workstation?.visible()) await workstation.close();
+  if (workstation?.visible() || workstation?.closing()) await workstation.close();
   openListedThread(row._codeckThread).catch((error) => setLiveMessage(error.message));
 });
 $('#switchSearchInput')?.addEventListener('input', (event) => {
@@ -4460,5 +4468,6 @@ workstation = bindWorkstation({
     await revealSourceTurn(target, anchor.slice(5));
   },
   openDrawer: revealSidebar, closeDrawer, newSession: openNewSession, openLegacy: (tab, opener) => alwaysOnPanel.open(tab, opener),
+  onBotsChange: () => renderThreadList(),
 });
 workstation.sync();

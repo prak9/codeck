@@ -297,7 +297,7 @@ export function bindAlwaysOnPanel({ button, badge, token, enabled = () => true, 
   }
 
   async function renderBlueprints(seq = renderSeq, signal = renderController?.signal) {
-    stopSpeech();
+    activeSpeech?.abort();
     const data = await apiFetch('/api/always-on/blueprints', { signal });
     if (seq !== renderSeq || !dialog.open) return;
     stopSpeech();
@@ -346,6 +346,7 @@ export function bindAlwaysOnPanel({ button, badge, token, enabled = () => true, 
       });
       if (activeSpeech.supported) {
         micBtn.onclick = () => {
+          if (!activeSpeech) return;
           if (activeSpeech.active) {
             activeSpeech.stop();
           } else {
@@ -429,8 +430,7 @@ export function bindAlwaysOnPanel({ button, badge, token, enabled = () => true, 
                 });
                 architectAnalysis = null;
                 showArchitect = false;
-                statusEl.textContent = '目标已创建（默认暂停，建议先演练再开启）';
-                await renderCurrentTab();
+                await renderCurrentTab({ statusMessage: '目标已创建（默认暂停，建议先演练再开启）' });
               }),
             }, '确认创建'),
             el('button', {
@@ -472,8 +472,9 @@ export function bindAlwaysOnPanel({ button, badge, token, enabled = () => true, 
               method: 'PATCH',
               body: JSON.stringify({ status: nextStatus }),
             });
-            statusEl.textContent = nextStatus === 'active' ? `已开启：${bp.title}` : `已暂停：${bp.title}`;
-            await renderCurrentTab();
+            await renderCurrentTab({
+              statusMessage: nextStatus === 'active' ? `已开启：${bp.title}` : `已暂停：${bp.title}`,
+            });
           }),
         }, bp.status === 'active' ? '暂停' : '开启'),
         el('button', {
@@ -525,9 +526,9 @@ export function bindAlwaysOnPanel({ button, badge, token, enabled = () => true, 
       const row = el('div', { class: 'always-on-row' });
       row.append(el('button', { type: 'submit', class: 'always-on-btn primary' }, '保存提醒'));
       form.append(inInput, reasonInput, sessInput, row);
-      form.onsubmit = async event => {
+      form.onsubmit = event => {
         event.preventDefault();
-        try {
+        return runAction(async () => {
           await apiFetch('/api/always-on/timers/followup', {
             method: 'POST',
             body: JSON.stringify({
@@ -537,9 +538,8 @@ export function bindAlwaysOnPanel({ button, badge, token, enabled = () => true, 
             }),
           });
           showTimerForm = false;
-          statusEl.textContent = '已添加提醒';
-          await renderTimers();
-        } catch (e) { statusEl.textContent = e.message; }
+          await renderCurrentTab({ statusMessage: '已添加提醒' });
+        })();
       };
       bodyEl.append(form);
     }
@@ -597,8 +597,9 @@ export function bindAlwaysOnPanel({ button, badge, token, enabled = () => true, 
         onclick: runAction(async () => {
           statusEl.textContent = '正在整理记忆…';
           const res = await apiFetch('/api/always-on/memory/dream', { method: 'POST' });
-          statusEl.textContent = `整理完成：归档 ${res.archived.length} 份，去重 ${res.dedupedNotes.length} 份`;
-          await renderCurrentTab();
+          await renderCurrentTab({
+            statusMessage: `整理完成：归档 ${res.archived.length} 份，去重 ${res.dedupedNotes.length} 份`,
+          });
         }),
       }, '整理记忆'),
     );
@@ -630,8 +631,7 @@ export function bindAlwaysOnPanel({ button, badge, token, enabled = () => true, 
             method: 'PUT',
             body: JSON.stringify({ path: current.path, content: textarea.value }),
           });
-          statusEl.textContent = `已保存 ${current.path}`;
-          await renderCurrentTab();
+          await renderCurrentTab({ statusMessage: `已保存 ${current.path}` });
         }),
       }, '保存'),
     );
@@ -639,20 +639,24 @@ export function bindAlwaysOnPanel({ button, badge, token, enabled = () => true, 
     bodyEl.append(editor);
   }
 
-  async function renderCurrentTab() {
+  async function renderCurrentTab({ statusMessage = '' } = {}) {
     if (!dialog.open) return;
     renderController?.abort();
     renderController = new AbortController();
     const seq = ++renderSeq;
     const { signal } = renderController;
-    stopSpeech();
+    if (currentTab !== 'blueprints') stopSpeech();
+    else activeSpeech?.abort();
     statusEl.textContent = '正在加载…';
     try {
       if (currentTab === 'overview') await renderOverview(seq, signal);
       else if (currentTab === 'blueprints') await renderBlueprints(seq, signal);
       else if (currentTab === 'timers') await renderTimers(seq, signal);
       else await renderMemory(seq, signal);
-      if (seq === renderSeq && statusEl.textContent === '正在加载…') statusEl.textContent = '';
+      if (seq === renderSeq) {
+        if (statusMessage) statusEl.textContent = statusMessage;
+        else if (statusEl.textContent === '正在加载…') statusEl.textContent = '';
+      }
     } catch (error) {
       if (seq === renderSeq && error?.name !== 'AbortError') statusEl.textContent = error.message;
     }

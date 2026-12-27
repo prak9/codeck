@@ -5,14 +5,14 @@ import path from 'node:path';
 import { clientRequest } from './codeck-client.js';
 import { sessionRpc } from './session-rpc.js';
 import { sessionTarget } from './telegram-sessions.js';
-import { OUTCOME_META, extractStructuredJson, sanitizePlainSummary } from './mission-loop.js';
+import { extractStructuredJson, resolveOutcomeMeta, sanitizePlainSummary } from './mission-loop.js';
 
 function defaultSleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 export function extractLatestAgentReply(thread) {
-  const turns = Array.isArray(thread?.turns) ? thread.turns : [];
+  const turns = (Array.isArray(thread?.turns) ? thread.turns : []).filter((t) => !t?.deliveryOnly);
   if (!turns.length) return { text: '', status: '', turnId: null };
   const last = turns.at(-1);
   const items = (last?.items || []).filter(
@@ -285,18 +285,25 @@ export function createSessionLeadRunner({
 
   async function postDebrief(record, { timeoutMs = 120_000 } = {}) {
     if (!record || !Array.isArray(record.rounds) || record.rounds.length === 0) return null;
+    const hasCritic = Boolean(record.providers?.critic?.requested);
     const lastRound = record.rounds.at(-1);
-    const meta = OUTCOME_META[record.outcome] || { label: record.outcome };
+    const meta = resolveOutcomeMeta(record);
     const failedChecks = (lastRound?.critic?.checklistResults || [])
       .filter((c) => c.status === 'FAIL')
       .map((c) => `${c.item}（${c.note || '未通过'}）`)
       .slice(0, 3);
+    const reviewLine = hasCritic
+      ? `- 异构审稿人裁决：${lastRound?.critic?.verdict || '未进入审稿'}${lastRound?.critic?.summary ? `（${sanitizePlainSummary(lastRound.critic.summary, 240)}）` : ''}`
+      : (lastRound?.critic?.verdict === 'REJECT'
+        ? `- 确定性门禁：否决（${sanitizePlainSummary(lastRound.critic.summary, 240)}）`
+        : '- 确定性门禁：通过（已关闭外部 Critic）');
+    const roundDesc = hasCritic ? `共 ${record.rounds.length} 轮互审` : `共 ${record.rounds.length} 轮执行`;
     const lines = [
       `【团队实验交卷 · ${record.leadPlan?.topic || record.title}】`,
       `- 沙盒研究员结论：${sanitizePlainSummary(lastRound?.worker?.parsed?.summary || lastRound?.worker?.error || '—', 320)}`,
-      `- 异构审稿人裁决：${lastRound?.critic?.verdict || '未进入审稿'}${lastRound?.critic?.summary ? `（${sanitizePlainSummary(lastRound.critic.summary, 240)}）` : ''}`,
+      reviewLine,
       ...(failedChecks.length ? [`- 审稿未通过项：${failedChecks.join('；')}`] : []),
-      `- 终态判定：${meta.label}（共 ${record.rounds.length} 轮互审，${record.escalation?.escalated ? '已推老板 Inbox 拍板' : '已静默入账'}）`,
+      `- 终态判定：${meta.label}（${roundDesc}，${record.escalation?.escalated ? '已推老板 Inbox 拍板' : '已静默入账'}）`,
       ...(record.page?.url ? [`- 完整简报页：${record.page.url}`] : []),
       '',
       `请以${cleanDirectorTitle}的口吻给老板写一段简短复盘（严格 4～6 行、全说人话、不贴 JSON 或命令行报错）：① 一句话交代结果；② 成立/证伪/遇阻的真正业务根因；③ 下一轮的具体改进方案及是否需要老板拍板。`,
@@ -318,7 +325,8 @@ export function createSessionLeadRunner({
       const { sessions, live } = await findLiveSession();
       if (!live?.agent?.id) return false;
       const target = sessionTarget(sessions, cleanName, { allowAgy: true });
-      const meta = OUTCOME_META[record.outcome] || { label: record.outcome };
+      const hasCritic = Boolean(record.providers?.critic?.requested);
+      const meta = resolveOutcomeMeta(record);
       const lastRound = Array.isArray(record.rounds) ? record.rounds.at(-1) : null;
       const cleanHeadline = sanitizePlainSummary(
         record.leadPlan?.executiveSummary || record.summary || record.leadPlan?.executiveBrief || '',
@@ -332,9 +340,13 @@ export function createSessionLeadRunner({
 
       const decisionNeeded = sanitizePlainSummary(record.leadPlan?.decisionNeeded || '', 300);
       const needsUser = decisionNeeded || (record.escalation?.escalated ? cleanHeadline : '');
-      const verified = lastRound?.critic?.summary
+      const verified = hasCritic && lastRound?.critic?.summary
         ? `冷启动审稿 ${lastRound.critic.verdict}：${sanitizePlainSummary(lastRound.critic.summary, 220)}`
-        : '';
+        : (!hasCritic && lastRound?.critic?.verdict === 'REJECT' && lastRound.critic.summary
+          ? `确定性门禁否决：${sanitizePlainSummary(lastRound.critic.summary, 220)}`
+          : (!hasCritic && lastRound?.worker?.parsed?.summary
+            ? `确定性门禁通过：${sanitizePlainSummary(lastRound.worker.parsed.summary, 220)}`
+            : ''));
       const next = sanitizePlainSummary(
         lastRound?.worker?.parsed?.nextTest
           || (record.failureClass === 'timeout' ? '已识别单轮超时，下轮将收紧为最小证伪路径重跑' : ''),

@@ -373,4 +373,38 @@ test('acquirePackLock, cooldown backoff, directorTitle, and provider missionExec
   assert.equal(dryMode.providers.lead.requested, 'codex');
   assert.equal(dryMode.providers.worker.requested, 'codex');
   assert.equal(dryMode.providers.critic.requested, 'agy');
+
+  // skipCritic: false without explicit critic provider still recomputes defaultCritic when worker is overridden to codex
+  const autoCriticDir = path.join(root, 'mission-packs', 'auto-critic');
+  await fs.mkdir(autoCriticDir, { recursive: true });
+  await fs.writeFile(path.join(autoCriticDir, 'mission.json'), JSON.stringify({
+    id: 'auto-critic',
+    title: '自动异构（{{date}}）',
+    cwd: root,
+    objective: '验证 worker 覆盖时动态重算默认 Critic',
+    lead: 'agy',
+    worker: 'agy',
+    skipCritic: false,
+  }));
+  const dryCodexWorker = await runMissionPack({
+    pack: 'auto-critic',
+    dataDir: root,
+    missionsDir: path.join(root, 'missions'),
+    overrides: { workerProvider: 'codex' },
+    dryRun: true,
+  });
+  assert.equal(dryCodexWorker.providers.worker.requested, 'codex');
+  assert.equal(dryCodexWorker.providers.critic.requested, 'agy');
+
+  // Concurrent stale-lock recovery grants lock to exactly one contender
+  const raceLock = path.join(root, 'race.lock');
+  await fs.writeFile(raceLock, JSON.stringify({ pid: 99999999, startedAt: new Date(Date.now() - 60_000).toISOString() }));
+  const contenders = await Promise.all([
+    acquirePackLock(raceLock),
+    acquirePackLock(raceLock),
+    acquirePackLock(raceLock),
+  ]);
+  const winners = contenders.filter(Boolean);
+  assert.equal(winners.length, 1, 'exactly one concurrent contender may win stale-lock recovery');
+  await winners[0]();
 });

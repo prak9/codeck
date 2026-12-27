@@ -149,3 +149,22 @@ test('CLI and upload context bind registration to the captured session', async t
   const query = uploadWorkContext(new URLSearchParams(), f.session);
   assert.equal(query.get('workSession'), 'research'); assert.equal(query.get('workThread'), 'thread-1');
 });
+
+test('concurrent cross-renames serialize locks deterministically without AB-BA deadlock', async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'codeck-wf-cross-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const store = createWorkfiles(dir);
+  const sessA = { name: 'alpha', createdAt: 1000, agent: { kind: 'agy', id: 'th-a' } };
+  const sessB = { name: 'beta', createdAt: 2000, agent: { kind: 'agy', id: 'th-b' } };
+  await store.put(sessA, { kind: 'source', key: 'a-doc', title: 'A', url: 'https://example.com/a' });
+  await store.put(sessB, { kind: 'source', key: 'b-doc', title: 'B', url: 'https://example.com/b' });
+
+  const [resA, resB] = await Promise.all([
+    store.renameSession(sessA, 'beta'),
+    store.renameSession(sessB, 'alpha'),
+  ]);
+  assert.equal(resA.moved, 1);
+  assert.equal(resB.moved, 1);
+  assert.equal((await store.list({ ...sessA, name: 'beta' })).length, 1);
+  assert.equal((await store.list({ ...sessB, name: 'alpha' })).length, 1);
+});
