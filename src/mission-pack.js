@@ -201,7 +201,7 @@ export async function loadMissionPack(packRef, { dataDir } = {}) {
     bot: raw.bot ? String(raw.bot).trim() : null,
     leadSession: raw.leadSession ? String(raw.leadSession).trim() : '',
     cwd: raw.cwd ? resolvePackFile(packDir, raw.cwd) : '',
-    folder: String(raw.folder || id).trim(),
+    folder: String(raw.folder || id.replace(/\./gu, '-')).trim(),
     lead,
     worker,
     critic,
@@ -430,9 +430,25 @@ export function resolveEffectivePackSettings(loaded, { mode = '', adapterOptions
   } else {
     criticProvider = defaultCritic;
   }
-  const leadModel = String(overrides.leadModel ?? modeLead?.model ?? cfg.lead.model ?? '').trim();
-  const workerModel = String(overrides.workerModel ?? modeWorker?.model ?? cfg.worker.model ?? '').trim();
-  const criticModel = skipCritic ? '' : String(overrides.criticModel ?? modeCritic?.model ?? cfg.critic.model ?? '').trim();
+  const resolveRoleModel = (effectiveProvider, overrideProvider, overrideModel, modeRole, cfgRole) => {
+    if (overrideModel !== undefined && overrideModel !== null) return String(overrideModel).trim();
+    const hasOverrideProvider = Boolean(overrideProvider && String(overrideProvider).trim());
+    if (modeRole) {
+      if (!hasOverrideProvider || effectiveProvider === modeRole.provider) {
+        if (modeRole.model) return String(modeRole.model).trim();
+        if (modeRole.provider) return '';
+      }
+    }
+    if (cfgRole?.model && (effectiveProvider === cfgRole.provider || (!hasOverrideProvider && !cfgRole.provider))) {
+      return String(cfgRole.model).trim();
+    }
+    return '';
+  };
+  const leadModel = resolveRoleModel(leadProvider, overrides.leadProvider, overrides.leadModel, modeLead, cfg.lead);
+  const workerModel = resolveRoleModel(workerProvider, overrides.workerProvider, overrides.workerModel, modeWorker, cfg.worker);
+  const criticModel = skipCritic
+    ? ''
+    : resolveRoleModel(criticProvider, overrides.criticProvider, overrides.criticModel, modeCritic, cfg.critic);
 
   const mergedAdapterOptions = {
     ...cfg.adapterOptions,
@@ -451,7 +467,7 @@ export function resolveEffectivePackSettings(loaded, { mode = '', adapterOptions
     bot: overrides.bot !== undefined ? overrides.bot : (modeCfg?.bot ?? cfg.bot),
     leadSession: String(overrides.leadSession ?? modeCfg?.leadSession ?? cfg.leadSession ?? '').trim(),
     cwd: String(overrides.cwd || modeCfg?.cwd || cfg.cwd || process.cwd()).trim(),
-    folder: String(overrides.folder || modeCfg?.folder || cfg.folder || loaded.id).trim(),
+    folder: String(overrides.folder || modeCfg?.folder || cfg.folder || loaded.id.replace(/\./gu, '-')).trim(),
     leadProvider,
     workerProvider,
     criticProvider,
@@ -469,19 +485,25 @@ export function resolveEffectivePackSettings(loaded, { mode = '', adapterOptions
       : Math.round((Number.isFinite(Number(modeCfg?.timeoutSec)) ? Number(modeCfg.timeoutSec) : cfg.timeoutSec) * 1000),
     leadTimeoutMs: Number.isFinite(Number(overrides.leadTimeoutMs))
       ? Number(overrides.leadTimeoutMs)
-      : (Number.isFinite(Number(modeCfg?.leadTimeoutSec ?? cfg.leadTimeoutSec))
-        ? Math.round(Number(modeCfg?.leadTimeoutSec ?? cfg.leadTimeoutSec) * 1000)
-        : 0),
+      : (Number.isFinite(Number(overrides.timeoutMs))
+        ? 0
+        : (Number.isFinite(Number(modeCfg?.leadTimeoutSec ?? cfg.leadTimeoutSec))
+          ? Math.round(Number(modeCfg?.leadTimeoutSec ?? cfg.leadTimeoutSec) * 1000)
+          : 0)),
     workerTimeoutMs: Number.isFinite(Number(overrides.workerTimeoutMs))
       ? Number(overrides.workerTimeoutMs)
-      : (Number.isFinite(Number(modeCfg?.workerTimeoutSec ?? cfg.workerTimeoutSec))
-        ? Math.round(Number(modeCfg?.workerTimeoutSec ?? cfg.workerTimeoutSec) * 1000)
-        : 0),
+      : (Number.isFinite(Number(overrides.timeoutMs))
+        ? 0
+        : (Number.isFinite(Number(modeCfg?.workerTimeoutSec ?? cfg.workerTimeoutSec))
+          ? Math.round(Number(modeCfg?.workerTimeoutSec ?? cfg.workerTimeoutSec) * 1000)
+          : 0)),
     criticTimeoutMs: Number.isFinite(Number(overrides.criticTimeoutMs))
       ? Number(overrides.criticTimeoutMs)
-      : (Number.isFinite(Number(modeCfg?.criticTimeoutSec ?? cfg.criticTimeoutSec))
-        ? Math.round(Number(modeCfg?.criticTimeoutSec ?? cfg.criticTimeoutSec) * 1000)
-        : 0),
+      : (Number.isFinite(Number(overrides.timeoutMs))
+        ? 0
+        : (Number.isFinite(Number(modeCfg?.criticTimeoutSec ?? cfg.criticTimeoutSec))
+          ? Math.round(Number(modeCfg?.criticTimeoutSec ?? cfg.criticTimeoutSec) * 1000)
+          : 0)),
     cooldownMinutes: Number.isFinite(Number(overrides.cooldownMinutes)) ? Number(overrides.cooldownMinutes) : cfg.cooldownMinutes,
     blockerCooldownMinutes: Number.isFinite(Number(overrides.blockerCooldownMinutes))
       ? Number(overrides.blockerCooldownMinutes)

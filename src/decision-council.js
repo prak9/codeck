@@ -1,11 +1,9 @@
 import crypto from 'node:crypto';
-import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { promisify } from 'node:util';
 import { COUNCIL_PROVIDER_IDS, getProviderAdapter, isCouncilProvider } from './provider-registry.js';
+import { execWithTimeout, summarizeStderrTail } from './spawn-exec.js';
 
-const exec = promisify(execFile);
 const VALID_COUNCIL_ID = /^council-[a-z0-9-]+$/i;
 const MAX_PROMPT_CHARS = 24_000;
 const MAX_OUTPUT_CHARS = 60_000;
@@ -31,34 +29,42 @@ function buildSeatPrompt(title, prompt) {
   ].join('\n');
 }
 
+function isCouncilTimeoutError(error) {
+  if (error?.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' || error?.name === 'AbortError') return false;
+  return error?.timedOut === true
+    || error?.killed === true
+    || error?.code === 'ETIMEDOUT'
+    || /timed?\s*out/i.test(String(error?.message || ''));
+}
+
 function formatCouncilError(error, provider, timeoutMs) {
-  const isTimeout = error?.killed === true || error?.code === 'ETIMEDOUT' || /timed?\s*out/i.test(String(error?.message || ''));
-  if (isTimeout) {
+  if (isCouncilTimeoutError(error)) {
     const sec = Math.max(1, Math.round((Number(timeoutMs) || DEFAULT_TIMEOUT_MS) / 1000));
     return `${provider} 执行超时（>${sec}s）`;
   }
   const rawMsg = String(error?.message || error || '未知错误').trim();
   const stderr = String(error?.stderr || '').trim();
-  let detail;
-  if (/^Command failed:/u.test(rawMsg)) {
-    const lines = stderr.split('\n').map((l) => l.trim()).filter((l) => l && !/^Command failed:/u.test(l));
-    detail = lines.slice(-2).join('；') || (error?.code != null ? `子进程异常退出（退出码 ${error.code}）` : '子进程异常终止');
-  } else {
-    detail = rawMsg.split('\n')[0].trim();
+  let detail = stderr ? summarizeStderrTail(stderr, 240) : '';
+  if (!detail) {
+    if (/^Command failed:/u.test(rawMsg)) {
+      detail = error?.code != null ? `子进程异常退出（退出码 ${error.code}）` : '子进程异常终止';
+    } else {
+      detail = rawMsg.split('\n')[0].trim();
+    }
   }
   return detail.length > 240 ? `${detail.slice(0, 239)}…` : detail;
 }
 
 async function defaultProviderRunner({ provider, prompt, cwd, timeoutMs }) {
   const adapter = getProviderAdapter(provider);
-  const spec = adapter?.councilExecSpec?.(prompt, cwd);
+  const spec = adapter?.missionExecSpec?.(prompt, { cwd, mode: 'readonly' }) || adapter?.councilExecSpec?.(prompt, cwd);
   if (!spec) throw new Error(`Provider ${provider} 不支持非交互会诊执行`);
   let stdout = '';
   let stderr = '';
   try {
-    const out = await exec(spec.command, spec.args, {
+    const out = await execWithTimeout(spec.command, spec.args, {
       cwd: cwd || process.cwd(),
-      timeout: timeoutMs,
+      timeoutMs,
       maxBuffer: 4 * 1024 * 1024,
       env: { ...process.env, ...spec.env },
     });
@@ -66,6 +72,7 @@ async function defaultProviderRunner({ provider, prompt, cwd, timeoutMs }) {
     stderr = out.stderr;
   } catch (error) {
     const wrapped = new Error(formatCouncilError(error, provider, timeoutMs));
+    wrapped.timedOut = Boolean(error?.timedOut);
     wrapped.killed = Boolean(error?.killed);
     wrapped.code = error?.code ?? null;
     throw wrapped;
@@ -228,7 +235,7 @@ export function createDecisionCouncil({
           error: null,
         };
       } catch (error) {
-        const isTimeout = error?.killed === true || error?.code === 'ETIMEDOUT' || /timed?\s*out/i.test(String(error?.message || ''));
+        const isTimeout = isCouncilTimeoutError(error);
         return {
           requestedProvider: provider,
           realizedProvider: null,

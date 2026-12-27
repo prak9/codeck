@@ -2,14 +2,14 @@ import { bindWorkfiles, uploadWorkContext } from './workfiles.js?v=5';
 import { renderSessionProgress } from './session-progress.js?v=2';
 import { bindHistorySearch } from './history-search.js?v=4';
 import { bindAlwaysOnPanel } from './always-on-panel.js?v=8';
-import { bindWorkstation, workstationTarget } from './workstation.js?v=41';
+import { bindWorkstation, workstationTarget } from './workstation.js?v=42';
 import { sessionExecutionState, executionLabel, checkpointLabel } from './execution-status.js?v=3';
 import { createTerminalStream, decodeTerminalSocketMessage } from './terminal-stream.js?v=2';
 import { bindMobileScroll } from './mobile-scroll.js?v=2';
 import { CONTINUE_PROMPT } from './continue-prompt.js?v=3';
 import { bindTranscriptClick } from './terminal-transcript-click.js?v=1';
 import { bindTerminalHeartbeat } from './terminal-heartbeat.js?v=3';
-import { bindTerminalRecovery } from './terminal-recovery.js?v=2';
+import { bindTerminalRecovery } from './terminal-recovery.js?v=3';
 import { AUTONOMY_PROGRESS_PROMPT, AUTONOMY_PLANNING_PROMPT } from './remote-autonomy.js?v=30';
 import { clipboardFiles, readClipboardPayload } from './clipboard-files.js?v=1';
 import { bindTerminalPalette } from './terminal-palette.js?v=1';
@@ -2432,16 +2432,27 @@ async function executeTerminalHandoff(payload = {}, sourceOverride = '') {
 }
 
 $('#killButton').addEventListener('click', async () => {
-  if (!state.active || !confirm(`确定结束 tmux 会话“${state.active}”吗？其中未保存的进程状态会丢失。`)) return;
+  const target = state.active;
+  const button = $('#killButton');
+  if (!target || button?.disabled || !confirm(`确定结束 tmux 会话“${target}”吗？其中未保存的进程状态会丢失。`)) return;
   closeTerminalVoiceComposer({ restoreFocus: false });
-  await api(`/api/sessions/${encodeURIComponent(state.active)}`, { method: 'DELETE' });
-  state.socket?.close();
-  state.active = null;
-  syncTerminalSessionLocation(null);
-  terminalTurnImages.sync();
-  $('#terminalView').hidden = true;
-  $('#emptyState').hidden = false;
-  await refreshSessions();
+  if (button) button.disabled = true;
+  try {
+    await api(`/api/sessions/${encodeURIComponent(target)}`, { method: 'DELETE' });
+    if (state.active === target) {
+      state.socket?.close();
+      state.active = null;
+      syncTerminalSessionLocation(null);
+      terminalTurnImages.sync();
+      $('#terminalView').hidden = true;
+      $('#emptyState').hidden = false;
+    }
+    await refreshSessions();
+  } catch (error) {
+    alert(error.message === 'UNAUTHORIZED' ? '令牌已失效' : `结束会话失败：${error.message}`);
+  } finally {
+    if (button) button.disabled = false;
+  }
 });
 
 $('#tokenForm').addEventListener('submit', async (event) => {

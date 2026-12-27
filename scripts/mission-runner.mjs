@@ -35,6 +35,7 @@ const USAGE = `用法：node scripts/mission-runner.mjs --pack <NAME|PATH> [opti
   --mode NAME                运行 Pack 中声明的特定模式（如巡检/哨兵模式）
   --opt KEY=VALUE            传递给适配器 adapterOptions 的键值覆盖（可重复指定）
   --dry-run                  只读预检：运行传感器与配置校验，不调用模型、不改文件、不推 Inbox
+  --offline                  显式允许离线模式（不连接 Codeck 服务，跳过健康检查、Bot SOUL、Pages 与 Inbox 推送）
   --cwd PATH                 覆盖工作目录
   --lead PROVIDER            覆盖主管引擎（codex|claude|agy|qodercli）
   --worker PROVIDER          覆盖沙盒执行引擎
@@ -72,6 +73,7 @@ function parseArgs(argv) {
     mode: '',
     adapterOptions: {},
     dryRun: false,
+    offline: false,
     force: false,
     ignoreHealth: false,
     printSoul: false,
@@ -101,6 +103,7 @@ function parseArgs(argv) {
       if (eq <= 0) throw new Error(`--opt 必须为 KEY=VALUE 格式：${pair}`);
       opts.adapterOptions[pair.slice(0, eq).trim()] = parseOptValue(pair.slice(eq + 1));
     } else if (arg === '--dry-run') opts.dryRun = true;
+    else if (arg === '--offline') opts.offline = true;
     else if (arg === '--force') opts.force = true;
     else if (arg === '--ignore-health') opts.ignoreHealth = true;
     else if (arg === '--print-soul') opts.printSoul = true;
@@ -198,10 +201,19 @@ async function main() {
     }
 
     let connection = null;
-    try {
-      connection = await loadClientConnection();
-    } catch {
-      connection = null;
+    if (!opts.offline) {
+      try {
+        connection = await loadClientConnection();
+      } catch (error) {
+        if (!opts.dryRun) {
+          throw new Error(
+            `无法连接 Codeck 客户端配置（${error.message}），已按零静默降级原则中止执行；如需离线运行请显式传 --offline 或 --dry-run`,
+          );
+        }
+        connection = null;
+      }
+    } else if (!opts.dryRun && (effective.leadSession || effective.bot)) {
+      throw new Error('已指定 --offline，无法使用需要 Codeck 连接的 --lead-session 或 --bot 配置');
     }
 
     const healthMonitor = connection
@@ -238,23 +250,32 @@ async function main() {
     let botSoulStore = null;
     let workstationShim = null;
     if (connection && effective.bot) {
+      let bots = [];
       try {
-        const { bots = [] } = await clientRequest(connection, '/api/workstation/bots');
-        resolvedBot = bots.find((b) => b.id === effective.bot || b.name === effective.bot) || null;
-        if (resolvedBot) {
-          workstationShim = {
-            bot: (id) => (id === resolvedBot.id ? resolvedBot : null),
-            listBots: () => [resolvedBot],
-          };
-          botSoulStore = {
-            promptExcerpt: async (id, maxChars = 2400) => {
-              const soul = await clientRequest(connection, `/api/workstation/bots/${encodeURIComponent(id)}/soul`);
-              const cleaned = String(soul?.content || '').replace(/<!--[\s\S]*?-->/gu, '').trim();
-              return cleaned.length > maxChars ? `${cleaned.slice(0, maxChars - 1)}…` : cleaned;
-            },
-          };
+        const res = await clientRequest(connection, '/api/workstation/bots');
+        bots = Array.isArray(res?.bots) ? res.bots : [];
+      } catch (error) {
+        if (!opts.dryRun) {
+          throw new Error(`无法从 Codeck 查询关联 Bot「${effective.bot}」（${error.message}），已中止以避免遗漏 SOUL.md 约束`);
         }
-      } catch {}
+      }
+      resolvedBot = bots.find((b) => b.id === effective.bot || b.name === effective.bot) || null;
+      if (!resolvedBot && !opts.dryRun) {
+        throw new Error(`未在 Codeck 找到配置的关联 Bot「${effective.bot}」，已中止以避免静默降级`);
+      }
+      if (resolvedBot) {
+        workstationShim = {
+          bot: (id) => (id === resolvedBot.id ? resolvedBot : null),
+          listBots: () => [resolvedBot],
+        };
+        botSoulStore = {
+          promptExcerpt: async (id, maxChars = 2400) => {
+            const soul = await clientRequest(connection, `/api/workstation/bots/${encodeURIComponent(id)}/soul`);
+            const cleaned = String(soul?.content || '').replace(/<!--[\s\S]*?-->/gu, '').trim();
+            return cleaned.length > maxChars ? `${cleaned.slice(0, maxChars - 1)}…` : cleaned;
+          },
+        };
+      }
     }
 
     const pushInboxFn = connection

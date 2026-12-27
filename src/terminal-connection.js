@@ -101,6 +101,46 @@ const isCursorKey = message => message.submit !== true && typeof message.data ==
 const isPointerReport = message => message.submit !== true && typeof message.data === 'string'
   && /^(?:\x1b\[<\d+;\d+;\d+[Mm])+$/u.test(message.data);
 
+const SS3_TMUX_KEYS = Object.freeze({
+  A: 'Up', B: 'Down', C: 'Right', D: 'Left', H: 'Home', F: 'End',
+  P: 'F1', Q: 'F2', R: 'F3', S: 'F4',
+});
+const CSI_LETTER_TMUX_KEYS = Object.freeze({
+  A: 'Up', B: 'Down', C: 'Right', D: 'Left', H: 'Home', F: 'End',
+});
+const CSI_TILDE_TMUX_KEYS = Object.freeze({
+  1: 'Home', 2: 'IC', 3: 'DC', 4: 'End', 5: 'PPage', 6: 'NPage', 7: 'Home', 8: 'End',
+  11: 'F1', 12: 'F2', 13: 'F3', 14: 'F4', 15: 'F5',
+  17: 'F6', 18: 'F7', 19: 'F8', 20: 'F9', 21: 'F10', 23: 'F11', 24: 'F12',
+});
+
+function tmuxModifierPrefix(rawMod) {
+  if (!rawMod) return '';
+  const n = Number(rawMod);
+  if (!Number.isInteger(n) || n < 2 || n > 8) return null;
+  const bits = n - 1;
+  return `${bits & 4 ? 'C-' : ''}${bits & 2 ? 'M-' : ''}${bits & 1 ? 'S-' : ''}`;
+}
+
+export function cursorKeyToTmuxKey(data) {
+  if (typeof data !== 'string') return null;
+  const ss3 = data.match(/^\x1bO([ABCDHFPQRS])$/u);
+  if (ss3) return SS3_TMUX_KEYS[ss3[1]] || null;
+  const csiLetter = data.match(/^\x1b\[(?:1;(\d+))?([ABCDHF])$/u);
+  if (csiLetter) {
+    const prefix = tmuxModifierPrefix(csiLetter[1]);
+    const key = CSI_LETTER_TMUX_KEYS[csiLetter[2]];
+    return prefix !== null && key ? `${prefix}${key}` : null;
+  }
+  const csiTilde = data.match(/^\x1b\[(\d+)(?:;(\d+))?~$/u);
+  if (csiTilde) {
+    const prefix = tmuxModifierPrefix(csiTilde[2]);
+    const key = CSI_TILDE_TMUX_KEYS[csiTilde[1]];
+    return prefix !== null && key ? `${prefix}${key}` : null;
+  }
+  return null;
+}
+
 function validOutputFlowId(value) {
   return typeof value === 'string' && /^[1-9]\d{0,15}$/.test(value);
 }
@@ -281,7 +321,7 @@ export async function handleTerminalConnection(ws, session, viewport, overrides 
       drainingPending = false;
     }
   };
-  const queueTerminalOperation = (message, raw = false) => {
+  const queueTerminalOperation = (message, raw = false, keyName = null) => {
     const generation = inputGeneration;
     const targetSession = activeSession;
     const attachment = attachSequence;
@@ -322,6 +362,7 @@ export async function handleTerminalConnection(ws, session, viewport, overrides 
       await dependencies.submitTerminalInput(targetSession, message.data, {
         isCurrent,
         ...(message.requireAgy === true ? { requireAgy: true } : {}),
+        ...(keyName ? { keyName } : {}),
         separateFinalEnter: message.separateFinalEnter === true,
         replaceDraft: message.replaceDraft === true,
         bracketedPaste: isNativePaste(message),
@@ -561,7 +602,13 @@ export async function handleTerminalConnection(ws, session, viewport, overrides 
           terminal.write(message.data);
           if (/[\r\n]/.test(message.data)) awaitingSessionActivity = true;
         } else if (!allowRawPtyWrite) {
-          if (message.data && !protocolReply) queueTerminalOperation(message, false);
+          if (pointer) return;
+          if (isCursorKey(message)) {
+            const keyName = cursorKeyToTmuxKey(message.data);
+            if (keyName) queueTerminalOperation(message, false, keyName);
+          } else if (message.data && !protocolReply) {
+            queueTerminalOperation(message, false);
+          }
         } else if (isCursorKey(message) || pointer) queueTerminalOperation(message, true);
         else if (explicitInput || isNativePaste(message) || (message.data && !protocolReply && inputMode !== 'live')) queueTerminalOperation(message);
         else if (message.data && !protocolReply) queueTerminalOperation(message, true);

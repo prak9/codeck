@@ -283,6 +283,8 @@ let currentPath = BOOT.initialDocPath || '';
 let lastWatch = null;
 let liveReloadOn = true;
 let watchTimer = null;
+let watchBackoffUntil = 0;
+let authExpired = false;
 let searchTimer = null;
 let searchHits = null;
 let activeSection = '';
@@ -291,7 +293,8 @@ let drawerTab = 'notes';
 let dispatchContext = null;
 
 function initTheme() {
-  const saved = localStorage.getItem('codeck-bb-theme');
+  let saved = null;
+  try { saved = localStorage.getItem('codeck-bb-theme'); } catch {}
   const dark = saved ? saved === 'dark' : (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
   applyTheme(dark ? 'dark' : 'light');
 }
@@ -300,6 +303,26 @@ function applyTheme(mode) {
   else document.documentElement.removeAttribute('data-theme');
   try { localStorage.setItem('codeck-bb-theme', mode); } catch {}
   try { els.frame.contentWindow?.postMessage({ type: 'codeck-bb-theme', theme: mode }, '*'); } catch {}
+}
+
+function enterAuthExpired(message) {
+  authExpired = true;
+  if (watchTimer) {
+    clearInterval(watchTimer);
+    watchTimer = null;
+  }
+  els.livePill.classList.remove('on');
+  els.liveLabel.textContent = '登录已过期';
+  const loginHref = '/login.html?next=' + encodeURIComponent(window.location.pathname + window.location.search);
+  els.frame.hidden = true;
+  els.empty.hidden = false;
+  els.empty.replaceChildren();
+  const box = el('div', null, 'panel-card');
+  box.append(el('strong', message || '登录状态已失效，请重新登录 Codeck'));
+  const link = el('a', '前往登录 →', 'btn primary');
+  link.href = loginHref;
+  box.append(link);
+  els.empty.append(box);
 }
 
 async function api(url, opts = {}) {
@@ -315,8 +338,16 @@ async function api(url, opts = {}) {
   const isJson = contentType.toLowerCase().includes('application/json');
   const data = isJson ? await res.json().catch(() => null) : null;
   if (!res.ok) {
-    if (res.status === 401) throw new Error((data && data.error) || '登录已过期，请刷新页面重新登录');
-    throw new Error((data && data.error) || ('HTTP ' + res.status));
+    const retryAfter = Number(res.headers.get('retry-after')) || 0;
+    const msg = res.status === 401
+      ? ((data && data.error) || '登录已过期，请刷新页面重新登录')
+      : res.status === 429
+        ? ((data && data.error) || '请求过于频繁，请稍后再试')
+        : ((data && data.error) || ('HTTP ' + res.status));
+    const err = new Error(msg);
+    err.status = res.status;
+    err.retryAfter = retryAfter;
+    throw err;
   }
   if (!isJson || data === null) throw new Error('登录状态可能已失效，请刷新页面重试');
   return data;
@@ -515,6 +546,7 @@ function updateDocChrome() {
 }
 
 function selectDoc(relPath, { push = false, cacheBust = '' } = {}) {
+  if (authExpired) return;
   currentPath = String(relPath || '');
   lastWatch = null;
   if (push && currentPath) {
@@ -554,19 +586,34 @@ async function loadTree({ keepDoc = false } = {}) {
 }
 
 async function pollWatch() {
-  if (!liveReloadOn || document.visibilityState !== 'visible' || !currentPath) return;
+  if (authExpired || !liveReloadOn || document.visibilityState !== 'visible' || !currentPath) return;
+  if (watchBackoffUntil && Date.now() < watchBackoffUntil) return;
+  const watchedPath = currentPath;
   try {
-    const w = await api('/blackboards/' + encodeURIComponent(bbId) + '/data/watch?path=' + encodeURIComponent(currentPath));
+    const w = await api('/blackboards/' + encodeURIComponent(bbId) + '/data/watch?path=' + encodeURIComponent(watchedPath));
+    if (watchedPath !== currentPath) return;
+    if (watchBackoffUntil) {
+      watchBackoffUntil = 0;
+      els.liveLabel.textContent = '热刷新开';
+    }
     if (lastWatch && (w.mtimeMs !== lastWatch.mtimeMs || w.size !== lastWatch.size)) {
       const stamp = new Date().toLocaleTimeString('zh-CN', { hour12: false });
       els.liveLabel.textContent = '已热更新 ' + stamp;
-      selectDoc(currentPath, { push: false, cacheBust: w.mtimeMs || Date.now() });
+      selectDoc(watchedPath, { push: false, cacheBust: w.mtimeMs || Date.now() });
       await loadTree({ keepDoc: true });
     } else if (lastWatch && w.bbUpdatedAt !== lastWatch.bbUpdatedAt) {
       await loadTree({ keepDoc: true });
     }
-    lastWatch = w;
-  } catch {}
+    if (watchedPath === currentPath) lastWatch = w;
+  } catch (err) {
+    if (err?.status === 401) {
+      enterAuthExpired(err.message);
+    } else if (err?.status === 429) {
+      const waitSec = Math.max(5, err.retryAfter || 30);
+      watchBackoffUntil = Date.now() + waitSec * 1000;
+      els.liveLabel.textContent = '触发限流，' + waitSec + 's 后重试';
+    }
+  }
 }
 
 function renderDrawer() {
@@ -618,9 +665,17 @@ function renderDrawer() {
       const delBtn = el('button', '删', 'btn danger');
       delBtn.type = 'button';
       delBtn.onclick = async () => {
-        if (!confirm('确认删除此条侧栏批注？')) return;
-        await api('/blackboards/' + encodeURIComponent(bbId) + '/notes/' + encodeURIComponent(n.id), { method: 'DELETE' });
-        await loadTree({ keepDoc: true });
+        if (delBtn.disabled || !confirm('确认删除此条侧栏批注？')) return;
+        delBtn.disabled = true;
+        try {
+          await api('/blackboards/' + encodeURIComponent(bbId) + '/notes/' + encodeURIComponent(n.id), { method: 'DELETE' });
+          await loadTree({ keepDoc: true });
+        } catch (err) {
+          if (err?.status === 401) enterAuthExpired(err.message);
+          else alert(err.message || '删除批注失败');
+        } finally {
+          delBtn.disabled = false;
+        }
       };
       right.append(dispBtn, delBtn);
       head.append(left, right);
@@ -759,6 +814,7 @@ els.themeBtn.onclick = () => {
   applyTheme(dark ? 'light' : 'dark');
 };
 els.livePill.onclick = () => {
+  if (authExpired) return;
   liveReloadOn = !liveReloadOn;
   els.livePill.classList.toggle('on', liveReloadOn);
   els.liveLabel.textContent = liveReloadOn ? '热刷新开' : '热刷新停';
@@ -795,8 +851,14 @@ window.addEventListener('keydown', (e) => {
 });
 
 initTheme();
-void loadBlackboardList();
-void loadTree().then(() => pollWatch());
+void loadBlackboardList().catch(() => {});
+void loadTree().then(() => pollWatch()).catch((err) => {
+  if (err?.status === 401) {
+    enterAuthExpired(err.message);
+  } else {
+    els.treeHost.replaceChildren(el('p', err?.message || '读取文档目录失败，请刷新重试', 'muted'));
+  }
+});
 watchTimer = setInterval(pollWatch, 3000);
 })();`;
 

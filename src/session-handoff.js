@@ -142,6 +142,7 @@ export async function handoffSession({
   capturePane,
   submitBrief,
   resolveDir = resolveSessionDirectory,
+  checkProviderAvailable = null,
   readyTimeoutMs = 20_000,
   readyPollMs = 500,
 } = {}) {
@@ -216,14 +217,26 @@ export async function handoffSession({
     }
   }
 
-  if (inPlace) {
-    await killSession(source.name);
-  }
+  let sourceKilled = false;
   const launch = await runWithExplicitFailover({
     primary: requestedProvider,
     fallbacks: explicitFallbacks,
     allowDefault: false,
     attempt: async (provider) => {
+      if (typeof checkProviderAvailable === 'function' && provider !== 'shell') {
+        const available = await checkProviderAvailable(provider);
+        if (!available) {
+          throw Object.assign(new Error(`引擎 ${provider} 未安装或不可执行（ENOENT）`), {
+            code: 'ENOENT',
+            notStarted: true,
+            status: 400,
+          });
+        }
+      }
+      if (inPlace && !sourceKilled) {
+        await killSession(source.name);
+        sourceKilled = true;
+      }
       await createSession({ name: resolvedTarget, client: provider, cwd: resolvedCwd, mode: 'new' });
       return provider;
     },

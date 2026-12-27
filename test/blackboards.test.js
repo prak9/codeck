@@ -746,4 +746,16 @@ test('Blackboard enforces srcdoc meta CSP, escapes non-Markdown HTML/fences, and
     await assert.rejects(() => store.readFile(bb.id, blocked), /安全策略|禁止/);
     await assert.rejects(() => store.watchFile(bb.id, blocked), /安全策略|禁止/);
   }
+
+  // 4. Docs Site shell JS is syntactically valid and handles 401/429, stale pollWatch races, restricted localStorage, and delete errors
+  const { renderBlackboardSiteHtml } = await import('../src/blackboard-site.js');
+  const siteHtml = renderBlackboardSiteHtml({ blackboard: bb, initialPath: 'docs/readme.md', nonce: 'testnonce' });
+  const scriptMatch = siteHtml.match(/<script nonce="testnonce">([\s\S]*?)<\/script>/);
+  assert.ok(scriptMatch, 'Docs Site shell must embed nonced inline script');
+  assert.doesNotThrow(() => new Function(scriptMatch[1]), 'Docs Site shell JS must be syntactically valid');
+  assert.match(scriptMatch[1], /err\.status = res\.status/);
+  assert.match(scriptMatch[1], /enterAuthExpired/);
+  assert.match(scriptMatch[1], /err\?\.status === 429/);
+  assert.match(scriptMatch[1], /const watchedPath = currentPath/);
+  assert.match(scriptMatch[1], /try \{ saved = localStorage\.getItem/);
 });

@@ -358,6 +358,44 @@ test('in-place handoff validates cwd before killing source and preserves pending
     const cp = checkpoints.get(boundLive);
     assert.equal(cp?.stale, false);
     assert.equal(cp?.progress?.goal, '安全加固');
+
+    // 3. Missing primary binary fails BEFORE killSession when no fallback is given, and fails over cleanly when fallback is available
+    const liveSource = { name: 'gamma', createdAt: 3000, agent: { kind: 'agy', id: 'agy-g', cwd: project } };
+    let liveSessions = [liveSource];
+    const killedMissing = [];
+    await assert.rejects(
+      handoffSession({ sourceName: 'gamma', client: 'qodercli', cwd: project }, {
+        listSessions: async () => liveSessions,
+        killSession: async (name) => { killedMissing.push(name); },
+        createSession: async () => { throw new Error('should not be called'); },
+        checkProviderAvailable: async (provider) => provider !== 'qodercli',
+      }),
+      /未安装|ENOENT/,
+    );
+    assert.deepEqual(killedMissing, [], 'in-place source must NOT be killed when primary binary is missing and no fallback exists');
+
+    const createdProviders = [];
+    const failoverRes = await handoffSession({
+      sourceName: 'gamma',
+      client: 'qodercli',
+      fallbackProviders: ['codex'],
+      cwd: project,
+    }, {
+      listSessions: async () => liveSessions,
+      killSession: async (name) => {
+        killedMissing.push(name);
+        liveSessions = liveSessions.filter((s) => s.name !== name);
+      },
+      createSession: async (opts) => {
+        createdProviders.push(opts.client);
+        liveSessions.push({ name: opts.name, createdAt: 4000, agent: { kind: opts.client, id: 'codex-g', cwd: opts.cwd } });
+      },
+      checkProviderAvailable: async (provider) => provider === 'codex',
+    });
+    assert.deepEqual(killedMissing, ['gamma']);
+    assert.deepEqual(createdProviders, ['codex']);
+    assert.equal(failoverRes.realizedProvider, 'codex');
+    assert.equal(failoverRes.fallbackUsed, true);
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
   }

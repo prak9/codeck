@@ -10,6 +10,7 @@ import {
   checkPackCooldown,
   listMissionPacks,
   loadMissionPack,
+  resolveEffectivePackSettings,
   runMissionPack,
   writePackCooldownState,
 } from '../src/mission-pack.js';
@@ -432,4 +433,49 @@ test('acquirePackLock, cooldown backoff, directorTitle, and provider missionExec
   const runnerSrc = await fs.readFile(new URL('../scripts/mission-runner.mjs', import.meta.url), 'utf8');
   assert.match(runnerSrc, /realizedProvider:\s*res\.provider\s*\|\|\s*null/);
   assert.match(runnerSrc, /tempDir:\s*path\.join\(stateDir,\s*'lead-exchange'\)/);
+
+  // Provider override clears incompatible inherited model, --timeout overrides per-role timeouts,
+  // and dot-containing pack IDs sanitize default Pages folder name.
+  const dotPackDir = path.join(root, 'mission-packs', 'ops.v2');
+  await fs.mkdir(dotPackDir, { recursive: true });
+  await fs.writeFile(path.join(dotPackDir, 'mission.json'), JSON.stringify({
+    title: '点号任务包',
+    objective: '测试模型隔离与超时覆盖',
+    lead: { provider: 'agy', model: 'agy-pro' },
+    worker: { provider: 'agy', model: 'agy-pro' },
+    critic: { provider: 'codex', model: 'gpt-6-luna' },
+    timeoutSec: 900,
+    leadTimeoutSec: 360,
+    workerTimeoutSec: 1200,
+    criticTimeoutSec: 420,
+    bot: 'ops-bot',
+  }));
+  const loadedDot = await loadMissionPack('ops.v2', { dataDir: root });
+  assert.equal(loadedDot.config.folder, 'ops-v2');
+  const effSwitched = resolveEffectivePackSettings(loadedDot, {
+    overrides: { criticProvider: 'claude', timeoutMs: 60_000 },
+  });
+  assert.equal(effSwitched.folder, 'ops-v2');
+  assert.equal(effSwitched.criticProvider, 'claude');
+  assert.equal(effSwitched.criticModel, '', 'overriding critic provider must NOT inherit codex model gpt-6-luna');
+  assert.equal(effSwitched.timeoutMs, 60_000);
+  assert.equal(effSwitched.leadTimeoutMs, 0, '--timeout override must clear inherited per-role leadTimeoutMs');
+  assert.equal(effSwitched.workerTimeoutMs, 0, '--timeout override must clear inherited per-role workerTimeoutMs');
+  assert.equal(effSwitched.criticTimeoutMs, 0, '--timeout override must clear inherited per-role criticTimeoutMs');
+
+  // Non-dry-run mission-runner.mjs fails fast when Codeck client config is unavailable (zero silent degradation)
+  const isolatedHome = await fs.mkdtemp(path.join(os.tmpdir(), 'codeck-no-client-'));
+  t.after(() => fs.rm(isolatedHome, { recursive: true, force: true }));
+  await assert.rejects(
+    execFileAsync(process.execPath, ['scripts/mission-runner.mjs', '--pack', dotPackDir, '--force'], {
+      env: { ...process.env, HOME: isolatedHome, CODECK_DATA_DIR: root, CODECK_URL: '', CODECK_TOKEN: '' },
+    }),
+    err => /零静默降级|无法连接/.test(err.stderr || err.message),
+  );
+  await assert.rejects(
+    execFileAsync(process.execPath, ['scripts/mission-runner.mjs', '--pack', dotPackDir, '--offline', '--force'], {
+      env: { ...process.env, HOME: isolatedHome, CODECK_DATA_DIR: root },
+    }),
+    err => /--offline/.test(err.stderr || err.message),
+  );
 });

@@ -1,5 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs/promises';
+import fsSync from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 const MAX_LINE = 16 * 1024 * 1024;
@@ -75,11 +76,23 @@ async function boundary(handle, offset) {
 }
 export class HistoryIndex {
   constructor(file) {
+    if (file && file !== ':memory:') {
+      const dir = path.dirname(file);
+      try { fsSync.mkdirSync(dir, { recursive: true, mode: 0o700 }); } catch {}
+      try { fsSync.chmodSync(dir, 0o700); } catch {}
+      try { fsSync.closeSync(fsSync.openSync(file, 'a', 0o600)); } catch {}
+      try { fsSync.chmodSync(file, 0o600); } catch {}
+    }
     this.db = new DatabaseSync(file);
     this.db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;
       CREATE TABLE IF NOT EXISTS files(file TEXT PRIMARY KEY, provider TEXT, ino TEXT, size INTEGER, mtime REAL, offset INTEGER, boundary TEXT, threadId TEXT, cwd TEXT, skipped INTEGER);
       CREATE VIRTUAL TABLE IF NOT EXISTS messages USING fts5(docId UNINDEXED, file UNINDEXED, provider UNINDEXED, threadId UNINDEXED, cwd UNINDEXED, role UNINDEXED, at UNINDEXED, offset UNINDEXED, text, tokenize='trigram');
       CREATE TABLE IF NOT EXISTS commits(provider TEXT, threadId TEXT, repo TEXT, sha TEXT, subject TEXT, linkedAt TEXT, PRIMARY KEY(provider,threadId,repo,sha));`);
+    if (file && file !== ':memory:') {
+      for (const suffix of ['', '-wal', '-shm']) {
+        try { fsSync.chmodSync(`${file}${suffix}`, 0o600); } catch {}
+      }
+    }
     this.status = { indexing: false, scanned: 0, total: 0, error: null, updatedAt: null };
   }
   close() { this.db.close(); }

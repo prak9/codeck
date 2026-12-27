@@ -158,4 +158,44 @@ test('decision council rejects invalid folder upfront, persists record when publ
   const failedSeat = saved.seats.find((s) => s.requestedProvider === 'claude');
   assert.doesNotMatch(failedSeat.error, /SECRET_LONG_PROMPT_DO_NOT_LEAK/);
   assert.match(failedSeat.error, /429 overloaded/);
+
+  // Codex council execution enforces --ephemeral -s read-only and uses execWithTimeout (stdin closed)
+  const { getProviderAdapter } = await import('../src/provider-registry.js');
+  const codexSpec = getProviderAdapter('codex').councilExecSpec('check', '/tmp');
+  assert.ok(codexSpec.args.includes('--ephemeral'), 'codex councilExecSpec must pass --ephemeral');
+  const sandboxIdx = codexSpec.args.indexOf('-s');
+  assert.equal(codexSpec.args[sandboxIdx + 1], 'read-only', 'codex councilExecSpec must enforce -s read-only');
+  const councilSrc = await fs.readFile(new URL('../src/decision-council.js', import.meta.url), 'utf8');
+  assert.match(councilSrc, /execWithTimeout/);
+  assert.match(councilSrc, /missionExecSpec\?\.\(prompt,\s*\{\s*cwd,\s*mode:\s*'readonly'\s*\}\)/);
+
+  // Multi-line stderr tail extraction and maxBuffer non-timeout classification in Decision Council
+  const errCouncil = createDecisionCouncil({
+    directory: path.join(root, 'council-err'),
+    runner: async ({ provider }) => {
+      if (provider === 'codex') {
+        const err = new Error('OpenAI Codex v0.104.0');
+        err.stderr = 'OpenAI Codex v0.104.0\n--------\nworkdir: /tmp\nERROR: 429 Too Many Requests\n';
+        err.code = 1;
+        err.killed = false;
+        throw err;
+      }
+      const ovf = new Error('claude maxBuffer length exceeded');
+      ovf.code = 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER';
+      ovf.killed = false;
+      throw ovf;
+    },
+  });
+  const errRecord = await errCouncil.run({
+    title: '错误形态分类回归',
+    prompt: '验证多行 stderr 与 maxBuffer',
+    providers: ['codex', 'claude'],
+    publish: false,
+  });
+  const codexSeat = errRecord.seats.find((s) => s.requestedProvider === 'codex');
+  const claudeSeat = errRecord.seats.find((s) => s.requestedProvider === 'claude');
+  assert.equal(codexSeat.status, 'failed');
+  assert.match(codexSeat.error, /429 Too Many Requests/);
+  assert.equal(claudeSeat.status, 'failed', 'maxBuffer overflow must NOT classify as timeout');
+  assert.match(claudeSeat.error, /maxBuffer/);
 });

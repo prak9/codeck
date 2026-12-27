@@ -44,10 +44,22 @@ function matches(a, b) {
   return a && b && a.session === b.session && a.createdAt === b.createdAt && a.provider === b.provider && a.threadId === b.threadId;
 }
 
+const DEFAULT_SCRIPT_TIMEOUT_MS = 20 * 60_000;
+const DEFAULT_SCRIPT_KILL_GRACE_MS = 3_000;
+
 export function createWorkstationAutomations({ store, tracking, listSessions, send, wake, scriptDirectory,
-  create = createTelegramTask, now = Date.now, precheck = runPrecheck, healthMonitor = null, botSoulStore = null }) {
+  create = createTelegramTask, now = Date.now, precheck = runPrecheck, healthMonitor = null, botSoulStore = null,
+  scriptTimeoutMs = DEFAULT_SCRIPT_TIMEOUT_MS, scriptKillGraceMs = DEFAULT_SCRIPT_KILL_GRACE_MS }) {
   const manual = new Map();
+  const activeScripts = new Set();
   let binding = null;
+  let closed = false;
+
+  function terminateScriptGroup(child, sig) {
+    if (!child?.pid) return;
+    try { process.kill(-child.pid, sig); }
+    catch { try { child.kill(sig); } catch {} }
+  }
   function get(id) {
     const timer = store.getTimer(id);
     if (!timer) throw problem('规则不存在', 404);
@@ -291,15 +303,74 @@ export function createWorkstationAutomations({ store, tracking, listSessions, se
         return { status: 'done' };
       }
       helpers.markSubmitting('script-' + event.id);
-      const result = await new Promise((resolve, reject) => {
+      if (closed) {
+        const error = '服务正在关闭，脚本未启动，结果待核实';
+        store.db.prepare("UPDATE timer_checks SET dispatch_status='unknown',error=? WHERE event_id=? AND status='enqueued'").run(error, event.id);
+        return { status: 'unknown', error };
+      }
+      const runResult = await new Promise((resolve, reject) => {
+        let settled = false;
+        let timedOut = false;
+        let abortedByClose = false;
+        let timeoutTimer = null;
+        let killTimer = null;
         const child = spawn(executable, [], {
-          cwd: path.dirname(executable), stdio: 'ignore', env: { HOME: process.env.HOME, PATH: process.env.PATH, LANG: process.env.LANG || 'C.UTF-8' },
+          cwd: path.dirname(executable),
+          detached: true,
+          stdio: 'ignore',
+          env: { HOME: process.env.HOME, PATH: process.env.PATH, LANG: process.env.LANG || 'C.UTF-8' },
         });
-        child.once('error', () => reject(new Error('无法启动 Bot 脚本，请检查安装和权限')));
-        child.once('close', (code) => resolve(code));
+        const stopChild = (reason) => {
+          if (reason === 'timeout') timedOut = true;
+          else if (reason === 'close') abortedByClose = true;
+          terminateScriptGroup(child, 'SIGTERM');
+          if (!killTimer) {
+            killTimer = setTimeout(() => {
+              killTimer = null;
+              terminateScriptGroup(child, 'SIGKILL');
+            }, Math.max(100, Number(scriptKillGraceMs) || DEFAULT_SCRIPT_KILL_GRACE_MS));
+          }
+        };
+        const handle = { stop: () => stopChild('close') };
+        activeScripts.add(handle);
+        const cleanup = () => {
+          activeScripts.delete(handle);
+          if (timeoutTimer) { clearTimeout(timeoutTimer); timeoutTimer = null; }
+          if (killTimer) { clearTimeout(killTimer); killTimer = null; }
+        };
+        const boundedTimeout = Number(scriptTimeoutMs);
+        if (Number.isFinite(boundedTimeout) && boundedTimeout > 0) {
+          timeoutTimer = setTimeout(() => {
+            timeoutTimer = null;
+            stopChild('timeout');
+          }, boundedTimeout);
+        }
+        child.once('error', () => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          reject(new Error('无法启动 Bot 脚本，请检查安装和权限'));
+        });
+        child.once('close', (code) => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          resolve({ code, timedOut, abortedByClose });
+        });
       });
-      const status = result === 0 ? 'done' : result === 3 ? 'skipped' : result === null || result === 4 ? 'unknown' : 'failed';
-      const error = status === 'failed' ? '脚本执行失败，退出码 ' + result : status === 'unknown' ? '脚本结果待核实，请检查投递回执' : null;
+      const result = runResult.code;
+      const status = runResult.timedOut || runResult.abortedByClose
+        ? 'unknown'
+        : result === 0 ? 'done' : result === 3 ? 'skipped' : result === null || result === 4 ? 'unknown' : 'failed';
+      const error = runResult.timedOut
+        ? `脚本执行超时（>${Math.max(1, Math.round(Number(scriptTimeoutMs) / 1000))}s），结果待核实，请检查投递回执`
+        : runResult.abortedByClose
+          ? '服务重启中断了脚本执行，结果待核实，请检查投递回执'
+          : status === 'failed'
+            ? '脚本执行失败，退出码 ' + result
+            : status === 'unknown'
+              ? '脚本结果待核实，请检查投递回执'
+              : null;
       store.db.prepare('UPDATE timer_checks SET dispatch_status=?,error=? WHERE event_id=? AND status=\'enqueued\'').run(status, error, event.id);
       return { status: status === 'skipped' ? 'done' : status, error };
     }
@@ -479,5 +550,9 @@ export function createWorkstationAutomations({ store, tracking, listSessions, se
         return result;
       }).finally(() => manual.delete(key)));
       return manual.get(key);
+    },
+    close() {
+      closed = true;
+      for (const handle of [...activeScripts]) handle.stop();
     } };
 }

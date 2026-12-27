@@ -284,3 +284,62 @@ test('createSessionLeadRunner uses private per-run mkdtemp by default and reject
   assert.equal(observedDirMode, 0o700);
   await assert.rejects(fs.access(path.dirname(observedBriefPath)), /ENOENT/);
 });
+
+test('createSessionLeadRunner defers on waitingForInput/question and rejects timeout with non-JSON commentary', async () => {
+  let sendCalls = 0;
+  const waitingRunner = createSessionLeadRunner({
+    connection: { url: 'https://127.0.0.1:4310' },
+    sessionName: 'quant-lead',
+    request: async () => ({
+      sessions: [{
+        name: 'quant-lead',
+        status: 'done',
+        executionState: 'waitingForInput',
+        hasRunningProcess: false,
+        agent: { kind: 'agy', id: 'agy-q', question: { id: 'q1', prompt: 'Proceed?' } },
+      }],
+    }),
+    rpc: async (_c, msg) => {
+      if (msg.type === 'sendSessionMessage') sendCalls += 1;
+      return {};
+    },
+  });
+  await assert.rejects(
+    waitingRunner.runTurn({ prompt: 'scheduled check', timeoutMs: 10_000 }),
+    (err) => err?.defer === true,
+  );
+  assert.equal(sendCalls, 0, 'waitingForInput session must defer without injecting prompt + Enter');
+
+  // Preliminary non-JSON commentary before timeout under expectJson=true must throw timeout (not return structured: null)
+  let clock = 1_000;
+  let sent = false;
+  const timeoutRunner = createSessionLeadRunner({
+    connection: { url: 'https://127.0.0.1:4310' },
+    sessionName: 'quant-lead',
+    initialWaitMs: 0,
+    pollIntervalMs: 5_000,
+    now: () => clock,
+    sleep: async (ms) => { clock += ms; },
+    request: async () => ({
+      sessions: [{ name: 'quant-lead', status: sent ? 'working' : 'done', executionState: sent ? 'working' : 'idle', agent: { kind: 'agy', id: 'agy-t' } }],
+    }),
+    rpc: async (_c, msg) => {
+      if (msg.type === 'sendSessionMessage') { sent = true; return { submissionStatus: 'submitted' }; }
+      return {
+        thread: {
+          id: 'agy-t',
+          turns: sent
+            ? [
+              { id: 't0', status: 'completed', items: [{ type: 'agentMessage', text: 'old' }] },
+              { id: 't1', status: 'inProgress', items: [{ type: 'agentMessage', text: '我先查看一下简报…' }] },
+            ]
+            : [{ id: 't0', status: 'completed', items: [{ type: 'agentMessage', text: 'old' }] }],
+        },
+      };
+    },
+  });
+  await assert.rejects(
+    timeoutRunner.runTurn({ prompt: 'check', timeoutMs: 10_000, expectJson: true }),
+    /回复超时/,
+  );
+});

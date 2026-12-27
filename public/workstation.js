@@ -1727,20 +1727,26 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
       }));
     }
 
+    let bbFileSeq = 0;
+    let bbTreeSeq = 0;
+
     async function loadBlackboardFile(bbId, docPath) {
       if (!bbId || !docPath) return;
+      const seq = ++bbFileSeq;
       activeBbDocPath = docPath;
       bbFileLoading = true;
       paintBbWorkspace();
       try {
         const data = await request('/api/blackboards/' + encodeURIComponent(bbId) + '/file?path=' + encodeURIComponent(docPath));
-        if (currentRevision !== revision || !view.isConnected || selectedBbId !== bbId || activeBbDocPath !== docPath) return;
+        if (seq !== bbFileSeq || currentRevision !== revision || !view.isConnected || selectedBbId !== bbId || activeBbDocPath !== docPath) return;
         activeBbFile = data;
       } catch (err) {
+        if (seq !== bbFileSeq) return;
         if (selectedBbId === bbId && activeBbDocPath === docPath) {
           activeBbFile = { error: err.message || '读取文档失败', path: docPath };
         }
       } finally {
+        if (seq !== bbFileSeq) return;
         bbFileLoading = false;
         if (currentRevision === revision && view.isConnected) {
           paintBbReviewPanel();
@@ -1751,11 +1757,12 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
 
     async function loadBlackboardTree(bbId, { keepDoc = false } = {}) {
       if (!bbId) return;
+      const seq = ++bbTreeSeq;
       bbTreeLoading = true;
       paintBlackboards();
       try {
         const data = await request('/api/blackboards/' + encodeURIComponent(bbId));
-        if (currentRevision !== revision || !view.isConnected || selectedBbId !== bbId) return;
+        if (seq !== bbTreeSeq || currentRevision !== revision || !view.isConnected || selectedBbId !== bbId) return;
         activeBbTree = data;
         const files = data.files || [];
         const hasCurrent = keepDoc && activeBbDocPath && files.some(f => f.path === activeBbDocPath);
@@ -1770,8 +1777,9 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
           paintBbWorkspace();
         }
       } catch (err) {
+        if (seq !== bbTreeSeq) return;
         bbTreeLoading = false;
-        if (selectedBbId === bbId) {
+        if (selectedBbId === bbId && currentRevision === revision && view.isConnected) {
           activeBbTree = { error: err.message || '读取项目黑板失败' };
           paintBlackboards();
         }
@@ -1992,9 +2000,17 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
           const delNote = el('button', '删除', 'ws-page-delete-btn');
           delNote.type = 'button';
           delNote.onclick = async () => {
-            if (!window.confirm('确认删除此条黑板批注？')) return;
-            await request(`/api/blackboards/${encodeURIComponent(selectedBbId)}/notes/${encodeURIComponent(n.id)}`, 'DELETE');
-            await loadBlackboardTree(selectedBbId, { keepDoc: true });
+            const bbId = selectedBbId;
+            if (!bbId || delNote.disabled || !window.confirm('确认删除此条黑板批注？')) return;
+            delNote.disabled = true;
+            try {
+              await request(`/api/blackboards/${encodeURIComponent(bbId)}/notes/${encodeURIComponent(n.id)}`, 'DELETE');
+              if (selectedBbId === bbId) await loadBlackboardTree(bbId, { keepDoc: true });
+            } catch (err) {
+              alert(err.message || '删除批注失败');
+            } finally {
+              delNote.disabled = false;
+            }
           };
           noteActs.append(dispatchNoteBtn, delNote);
           head.append(badges, noteActs);
@@ -2090,15 +2106,22 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
         const removeBtn = el('button', '移除挂载', 'ws-page-delete-btn');
         removeBtn.type = 'button';
         removeBtn.onclick = async () => {
-          if (!window.confirm(`确认从 Codeck 移除项目黑板「${currentBb.name}」？（仅移除挂载配置，绝不会删除你本地目录里的任何文件）`)) return;
-          await request('/api/blackboards/' + encodeURIComponent(currentBb.id), 'DELETE');
-          selectedBbId = '';
-          activeBbTree = null;
-          activeBbDocPath = '';
-          activeBbFile = null;
-          showBbReview = false;
-          paintBbReviewPanel();
-          await loadBlackboards();
+          if (removeBtn.disabled || !window.confirm(`确认从 Codeck 移除项目黑板「${currentBb.name}」？（仅移除挂载配置，绝不会删除你本地目录里的任何文件）`)) return;
+          removeBtn.disabled = true;
+          try {
+            await request('/api/blackboards/' + encodeURIComponent(currentBb.id), 'DELETE');
+            selectedBbId = '';
+            activeBbTree = null;
+            activeBbDocPath = '';
+            activeBbFile = null;
+            showBbReview = false;
+            paintBbReviewPanel();
+            await loadBlackboards();
+          } catch (err) {
+            alert(err.message || '移除黑板失败');
+          } finally {
+            removeBtn.disabled = false;
+          }
         };
         acts.append(siteLink, copyLlmsBtn, copyAnchorBtn, reviewBtn, removeBtn);
         bar.append(info, acts);

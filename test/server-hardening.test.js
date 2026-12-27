@@ -227,6 +227,32 @@ test('isolated HTTPS server resists malformed WS upgrade, honors webAuthEnabled 
   });
   assert.equal(submitOk.status, 201);
   assert.equal(JSON.parse(submitOk.body).ok, true);
+
+  // 6. Nightly-review API sets Cache-Control: private, no-store, and uploads stay isolated inside CODECK_DATA_DIR/uploads
+  const nrRes = await httpsRequest(port, '/api/nightly-reviews', {
+    headers: { Authorization: `Bearer ${ownerToken}` },
+  });
+  assert.equal(nrRes.status, 200);
+  assert.equal(nrRes.headers['cache-control'], 'private, no-store');
+
+  const uploadBody = Buffer.from('isolated-upload-check');
+  const upRes = await httpsRequest(port, '/api/uploads/files?name=iso-check.txt', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${ownerToken}`,
+      'Content-Type': 'application/octet-stream',
+      'Content-Length': String(uploadBody.length),
+    },
+    body: uploadBody,
+  });
+  assert.equal(upRes.status, 201);
+  const uploadedPath = JSON.parse(upRes.body).path;
+  assert.ok(uploadedPath.startsWith(fs.realpathSync(path.join(dir, 'uploads'))), 'uploads must stay isolated inside CODECK_DATA_DIR/uploads');
+  const dlRes = await httpsRequest(port, `/api/download?path=${encodeURIComponent(uploadedPath)}`, {
+    headers: { Authorization: `Bearer ${ownerToken}` },
+  });
+  assert.equal(dlRes.status, 200);
+  assert.equal(dlRes.body, 'isolated-upload-check');
 });
 
 test('CODECK_WEB_AUTH=1: pageAuth redirects only GET HTML navigations and returns 401 JSON for fetches and mutations', { timeout: 20_000 }, async t => {
@@ -278,11 +304,16 @@ test('CODECK_WEB_AUTH=1: pageAuth redirects only GET HTML navigations and return
     assert.equal(htmlNav.headers.location, `/login.html?next=${encodeURIComponent(navPath)}`);
   }
 
-  // 2. Non-navigation JSON data endpoints return 401 JSON (never 302 login HTML)
-  for (const dataPath of ['/blackboards/demo/data/tree', '/blackboards/demo/data/list', '/blackboards/demo/data/sessions', '/pages/demo/comments']) {
-    const res = await httpsRequest(port, dataPath, {
-      headers: { Accept: '*/*', 'Sec-Fetch-Mode': 'cors' },
-    });
+  // 2. Non-navigation JSON data endpoints and iframe content routes return 401 JSON (never 302 login HTML trapped by X-Frame-Options: DENY)
+  for (const [dataPath, extraHeaders] of [
+    ['/blackboards/demo/data/tree', { Accept: '*/*', 'Sec-Fetch-Mode': 'cors' }],
+    ['/blackboards/demo/data/list', { Accept: '*/*', 'Sec-Fetch-Mode': 'cors' }],
+    ['/blackboards/demo/data/sessions', { Accept: '*/*', 'Sec-Fetch-Mode': 'cors' }],
+    ['/pages/demo/comments', { Accept: '*/*', 'Sec-Fetch-Mode': 'cors' }],
+    ['/blackboards/demo/content?path=README.md&site=1', { Accept: 'text/html', 'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-Dest': 'iframe' }],
+    ['/pages/demo/content', { Accept: 'text/html', 'Sec-Fetch-Mode': 'nested-navigate', 'Sec-Fetch-Dest': 'iframe' }],
+  ]) {
+    const res = await httpsRequest(port, dataPath, { headers: extraHeaders });
     assert.equal(res.status, 401, `${dataPath} must return 401 JSON without cookie`);
     assert.match(res.headers['content-type'] || '', /application\/json/);
     assert.ok(JSON.parse(res.body).error);

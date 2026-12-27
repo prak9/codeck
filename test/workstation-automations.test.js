@@ -465,3 +465,113 @@ test('automations persist fallbackProviders and urgent across create/update and 
   assert.doesNotMatch(boundLate.error || '', /等待核实原执行身份/);
   overloaded = false;
 });
+
+test('hanging Bot automation script is terminated on scriptTimeoutMs and on close(), and lease renewal is bounded', { timeout: 10_000 }, async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'codeck-script-timeout-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const store = new AlwaysOnStore(path.join(dir, 'super-agent.db'));
+  const tracking = new WorkstationStore(store.db);
+  t.after(() => store.close());
+
+  const nowTs = Date.parse('2026-12-27T08:00:00Z');
+  const bot = tracking.createBot({
+    name: '挂起脚本测试 Bot',
+    purpose: '验证脚本超时保护',
+    target: { session: 'lead', createdAt: 100, provider: 'codex', threadId: 't-script' },
+  });
+  tracking.bindTelegram(bot.id, { id: 'tg-1', username: 'testbot' });
+  const scriptDir = path.join(dir, 'scripts');
+  const botScriptDir = path.join(scriptDir, bot.id);
+  await fs.mkdir(botScriptDir, { recursive: true });
+  const hangScript = path.join(botScriptDir, 'hang-job');
+  await fs.writeFile(hangScript, '#!/usr/bin/env bash\ntrap "" TERM\nsleep 30 &\nwait\n', { mode: 0o700 });
+
+  const service = createWorkstationAutomations({
+    store,
+    tracking,
+    scriptDirectory: scriptDir,
+    scriptTimeoutMs: 180,
+    scriptKillGraceMs: 150,
+    now: () => nowTs,
+    listSessions: async () => [{ name: 'lead', createdAt: 100, cwd: dir, agent: { kind: 'codex', id: 't-script', cwd: dir } }],
+    send: async () => ({}),
+    wake: () => {},
+  });
+  const runtime = createAlwaysOnRuntime({
+    store,
+    now: () => nowTs,
+    leaseMs: 600,
+    maxScriptLeaseMs: 1_000,
+    handleScope: service.dispatch,
+  });
+  t.after(() => { service.close(); runtime.close(); });
+
+  const rule = await service.create({
+    reason: '定时挂起脚本',
+    sessionName: 'lead',
+    botId: bot.id,
+    channelId: 'tg-1',
+    script: 'hang-job',
+    dueAt: nowTs + 1000,
+  });
+  await service.runNow(rule.id, 'hang-1');
+  const started = Date.now();
+  await runtime.drainScope(rule.scopeKey);
+  assert.ok(Date.now() - started < 4_000, 'hanging SIGTERM-ignoring script must be terminated by scriptTimeoutMs + SIGKILL');
+  const run = service.runs(rule.id)[0];
+  assert.equal(run.dispatchStatus, 'unknown');
+  assert.match(run.error || '', /脚本执行超时/);
+
+  // close() aborts an in-flight script promptly without stalling shutdown
+  const closeService = createWorkstationAutomations({
+    store,
+    tracking,
+    scriptDirectory: scriptDir,
+    scriptTimeoutMs: 30_000,
+    scriptKillGraceMs: 150,
+    now: () => nowTs + 10_000,
+    listSessions: async () => [],
+    send: async () => ({}),
+    wake: () => {},
+  });
+  const closeRuntime = createAlwaysOnRuntime({
+    store,
+    now: () => nowTs + 10_000,
+    handleScope: closeService.dispatch,
+  });
+  t.after(() => closeRuntime.close());
+  await closeService.runNow(rule.id, 'hang-2');
+  const drainP = closeRuntime.drainScope(rule.scopeKey);
+  setTimeout(() => closeService.close(), 120);
+  const closeStart = Date.now();
+  await drainP;
+  assert.ok(Date.now() - closeStart < 4_000, 'close() must terminate active script process group');
+  assert.match(closeService.runs(rule.id)[0].error || '', /服务重启中断/);
+
+  // maxScriptLeaseMs stops renewing lease once elapsed clock crosses bound
+  let leaseClock = nowTs + 50_000;
+  let releaseHandler;
+  const boundRuntime = createAlwaysOnRuntime({
+    store,
+    now: () => leaseClock,
+    leaseMs: 30,
+    maxScriptLeaseMs: 40,
+    handleScope: async () => new Promise((resolve) => { releaseHandler = resolve; }),
+  });
+  t.after(() => boundRuntime.close());
+  const { event: leaseEvt } = store.enqueueEvent({
+    scopeKey: 'workstation:lease-cap',
+    source: 'timer',
+    payload: { workstation: { script: 'hang-job' } },
+    now: leaseClock,
+  });
+  const leaseDrain = boundRuntime.drainScope('workstation:lease-cap');
+  await new Promise((r) => setTimeout(r, 25));
+  leaseClock += 60; // Exceeds maxScriptLeaseMs (40ms) -> renew interval must stop updating lease_until
+  const beforeCap = store.db.prepare('SELECT lease_until FROM events WHERE id=?').get(leaseEvt.id).lease_until;
+  await new Promise((r) => setTimeout(r, 35));
+  const afterCap = store.db.prepare('SELECT lease_until FROM events WHERE id=?').get(leaseEvt.id).lease_until;
+  assert.equal(afterCap, beforeCap, 'lease_until must stop renewing once maxScriptLeaseMs elapses');
+  releaseHandler({ status: 'done' });
+  await leaseDrain;
+});

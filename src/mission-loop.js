@@ -1,13 +1,11 @@
 import crypto from 'node:crypto';
-import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { promisify } from 'node:util';
 import { COUNCIL_PROVIDER_IDS, getProviderAdapter, isCouncilProvider } from './provider-registry.js';
-
-const exec = promisify(execFile);
+import { execWithTimeout, summarizeStderrTail } from './spawn-exec.js';
 
 const VALID_MISSION_ID = /^mission-[a-z0-9-]+$/i;
+const VALID_PAGE_FOLDER = /^[\p{L}\p{N}][\p{L}\p{N}_-]{0,63}$/u;
 const MAX_TEXT_CHARS = 32_000;
 const MAX_OUTPUT_CHARS = 60_000;
 const DEFAULT_TIMEOUT_MS = 300_000;
@@ -61,8 +59,11 @@ export function sanitizePlainSummary(value, maxLen = 220) {
 }
 
 export function classifyExecutionFailure(error) {
+  if (error?.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' || error?.name === 'AbortError') {
+    return 'runtime_error';
+  }
   const msg = String(error?.message || error || '');
-  if (error?.killed || error?.signal === 'SIGTERM' || error?.signal === 'SIGKILL' || error?.code === 'ETIMEDOUT' || /timed?\s*out|超时/iu.test(msg)) {
+  if (error?.timedOut === true || error?.killed === true || error?.signal === 'SIGTERM' || error?.signal === 'SIGKILL' || error?.code === 'ETIMEDOUT' || /timed?\s*out|超时/iu.test(msg)) {
     return 'timeout';
   }
   if (/JSON|parse|结构化/iu.test(msg)) return 'parse_error';
@@ -83,14 +84,13 @@ export function formatExecutionError(error, { role = 'worker', provider = '', ti
   }
   const stderr = String(error?.stderr || '').trim();
   const rawMsg = String(error?.message || error || '未知执行错误').trim();
-  // Strip verbose CLI command lines (e.g. "Command failed: agy --dangerously-skip-permissions ... -p <4000-char prompt>")
-  let detail = '';
-  if (/^Command failed:/u.test(rawMsg)) {
-    const stderrLines = stderr.split('\n').map((l) => l.trim()).filter(Boolean);
-    const meaningfulStderr = stderrLines.filter((l) => !/^Command failed:/u.test(l)).slice(-2).join('；');
-    detail = meaningfulStderr || (error?.code ? `子进程异常退出（退出码 ${error.code}）` : '子进程异常终止');
-  } else {
-    detail = rawMsg.split('\n')[0].trim();
+  let detail = stderr ? summarizeStderrTail(stderr, 240) : '';
+  if (!detail) {
+    if (/^Command failed:/u.test(rawMsg)) {
+      detail = error?.code != null ? `子进程异常退出（退出码 ${error.code}）` : '子进程异常终止';
+    } else {
+      detail = rawMsg.split('\n')[0].trim();
+    }
   }
   return `${roleLabel}${providerTag}执行失败：${clipText(sanitizePlainSummary(detail, 240) || '子进程异常终止', 240)}`;
 }
@@ -214,9 +214,9 @@ export async function defaultProviderRunner({
   let stdout = '';
   let stderr = '';
   try {
-    const out = await exec(spec.command, spec.args, {
+    const out = await execWithTimeout(spec.command, spec.args, {
       cwd: cwd || process.cwd(),
-      timeout: timeoutMs,
+      timeoutMs,
       maxBuffer: 8 * 1024 * 1024,
       env: { ...process.env, ...spec.env, ...env },
     });
@@ -227,6 +227,7 @@ export async function defaultProviderRunner({
     wrapped.formatted = true;
     wrapped.cause = error;
     wrapped.failureClass = classifyExecutionFailure(error);
+    wrapped.timedOut = Boolean(error?.timedOut);
     wrapped.killed = Boolean(error?.killed);
     wrapped.signal = error?.signal || null;
     wrapped.code = error?.code ?? null;
@@ -772,6 +773,10 @@ export function createMissionLoop({
     if (!ESCALATION_POLICIES.includes(effectivePolicy)) {
       throw missionError(400, `不支持的升级策略：${effectivePolicy}`);
     }
+    const effectiveFolder = String(folder || 'missions').trim();
+    if (!VALID_PAGE_FOLDER.test(effectiveFolder)) {
+      throw missionError(400, `无效的 Pages 文件夹名：${effectiveFolder}（仅支持字母、数字、下划线和短横线，最长 64 字符）`);
+    }
     const boundedRounds = Math.min(MAX_REVIEW_ROUNDS, Math.max(0, Number.isFinite(Number(maxReviewRounds)) ? Math.floor(Number(maxReviewRounds)) : 2));
     const clampTimeout = (v, fallback) => Math.min(MAX_TIMEOUT_MS, Math.max(1_000, Number(v) || fallback));
     const boundedTimeout = clampTimeout(timeoutMs, DEFAULT_TIMEOUT_MS);
@@ -799,10 +804,22 @@ export function createMissionLoop({
       allowHomogeneousCritic,
     });
 
+    const inheritBotModel = (explicitModel, explicitProvider, effectiveProvider, botProvider, botModel) => {
+      const cleanExplicit = String(explicitModel || '').trim();
+      if (cleanExplicit) return cleanExplicit;
+      const cleanBotModel = String(botModel || '').trim();
+      if (!cleanBotModel) return '';
+      const cleanBotProvider = String(botProvider || '').trim();
+      if (explicitProvider && (!cleanBotProvider || cleanBotProvider !== effectiveProvider)) return '';
+      if (cleanBotProvider && effectiveProvider && cleanBotProvider !== effectiveProvider) return '';
+      return cleanBotModel;
+    };
     const models = {
-      lead: String(leadModel || botMission.leadModel || '').trim(),
-      worker: String(workerModel || botMission.workerModel || '').trim(),
-      critic: String(criticModel || botMission.criticModel || '').trim(),
+      lead: inheritBotModel(leadModel, leadProvider, providers.lead, botMission.leadProvider, botMission.leadModel),
+      worker: inheritBotModel(workerModel, workerProvider, providers.worker, botMission.workerProvider, botMission.workerModel),
+      critic: providers.critic
+        ? inheritBotModel(criticModel, hasExplicitCritic ? normalizedCritic : '', providers.critic, botMission.criticProvider, botMission.criticModel)
+        : '',
     };
     const startedMs = now();
     const id = `mission-${new Date(startedMs).toISOString().replace(/[-:.TZ]/g, '').slice(0, 14)}-${crypto.randomUUID().slice(0, 6)}`;
@@ -1020,14 +1037,20 @@ export function createMissionLoop({
         workerEntry.model = wRes?.model || null;
         workerEntry.durationMs = Math.max(0, now() - workerStart);
         workerEntry.rawExcerpt = clipText(wOutput, 1600);
-        workerEntry.parsed = wRes?.structured || extractStructuredJson(wOutput) || {
-          status: 'completed',
-          claimedVerdict: 'DIES',
-          summary: clipText(wOutput, 400),
-          artifacts: [],
-          touchedFiles: [],
-          verificationOutput: clipText(wOutput, 1600),
-        };
+        const parsedWorker = wRes?.structured || extractStructuredJson(wOutput);
+        if (!parsedWorker) {
+          workerEntry.parseError = true;
+          workerEntry.status = 'parse_error';
+          workerEntry.error = `沙盒研究员（${workerEntry.realizedProvider}）未返回合法结构化结果 JSON`;
+          record.providers.worker.realized = workerEntry.realizedProvider;
+          record.providers.worker.model = workerEntry.model;
+          record.rounds.push({ round, worker: workerEntry, critic: null });
+          record.failureClass = 'parse_error';
+          record.outcome = 'HARD_BLOCKER';
+          record.summary = `第 ${round} 轮${workerEntry.error}`;
+          return finalizeRecord();
+        }
+        workerEntry.parsed = parsedWorker;
         workerEntry.status = String(workerEntry.parsed.status || 'completed');
         record.providers.worker.realized = workerEntry.realizedProvider;
         record.providers.worker.model = workerEntry.model;
@@ -1289,7 +1312,7 @@ export function createMissionLoop({
         const pagePayload = {
           title: `[${record.outcome}] ${record.title}`,
           layout: 'markdown',
-          folder: folder || 'missions',
+          folder: effectiveFolder,
           markdown: record.markdown,
           source: { key: `mission:${record.id}` },
         };

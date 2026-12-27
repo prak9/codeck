@@ -259,3 +259,35 @@ test('resolveDownloadPath and saveUploadStream block symlink escapes outside upl
     fs.rmSync(outside, { recursive: true, force: true });
   }
 });
+
+test('resolveDownloadPath accepts canonical paths returned by saveUploadStream when uploadRoot traverses a symlink', async () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'codeck-upload-symroot-'));
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'codeck-upload-symout-'));
+  try {
+    const realState = path.join(base, 'real-state');
+    const realUploads = path.join(realState, 'uploads');
+    fs.mkdirSync(realUploads, { recursive: true });
+    const symlinkState = path.join(base, 'dot-codeck');
+    fs.symlinkSync(realState, symlinkState);
+    const linkedUploadRoot = path.join(symlinkState, 'uploads');
+
+    const savedPath = await saveUploadStream(Readable.from([Buffer.from('hello-symlink-root')]), {
+      root: linkedUploadRoot,
+      fileName: 'report.txt',
+    });
+    assert.ok(savedPath.startsWith(fs.realpathSync(realUploads)));
+    const resolvedFromCanonical = resolveDownloadPath(savedPath, linkedUploadRoot);
+    assert.equal(resolvedFromCanonical, savedPath);
+    const resolvedFromAlias = resolveDownloadPath(path.join(linkedUploadRoot, 'report.txt'), linkedUploadRoot);
+    assert.equal(resolvedFromAlias, savedPath);
+
+    const secret = path.join(outside, 'secret.txt');
+    fs.writeFileSync(secret, 'no-escape');
+    fs.symlinkSync(secret, path.join(realUploads, 'escape.txt'));
+    assert.throws(() => resolveDownloadPath(path.join(realUploads, 'escape.txt'), linkedUploadRoot), /非法下载路径/);
+    assert.throws(() => resolveDownloadPath(secret, linkedUploadRoot), /非法下载路径/);
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+    fs.rmSync(outside, { recursive: true, force: true });
+  }
+});

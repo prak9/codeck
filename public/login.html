@@ -114,7 +114,7 @@
         const body = await response.json().catch(() => ({}));
         if (response.status === 429) throw new Error(body.error || '尝试次数过多，请稍后再试');
         if (!response.ok) throw new Error(body.error || '登录失败，请重试');
-        localStorage.setItem('codeck-token', token);
+        try { localStorage.setItem('codeck-token', token); } catch {}
         location.replace(body.next || '/');
       } catch (reason) {
         error.textContent = reason.message || '登录失败，请重试';

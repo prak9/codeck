@@ -1,13 +1,11 @@
 import crypto from 'node:crypto';
-import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { promisify } from 'node:util';
 import { extractLocalImageRefs, renderMarkdownDocument } from './page-markdown.js';
 import { COUNCIL_PROVIDER_IDS, getProviderAdapter, isCouncilProvider } from './provider-registry.js';
 import { buildSiteFrameBridgeScript, renderBlackboardIndexHtml, renderBlackboardSiteHtml } from './blackboard-site.js';
+import { execWithTimeout } from './spawn-exec.js';
 
-const execFileAsync = promisify(execFile);
 const defaultReportCss = await fs.readFile(new URL('./page-report.css', import.meta.url), 'utf8');
 
 const VALID_BB_ID = /^bb-[a-z0-9][a-z0-9-]{0,60}$/i;
@@ -462,9 +460,9 @@ async function inlineLocalMarkdownImages(markdown, fileAbsPath, realRoot) {
 }
 
 async function defaultExec(cmd, args, { cwd, timeoutMs = DEFAULT_REVIEW_TIMEOUT_MS, env = {} } = {}) {
-  const { stdout, stderr } = await execFileAsync(cmd, args, {
+  const { stdout, stderr } = await execWithTimeout(cmd, args, {
     cwd,
-    timeout: timeoutMs,
+    timeoutMs,
     maxBuffer: 8 * 1024 * 1024,
     env: { ...process.env, ...env },
   });

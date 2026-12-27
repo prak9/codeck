@@ -182,7 +182,9 @@ export function createWorkfiles(directory, { uploadRoot } = {}) {
     let files; try { files = await fs.readdir(directory); } catch (error) { if (error.code === 'ENOENT') return []; throw error; }
     const entries = [];
     for (const file of files) if (/^[a-f\d]{64}\.json$/u.test(file)) {
-      const value = JSON.parse(await fs.readFile(path.join(directory, file), 'utf8'));
+      let value;
+      try { value = JSON.parse(await fs.readFile(path.join(directory, file), 'utf8')); }
+      catch (error) { if (error.code === 'ENOENT') continue; throw error; }
       if (value.session.name === name) entries.push({ identity: file.slice(0, -5), at: value.items[0]?.updatedAt, session: value.session });
     }
     return entries.sort((a, b) => (b.at || '').localeCompare(a.at || ''));

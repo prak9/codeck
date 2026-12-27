@@ -41,9 +41,9 @@ export function bindTerminalRecovery(socket, reconnect, {
   };
   const recover = () => { eligible = true; wake(); };
   const close = event => {
-    if (event.code === 1006 || event.code === 4000
+    if (event.code === 1006 || event.code === 1001 || event.code === 4000
       || (event.code === 1011 && event.reason?.startsWith('终端显示同步超时'))) {
-      if (!opened && event.code === 1006 && currentAttempt >= maxAttempts) {
+      if (!opened && (event.code === 1006 || event.code === 1001) && currentAttempt >= maxAttempts) {
         exhausted = true;
         eligible = false;
         clear();

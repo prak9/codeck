@@ -1,3 +1,7 @@
+import fs from 'node:fs/promises';
+import { constants as fsConstants } from 'node:fs';
+import path from 'node:path';
+
 const DEFAULT_AGY_PROXY_URL = 'http://127.0.0.1:7890';
 const AGY_PROXY_ENV_KEYS = ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy'];
 
@@ -71,7 +75,7 @@ const PROVIDER_ADAPTERS = Object.freeze({
     councilExecSpec(prompt, cwd) {
       return {
         command: 'codex',
-        args: ['exec', '--skip-git-repo-check', ...(cwd ? ['-C', cwd] : []), prompt],
+        args: ['exec', '--skip-git-repo-check', '--ephemeral', '-s', 'read-only', ...(cwd ? ['-C', cwd] : []), prompt],
         env: {},
       };
     },
@@ -314,4 +318,27 @@ export function listProviderAdapters({ agentOnly = false, dispatchOnly = false, 
       return true;
     })
     .map(describeProviderAdapter);
+}
+
+export async function isProviderBinaryAvailable(provider, env = process.env) {
+  if (provider === 'shell') return true;
+  const adapter = getProviderAdapter(provider);
+  const bin = String(adapter?.binary || '').trim();
+  if (!bin) return false;
+  const isExecutableFile = async (candidate) => {
+    try {
+      const stat = await fs.stat(candidate);
+      if (!stat.isFile()) return false;
+      await fs.access(candidate, fsConstants.X_OK);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  if (path.isAbsolute(bin)) return isExecutableFile(bin);
+  const dirs = String(env?.PATH || '').split(path.delimiter).filter(Boolean);
+  for (const dir of dirs) {
+    if (await isExecutableFile(path.join(dir, bin))) return true;
+  }
+  return false;
 }

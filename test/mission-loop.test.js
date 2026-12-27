@@ -978,4 +978,72 @@ test('MissionLoop supports disabling Critic cleanly, maps HARD_BLOCKER/unknown v
   assert.equal(inboxPayloads.length, 1);
   assert.match(inboxPayloads[0].summary, /候选通过验证/);
   assert.doesNotMatch(inboxPayloads[0].summary, /候选通过盲审|异构审稿|SKIPPED/);
+
+  // 8) Unparseable Worker output fails closed to parse_error / HARD_BLOCKER (never fabricates DIES)
+  const unparseableLoop = createMissionLoop({
+    directory: path.join(root, 'missions-unparseable'),
+    runner: async ({ role }) => {
+      if (role === 'lead') {
+        return { output: '```json\n{"action":"explore","topic":"bad_worker","hypothesis":"h","falsifier":"f","workerBrief":"w"}\n```' };
+      }
+      return { output: 'Proxy 502 Bad Gateway — no JSON returned' };
+    },
+  });
+  const unparseable = await unparseableLoop.run({
+    title: '不可解析 Worker 拦截',
+    objective: '确认 Worker 非 JSON 输出不会伪造 DIES',
+    leadProvider: 'agy',
+    workerProvider: 'agy',
+    skipCritic: true,
+  });
+  assert.equal(unparseable.outcome, 'HARD_BLOCKER');
+  assert.equal(unparseable.failureClass, 'parse_error');
+  assert.equal(unparseable.rounds[0].worker.parseError, true);
+
+  // 9) Invalid folder fails upfront before running Lead, and provider override does not inherit incompatible bot model
+  let leadCalls = 0;
+  const seenModels = [];
+  const modelBot = workstation.createBot({
+    name: '模型隔离主管',
+    purpose: '测试跨引擎模型隔离',
+    role: 'lead',
+    missionConfig: {
+      enabled: true,
+      leadProvider: 'agy',
+      workerProvider: 'codex',
+      workerModel: 'gpt-6-luna',
+      criticProvider: 'codex',
+      criticModel: 'gpt-6-luna',
+    },
+    target: { session: 'model-bot', createdAt: 1002, provider: 'agy', threadId: 'th-model' },
+  });
+  const modelLoop = createMissionLoop({
+    directory: path.join(root, 'missions-model'),
+    workstation,
+    runner: async ({ role, provider, model }) => {
+      seenModels.push({ role, provider, model });
+      if (role === 'lead') {
+        leadCalls += 1;
+        return { output: '```json\n{"action":"explore","topic":"m","hypothesis":"h","falsifier":"f","workerBrief":"w"}\n```' };
+      }
+      if (role === 'worker') {
+        return { output: '```json\n{"status":"completed","claimedVerdict":"DIES","summary":"done"}\n```' };
+      }
+      return { output: '```json\n{"verdict":"AGREE","summary":"ok"}\n```' };
+    },
+  });
+  await assert.rejects(
+    modelLoop.run({ title: '非法目录', objective: '提前拦截', folder: '../bad', botId: modelBot.id }),
+    /文件夹名/,
+  );
+  assert.equal(leadCalls, 0);
+  await modelLoop.run({
+    title: '跨引擎不继承旧模型',
+    objective: '覆盖 worker/critic provider',
+    botId: modelBot.id,
+    workerProvider: 'agy',
+    criticProvider: 'claude',
+  });
+  assert.equal(seenModels.find((m) => m.role === 'worker')?.model, '');
+  assert.equal(seenModels.find((m) => m.role === 'critic')?.model, '');
 });

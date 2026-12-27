@@ -73,8 +73,8 @@ import {
   resolveDownloadPath,
   saveUploadStream,
   startUploadCleanup,
-  uploadRoot,
 } from './uploads.js';
+import { isProviderBinaryAvailable } from './provider-registry.js';
 import { handoffSession } from './session-handoff.js';
 import { createNightlyReviewStore } from './nightly-review.js';
 
@@ -90,8 +90,9 @@ const app = express();
 const terminalHistoryLinks = createTerminalHistoryLinkReader();
 const sessionSnapshots = createSessionSnapshotLoader(listSessions);
 const dataDir = process.env.CODECK_DATA_DIR || path.join(os.homedir(), '.codeck');
+const serverUploadRoot = path.join(dataDir, 'uploads');
 const checkpoints = await createCheckpoints(path.join(dataDir, 'checkpoints.json'));
-const workfiles = createWorkfiles(path.join(dataDir, 'workfiles'), { uploadRoot });
+const workfiles = createWorkfiles(path.join(dataDir, 'workfiles'), { uploadRoot: serverUploadRoot });
 const pageStore = createPageStore(path.join(dataDir, 'pages'));
 const clipboardStore = createClipboardStore(path.join(dataDir, 'clipboards.json'));
 const blackboardStore = createBlackboardStore(path.join(dataDir, 'blackboards.json'));
@@ -286,9 +287,13 @@ mountWorkfiles(app, { store: workfiles, pages: pageStore, sessions: () => sessio
 function isHtmlPageNavigation(req) {
   if (req.method !== 'GET') return false;
   const pathname = String(req.originalUrl || req.path || '').split('?')[0];
-  if (/^\/blackboards\/[^/]+\/data(?:\/|$)/u.test(pathname) || /^\/pages\/[^/]+\/comments\/?$/u.test(pathname)) return false;
+  if (
+    /^\/blackboards\/[^/]+\/(?:data|content)(?:\/|$)/u.test(pathname)
+    || /^\/pages\/[^/]+\/(?:comments|content)(?:\/|$)/u.test(pathname)
+  ) return false;
+  if (req.get('sec-fetch-dest') === 'iframe') return false;
   const secFetchMode = req.get('sec-fetch-mode');
-  if (secFetchMode) return secFetchMode === 'navigate' || secFetchMode === 'nested-navigate';
+  if (secFetchMode) return secFetchMode === 'navigate';
   const accept = req.headers.accept || '';
   return accept.includes('text/html') && !accept.includes('application/json');
 }
@@ -546,6 +551,7 @@ app.post('/api/sessions/:name/handoff', ownerOnly, async (req, res, next) => {
       listSessions,
       createSession,
       killSession,
+      checkProviderAvailable: isProviderBinaryAvailable,
       checkpoints,
       workfiles,
       blackboards: blackboardStore,
@@ -639,7 +645,7 @@ app.post('/api/uploads/images', ownerOnly, async (req, res, next) => {
     req.setTimeout(180_000);
     const contentType = req.headers['content-type']?.split(';')[0].trim().toLowerCase();
     const session = await uploadWorkSession(req);
-    res.status(201).json(await uploadedFileResult(await saveUploadStream(req, { contentType: contentType || 'application/octet-stream' }), session, req.query.workTitle));
+    res.status(201).json(await uploadedFileResult(await saveUploadStream(req, { contentType: contentType || 'application/octet-stream', root: serverUploadRoot }), session, req.query.workTitle));
   } catch (error) { next(error); }
 });
 
@@ -649,14 +655,14 @@ app.post('/api/uploads/files', ownerOnly, async (req, res, next) => {
     const fileName = req.query.name || req.get('x-file-name') || 'upload';
     const relativePath = req.query.relativePath || req.get('x-relative-path') || '';
     const session = await uploadWorkSession(req);
-    res.status(201).json(await uploadedFileResult(await saveUploadStream(req, { fileName, relativePath }), session, req.query.workTitle));
+    res.status(201).json(await uploadedFileResult(await saveUploadStream(req, { fileName, relativePath, root: serverUploadRoot }), session, req.query.workTitle));
   } catch (error) { next(error); }
 });
 
 app.get('/api/download', ownerOnly, (req, res, next) => {
   try {
     res.set('Cache-Control', 'private, no-store');
-    const filePath = resolveDownloadPath(req.query.path, uploadRoot);
+    const filePath = resolveDownloadPath(req.query.path, serverUploadRoot);
     if (!fs.existsSync(filePath)) return res.status(404).json({ error: '文件不存在' });
     const stat = fs.statSync(filePath);
     if (!stat.isFile()) return res.status(400).json({ error: '只能下载文件' });
@@ -991,17 +997,22 @@ const nightlyReviewStore = createNightlyReviewStore({
   botSoulStore,
 });
 app.get('/api/nightly-reviews', ownerOnly, async (_req, res, next) => {
-  try { res.json({ reviews: await nightlyReviewStore.list() }); }
+  try {
+    res.set('Cache-Control', 'private, no-store');
+    res.json({ reviews: await nightlyReviewStore.list() });
+  }
   catch (error) { next(error); }
 });
 app.post('/api/nightly-reviews/run', ownerOnly, async (req, res, next) => {
   try {
+    res.set('Cache-Control', 'private, no-store');
     const { date, force } = req.body || {};
     res.status(201).json(await nightlyReviewStore.run({ date, force: force !== false }));
   } catch (error) { next(error); }
 });
 app.get('/api/nightly-reviews/:date', ownerOnly, async (req, res, next) => {
   try {
+    res.set('Cache-Control', 'private, no-store');
     const report = await nightlyReviewStore.get(req.params.date);
     if (!report) return res.status(404).json({ error: '未找到该日期的复盘提案' });
     res.json(report);
@@ -1009,6 +1020,7 @@ app.get('/api/nightly-reviews/:date', ownerOnly, async (req, res, next) => {
 });
 app.post('/api/nightly-reviews/:date/decisions', ownerOnly, async (req, res, next) => {
   try {
+    res.set('Cache-Control', 'private, no-store');
     const { id, status, applyToSoul, note } = req.body || {};
     res.json(await nightlyReviewStore.decide(req.params.date, id, status, {
       applyToSoul: Boolean(applyToSoul),
@@ -1031,6 +1043,7 @@ function stopBackgroundSchedulers() {
   telegram?.stop();
   sessionFeed.close();
   threadFeed.close();
+  workstationAutomations.close();
   alwaysOnRuntime.close();
 }
 
@@ -1219,7 +1232,7 @@ server.listen(port, host, () => {
   alwaysOnTimer.unref();
   checkpointTimer = setInterval(() => sessionSnapshotForAuth({ owner: true }).catch(error => console.error('Session checkpoints:', error.message)), 10_000);
   checkpointTimer.unref();
-  uploadCleanup = startUploadCleanup();
+  uploadCleanup = startUploadCleanup({ root: serverUploadRoot });
   nightlyReviewSchedule = nightlyReviewStore.startSchedule({ hour: 23, minute: 0 });
   console.log(`Codeck is running at https://${host}:${port}`);
   if (tls.generated) console.log('TLS: using the persistent self-signed certificate in ~/.codeck');

@@ -1459,28 +1459,53 @@ test('share-token connection (allowRawPtyWrite=false) attaches read-only tmux cl
     preferLatestClientSize: async () => true,
     clampViewport: (cols, rows) => [Math.max(20, cols), Math.max(6, rows)],
     scrollSession: async () => {},
-    submitTerminalInput: async (session, data) => { submitted.push({ session, data }); },
+    submitTerminalInput: async (session, data, opts) => { submitted.push({ session, data, keyName: opts?.keyName }); },
     createTerminal: (_session, _size, opts) => { createdOpts.push(opts); return terminal; },
   });
 
   assert.equal(createdOpts[0]?.readOnly, true, 'non-owner tmux attach MUST use read-only -r client');
-  // Send raw key, tmux prefix Ctrl-b, switch-client attempt, cursor key, and protocol reply
+  // Send raw key, tmux prefix Ctrl-b, switch-client attempt, SS3 cursor key, CSI modified cursor key, SGR mouse pointer, and protocol reply
   sendFrame(ws, { type: 'input', data: 'a' });
   await nextTurn();
   sendFrame(ws, { type: 'input', data: '\x02:run-shell id\r' });
   await nextTurn();
-  sendFrame(ws, { type: 'input', data: '\x1b[A' });
+  sendFrame(ws, { type: 'input', data: '\x1bOA' }); // SS3 Up -> pane-scoped send-keys Up
+  await nextTurn();
+  sendFrame(ws, { type: 'input', data: '\x1b[1;5C' }); // Ctrl+Right -> C-Right
+  await nextTurn();
+  sendFrame(ws, { type: 'input', data: '\x1b[<0;12;5M' }); // SGR pointer report must be dropped, never pasted!
   await nextTurn();
   sendFrame(ws, { type: 'input', data: '\x1b[?1;2c' }); // protocol reply dropped for non-owner
   await nextTurn();
 
   assert.deepEqual(terminal.writes, [], 'non-owner input must NEVER write raw bytes to tmux client PTY');
   assert.deepEqual(submitted, [
-    { session: 'shared-sess', data: 'a' },
-    { session: 'shared-sess', data: '\x02:run-shell id\r' },
-    { session: 'shared-sess', data: '\x1b[A' },
+    { session: 'shared-sess', data: 'a', keyName: undefined },
+    { session: 'shared-sess', data: '\x02:run-shell id\r', keyName: undefined },
+    { session: 'shared-sess', data: '\x1bOA', keyName: 'Up' },
+    { session: 'shared-sess', data: '\x1b[1;5C', keyName: 'C-Right' },
   ]);
   ws.close();
+
+  // Direct tmux submitTerminalInput({ keyName }) translates allowlisted keys via pane-scoped send-keys and rejects invalid names
+  const { submitTerminalInput } = await import('../src/tmux.js');
+  const tmuxCalls = [];
+  let loadedBuffers = 0;
+  await submitTerminalInput('shared-sess', '\x1bOA', {
+    keyName: 'Up',
+    loadBuffer: async () => { loadedBuffers += 1; },
+    execTmux: async (args) => {
+      tmuxCalls.push(args);
+      if (args[0] === 'display-message') return { stdout: 'shared-sess\t%9\n' };
+      return { stdout: '' };
+    },
+  });
+  assert.equal(loadedBuffers, 0, 'keyName path must never load/paste a tmux buffer');
+  assert.ok(tmuxCalls.some((args) => args.includes('send-keys') && args.includes('%9') && args.includes('Up')));
+  await assert.rejects(
+    submitTerminalInput('shared-sess', '', { keyName: 'Up; run-shell id' }),
+    /无效的终端按键序列/,
+  );
 });
 
 test('non-flow-controlled /ws enforces bufferedAmount backpressure cap and disconnects stalled sockets', async () => {

@@ -2,7 +2,7 @@ import { bindWorkfiles, uploadWorkContext } from './workfiles.js?v=5';
 import { renderSessionProgress } from './session-progress.js?v=2';
 import { bindHistorySearch } from './history-search.js?v=4';
 import { bindAlwaysOnPanel } from './always-on-panel.js?v=8';
-import { bindWorkstation, sameWorkstationTarget, workstationTarget } from './workstation.js?v=41';
+import { bindWorkstation, sameWorkstationTarget, workstationTarget } from './workstation.js?v=42';
 import { turnStatusLabel, executionLabel, checkpointLabel } from './execution-status.js?v=3';
 import { filterSessionNames } from './session-search.js?v=1';
 import { filterQuickSwitchSessions } from './terminal-ux.js?v=2';
@@ -4549,7 +4549,7 @@ alwaysOnPanel = bindAlwaysOnPanel({
   button: document.getElementById('legacyStationButton'),
   token: () => state.token,
   enabled: () => Boolean(state.token) && workstationOwnerToken === state.token,
-  activeSession: () => state.thread?.tmuxSession || null,
+  activeSession: () => state.thread?.tmux?.name || null,
 });
 alwaysOnPanel.sync();
 

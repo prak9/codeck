@@ -207,4 +207,11 @@ test('workfiles saved under pending agent.id === null are automatically adopted 
   const merged = await store.list(newerLive);
   assert.equal(merged.find(i => i.key === 'fresh-spec')?.title, '直播版本', 'adoption must preserve existingLive on ID collision');
   assert.equal(merged.find(i => i.key === 'extra-doc')?.title, '额外资料', 'non-colliding pending items must still be adopted');
+
+  // archives() tolerates concurrent ENOENT disappearance during scan (e.g. adoptPending/renameSession unlink)
+  const danglingLink = path.join(dir, `${'a'.repeat(64)}.json`);
+  await fs.symlink(path.join(dir, 'does-not-exist.json'), danglingLink);
+  const archives = await store.archives('alpha');
+  assert.ok(Array.isArray(archives));
+  assert.ok(archives.length >= 1);
 });

@@ -1449,14 +1449,20 @@ export function writeTerminalInput(sessionName, data, {
   });
 }
 
+const SAFE_TMUX_KEY_NAME = /^(?:[CMS]-){0,3}(?:Up|Down|Left|Right|Home|End|PPage|NPage|IC|DC|F(?:[1-9]|1[0-2]))$/u;
+
 // Local textarea submissions are raw terminal bytes, including their final Enter.
 // Unlike individual keys, they must not be interpreted by tmux's copy-mode key table.
 export async function submitTerminalInput(sessionName, data, overrides = {}) {
   if (!validateSessionName(sessionName)) throw new Error('无效的会话名');
-  const bracketedPaste = overrides.bracketedPaste === true && typeof data === 'string'
+  const keyName = typeof overrides.keyName === 'string' && overrides.keyName ? overrides.keyName : null;
+  if (keyName && !SAFE_TMUX_KEY_NAME.test(keyName)) {
+    throw new Error('无效的终端按键序列');
+  }
+  const bracketedPaste = !keyName && overrides.bracketedPaste === true && typeof data === 'string'
     && data.startsWith('\x1b[200~') && data.endsWith('\x1b[201~');
   // Native clipboard input is not constrained by the local textarea's size limit.
-  if (typeof data !== 'string' || !data.length || (!bracketedPaste && data.length > 100_001)) {
+  if (!keyName && (typeof data !== 'string' || !data.length || (!bracketedPaste && data.length > 100_001))) {
     throw new Error('输入内容为空或过长');
   }
   return queueSessionInput(sessionName, async () => {
@@ -1479,6 +1485,12 @@ export async function submitTerminalInput(sessionName, data, overrides = {}) {
       return paneId;
     };
     const paneId = await currentPane();
+    if (keyName) {
+      await execTmux(exitPaneModeThen(paneId, ['send-keys', '-t', paneId, keyName]));
+      sessionModeDirty.delete(sessionName);
+      scrollShellCache.delete(sessionName);
+      return;
+    }
     const replaceCurrentDraft = async () => {
       if (overrides.replaceDraft !== true) return;
       const sessions = await (overrides.listTmuxSessions || listSessions)();

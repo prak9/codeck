@@ -30,9 +30,9 @@ export function extractLatestAgentReply(thread) {
 
 function isSessionBusy(session) {
   const state = String(session?.executionState || '');
-  if (state === 'working' || state === 'background') return true;
+  if (state && state !== 'idle') return true;
   if (session?.hasRunningProcess) return true;
-  if (session?.agent?.commandMenu) return true;
+  if (session?.agent?.commandMenu || session?.agent?.question || session?.agent?.hasBackgroundProcess) return true;
   return false;
 }
 
@@ -208,15 +208,18 @@ export function createSessionLeadRunner({
 
     if (lastText) {
       const fileDecision = decisionFile ? await readDecisionFile(decisionFile) : null;
-      return {
-        output: lastText,
-        humanBrief: stripJsonCodeBlocks(lastText) || lastText,
-        structured: fileDecision || (expectJson ? extractStructuredJson(lastText) : null),
-        provider: target.provider,
-        threadId: target.threadId,
-        turnId: lastTurnId,
-        commandId,
-      };
+      const structured = fileDecision || (expectJson ? extractStructuredJson(lastText) : null);
+      if (!expectJson || structured) {
+        return {
+          output: lastText,
+          humanBrief: stripJsonCodeBlocks(lastText) || lastText,
+          structured,
+          provider: target.provider,
+          threadId: target.threadId,
+          turnId: lastTurnId,
+          commandId,
+        };
+      }
     }
     throw new Error(`等待主管会话「${cleanName}」回复超时（commandId: ${commandId}）`);
   }

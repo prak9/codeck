@@ -36,3 +36,29 @@ test('stale result IDs cannot resolve to replacement content; malformed and over
  await fs.writeFile(file,'null\n{broken}\n'+line('assistant','new unique text')+line('assistant','x'.repeat(17*1024*1024)));await index.refresh(roots);
  assert.throws(()=>index.context(id),/不存在/);assert.equal(index.search('unique').results.length,1);assert.equal(index.search('unique').status.skipped,3);
 });
+
+test('HistoryIndex and AlwaysOnStore enforce 0700 dir and 0600 SQLite database/WAL permissions', async t => {
+ const { AlwaysOnStore } = await import('../src/always-on-store.js');
+ const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'codeck-db-perm-'));
+ t.after(() => fs.rm(dir, { recursive: true, force: true }));
+ await fs.chmod(dir, 0o755);
+
+ const histFile = path.join(dir, 'history.sqlite');
+ const hist = new HistoryIndex(histFile);
+ t.after(() => hist.close());
+ const aoFile = path.join(dir, 'super-agent.db');
+ const ao = new AlwaysOnStore(aoFile);
+ t.after(() => ao.close());
+
+ assert.equal((await fs.stat(dir)).mode & 0o777, 0o700, 'pre-existing DB dir must be tightened to 0700');
+ for (const f of [histFile, aoFile]) {
+  assert.equal((await fs.stat(f)).mode & 0o777, 0o600, `${path.basename(f)} must be 0600`);
+  for (const suffix of ['-wal', '-shm']) {
+   try {
+    assert.equal((await fs.stat(`${f}${suffix}`)).mode & 0o777, 0o600, `${path.basename(f)}${suffix} must be 0600`);
+   } catch (e) {
+    if (e.code !== 'ENOENT') throw e;
+   }
+  }
+ }
+});

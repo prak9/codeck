@@ -233,11 +233,12 @@ export function resolveDownloadPath(rawPath, root = uploadRoot) {
   const normalized = String(rawPath || '').trim().replace(/^~\//, `${os.homedir()}/`);
   if (!normalized) throw new Error('下载路径不能为空');
   const target = path.isAbsolute(normalized) ? path.resolve(normalized) : path.resolve(rootDir, normalized);
-  if (!isContainedInRoot(rootDir, target)) {
+  const rootExists = fs.existsSync(rootDir);
+  const realRoot = rootExists ? fs.realpathSync(rootDir) : rootDir;
+  if (!isContainedInRoot(rootDir, target) && !isContainedInRoot(realRoot, target)) {
     throw new Error('非法下载路径');
   }
-  if (fs.existsSync(rootDir)) {
-    const realRoot = fs.realpathSync(rootDir);
+  if (rootExists) {
     let targetLstat = null;
     try { targetLstat = fs.lstatSync(target); }
     catch (error) {

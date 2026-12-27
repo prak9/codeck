@@ -110,3 +110,28 @@ test('offline drops wait for online event, pre-open 1006 backs off exponentially
   assert.deepEqual(maxCalls, [{ opened: false, attempt: 0 }]);
   maxRecovery.stop();
 });
+
+test('graceful server shutdown close code 1001 auto-recovers cleanly and honors maxAttempts pre-open', () => {
+  const f = fixture();
+  f.close(1001, 'Server shutting down');
+  assert.equal(f.timers.size, 1, 'close code 1001 must schedule reconnect');
+  f.tick();
+  assert.equal(f.calls(), 1);
+  f.recovery.stop();
+
+  const socketMax = new EventTarget(), page = new EventTarget(), window = new EventTarget();
+  page.hidden = false;
+  const scheduled = [];
+  const rec = bindTerminalRecovery(socketMax, () => {}, {
+    page,
+    window,
+    isOnline: () => true,
+    attempt: 6,
+    maxAttempts: 6,
+    schedule: (fn, delay) => { scheduled.push({ fn, delay }); return scheduled.length; },
+    cancel: () => {},
+  });
+  socketMax.dispatchEvent(Object.assign(new Event('close'), { code: 1001, reason: 'Server shutting down' }));
+  assert.equal(scheduled.length, 0, 'exhausted pre-open 1001 must respect maxAttempts');
+  rec.stop();
+});

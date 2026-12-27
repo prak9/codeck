@@ -154,11 +154,23 @@ function hydrateProposal(row) {
   };
 }
 
+function tightenSqliteFileModes(dbFile) {
+  if (!dbFile || dbFile === ':memory:') return;
+  const dir = path.dirname(dbFile);
+  try { fs.chmodSync(dir, 0o700); } catch {}
+  for (const suffix of ['', '-wal', '-shm']) {
+    try { fs.chmodSync(`${dbFile}${suffix}`, 0o600); } catch {}
+  }
+}
+
 export class AlwaysOnStore {
   constructor(dbFile) {
     if (dbFile !== ':memory:') {
       const dir = path.dirname(dbFile);
       fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+      try { fs.chmodSync(dir, 0o700); } catch {}
+      try { fs.closeSync(fs.openSync(dbFile, 'a', 0o600)); } catch {}
+      try { fs.chmodSync(dbFile, 0o600); } catch {}
     }
     this.dbFile = dbFile;
     this.db = new DatabaseSync(dbFile);
@@ -298,6 +310,7 @@ export class AlwaysOnStore {
       );
       CREATE INDEX IF NOT EXISTS idx_proposals_status_created ON proposals(status, created_at DESC);
     `);
+    tightenSqliteFileModes(dbFile);
   }
 
   close() {
@@ -874,6 +887,7 @@ export class AlwaysOnStore {
     if (deletedTimerChecks + deletedEvents > 0) {
       try { this.db.exec('PRAGMA wal_checkpoint(PASSIVE)'); } catch {}
     }
+    tightenSqliteFileModes(this.dbFile);
     return {
       deletedTimerChecks,
       deletedEvents,

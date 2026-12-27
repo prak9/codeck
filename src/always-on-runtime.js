@@ -23,6 +23,7 @@ export function createAlwaysOnRuntime({
   precheck = runPrecheck,
   now = Date.now,
   leaseMs = 60_000,
+  maxScriptLeaseMs = 30 * 60_000,
   batchLimit = 10,
   batchWindowMs = 0,
   workerId = `worker-${crypto.randomUUID().slice(0, 8)}`,
@@ -62,9 +63,15 @@ export function createAlwaysOnRuntime({
             finalized = true;
           },
         };
+        const claimStartedAt = now();
         const renew = batch[0].payload?.workstation?.script && setInterval(() => {
-          if (!closed) store.db.prepare("UPDATE events SET lease_until=? WHERE id=? AND status='processing' AND lease_owner=?")
-            .run(now() + leaseMs, ids[0], workerId);
+          const ts = now();
+          if (closed || (Number.isFinite(maxScriptLeaseMs) && maxScriptLeaseMs > 0 && ts - claimStartedAt >= maxScriptLeaseMs)) {
+            clearInterval(renew);
+            return;
+          }
+          store.db.prepare("UPDATE events SET lease_until=? WHERE id=? AND status='processing' AND lease_owner=?")
+            .run(ts + leaseMs, ids[0], workerId);
         }, Math.max(1, Math.floor(leaseMs / 3))).unref();
         try {
           const outcome = await handleScope(scopeKey, batch, helpers);
