@@ -201,7 +201,21 @@ test('resolveDownloadPath and saveUploadStream block symlink escapes outside upl
       /非法的上传路径/,
     );
     await assert.rejects(
+      saveUploadStream(Readable.from([Buffer.from('overwrite')]), { root, relativePath: 'escape-dir/nested/deep', fileName: 'pwn.txt' }),
+      /非法的上传路径/,
+    );
+    assert.equal(fs.existsSync(path.join(outside, 'nested')), false, 'must not mkdir outside root through symlink');
+    await assert.rejects(
       saveUploadStream(Readable.from([Buffer.from('overwrite')]), { root, fileName: 'escape.txt' }),
+      /非法的上传路径/,
+    );
+    assert.throws(
+      () => saveFileUpload(Buffer.from('overwrite'), 'pwn.txt', 'escape-dir/nested2', root),
+      /非法的上传路径/,
+    );
+    assert.equal(fs.existsSync(path.join(outside, 'nested2')), false);
+    assert.throws(
+      () => saveFileUpload(Buffer.from('overwrite'), 'escape.txt', '', root),
       /非法的上传路径/,
     );
     assert.equal(fs.readFileSync(secretFile, 'utf8'), 'top-secret');

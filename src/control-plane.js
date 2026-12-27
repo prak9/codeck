@@ -42,7 +42,9 @@ export function createControlPlane({
       byProvider[provider] = (byProvider[provider] || 0) + 1;
       const execState = sessionExecutionState(session);
       if (execState === 'working' || execState === 'background') workingCount += 1;
-      if (session.checkpoint?.progress?.needsUser || session.checkpoint?.attention) needsAttentionCount += 1;
+      if (!session.checkpoint?.stale && (session.checkpoint?.progress?.needsUser || session.checkpoint?.attention)) {
+        needsAttentionCount += 1;
+      }
     }
 
     const subordinatesByParent = new Map();

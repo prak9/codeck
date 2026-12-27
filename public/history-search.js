@@ -43,14 +43,16 @@ export function bindHistorySearch({ token }) {
 
   let activeScope = 'all';
   let generation = 0;
+  let contextGeneration = 0;
   let controller;
+  let contextController;
   let timer;
 
   async function request(url, options = {}) {
     const response = await fetch(url, {
       ...options,
       headers: { Authorization: `Bearer ${token()}`, 'Content-Type': 'application/json' },
-      signal: controller?.signal,
+      signal: options.signal ?? controller?.signal,
     });
     const data = await response.json().catch(() => ({}));
     if (!response.ok) {
@@ -84,9 +86,14 @@ export function bindHistorySearch({ token }) {
   }
 
   async function showHistoryContext(id, run) {
+    contextController?.abort();
+    contextController = new AbortController();
+    const ctxRun = ++contextGeneration;
     try {
-      const value = await request('/api/history/context/' + encodeURIComponent(id));
-      if (run !== generation || !dialog.open) return;
+      const value = await request('/api/history/context/' + encodeURIComponent(id), {
+        signal: contextController.signal,
+      });
+      if (run !== generation || ctxRun !== contextGeneration || !dialog.open) return;
       context.replaceChildren();
       context.hidden = false;
       text('h3', '原始上下文', context);
@@ -138,11 +145,13 @@ export function bindHistorySearch({ token }) {
       context.append(linkForm);
       context.scrollIntoView({ block: 'start', behavior: 'instant' });
     } catch (error) {
-      if (run === generation && error.name !== 'AbortError') status.textContent = error.message;
+      if (run === generation && ctxRun === contextGeneration && error.name !== 'AbortError') status.textContent = error.message;
     }
   }
 
   function showInlineAssetDetail(item) {
+    contextController?.abort();
+    contextGeneration += 1;
     context.replaceChildren();
     context.hidden = false;
     text('h3', item.title || '上下文详情', context);
@@ -290,9 +299,11 @@ export function bindHistorySearch({ token }) {
     const q = query.value.trim();
     if (!q) return;
     controller?.abort();
+    contextController?.abort();
     clearTimeout(timer);
     controller = new AbortController();
     generation += 1;
+    contextGeneration += 1;
     context.hidden = true;
     results.replaceChildren();
     status.textContent = '正在检索…';
@@ -322,7 +333,9 @@ export function bindHistorySearch({ token }) {
   dialog.querySelector('[data-close]').onclick = () => dialog.close();
   dialog.addEventListener('close', () => {
     generation += 1;
+    contextGeneration += 1;
     controller?.abort();
+    contextController?.abort();
     clearTimeout(timer);
     button.focus();
   });

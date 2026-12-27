@@ -116,14 +116,24 @@ export function createSessionLeadRunner({
     }
 
     const target = sessionTarget(sessions, cleanName, { allowAgy: true });
-    let beforeTurns = 0;
-    let beforeLastTurnId = null;
-    try {
-      const opened = await rpc(connection, { type: 'openThread', ...target, readOnly: true });
-      const initialTurns = opened?.thread?.turns || [];
-      beforeTurns = initialTurns.length;
-      beforeLastTurnId = initialTurns.at(-1)?.id ?? null;
-    } catch {}
+    let initialTurns = null;
+    let baselineErr = null;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        const opened = await rpc(connection, { type: 'openThread', ...target, readOnly: true });
+        initialTurns = (opened?.thread?.turns || []).filter((t) => !t?.deliveryOnly);
+        baselineErr = null;
+        break;
+      } catch (error) {
+        baselineErr = error;
+        if (attempt === 0) await sleep(Math.min(1_000, pollIntervalMs));
+      }
+    }
+    if (baselineErr) {
+      throw new Error(`无法读取主管会话「${cleanName}」基线历史（未发送任务）：${baselineErr.message}`);
+    }
+    const beforeTurns = initialTurns.length;
+    const beforeTurnIds = new Set(initialTurns.filter((t) => t?.id != null).map((t) => t.id));
 
     const commandId = `${commandPrefix}-${crypto.randomUUID().slice(0, 12)}`;
     await rpc(connection, {
@@ -145,10 +155,13 @@ export function createSessionLeadRunner({
         const busy = !cur || isSessionBusy(cur);
         const opened = await rpc(connection, { type: 'openThread', ...target, readOnly: true });
         const thread = opened?.thread || {};
-        const turns = thread.turns || [];
+        const turns = (thread.turns || []).filter((t) => !t?.deliveryOnly);
         const latestTurn = turns.at(-1) || null;
-        const hasNewTurn = turns.length > beforeTurns
-          || (latestTurn?.id != null && latestTurn.id !== beforeLastTurnId);
+        const hasNewTurn = Boolean(latestTurn) && (
+          latestTurn.id != null
+            ? !beforeTurnIds.has(latestTurn.id)
+            : turns.length > beforeTurns
+        );
         if (hasNewTurn) {
           const reply = extractLatestAgentReply(thread);
           if (reply.text) {

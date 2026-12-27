@@ -691,6 +691,7 @@ a.header-button { text-decoration: none; }
   }
   .sheet form { padding: 20px; }
   .sheet.switch-dialog { padding: 18px 18px max(18px, env(safe-area-inset-bottom)); }
+  .sheet.switch-dialog .sheet-head { padding-top: 18px; }
   .sheet.switch-dialog .sheet-head form { padding: 0; }
 }
 

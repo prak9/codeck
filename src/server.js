@@ -280,7 +280,11 @@ mountPublishedPages(app, {
       dedupeKey: `annotation:${commandId}`,
       payload: { tmuxSession: target.tmuxSession, provider: target.provider, threadId: target.threadId, commandId, summary: text.slice(0, 200) },
     });
-    return sessionRpc({ url: `https://127.0.0.1:${port}`, token: accessToken, ca: String(tls.cert) }, { type: 'sendSessionMessage', ...target, text, commandId });
+    const result = await sessionRpc({ url: `https://127.0.0.1:${port}`, token: accessToken, ca: String(tls.cert) }, { type: 'sendSessionMessage', ...target, text, commandId });
+    if (result && result.submissionStatus !== 'submitted' && result.inputReceived !== true) {
+      return { ...result, submissionStatus: 'unconfirmed' };
+    }
+    return result;
   },
   apiAuth: (_req, _res, next) => next(), // Already authenticated by the /api middleware above.
   pageAuth,
@@ -508,12 +512,17 @@ app.patch('/api/sessions/:name', ownerOnly, async (req, res, next) => {
     const newName = String(req.body?.name || '').trim();
     const before = (await sessionSnapshots.get().catch(() => [])).find((s) => s.name === oldName) || null;
     await renameSession(oldName, newName);
-    try { workstation.recordSessionRename(oldName, newName, { createdAt: before?.createdAt ?? null }); }
+    let workfileIdentityMap = {};
+    try {
+      if (before) {
+        const wfMoved = await workfiles.renameSession(before, newName);
+        workfileIdentityMap = wfMoved?.identityMap || {};
+      }
+    } catch (error) { console.error('Session rename workfiles sync:', error.message); }
+    try { workstation.recordSessionRename(oldName, newName, { createdAt: before?.createdAt ?? null, workfileIdentityMap }); }
     catch (error) { console.error('Session rename workstation sync:', error.message); }
     try { await checkpoints.rename(oldName, newName, before); }
     catch (error) { console.error('Session rename checkpoint sync:', error.message); }
-    try { if (before) await workfiles.renameSession(before, newName); }
-    catch (error) { console.error('Session rename workfiles sync:', error.message); }
     try {
       await pageStore.renameSession(oldName, newName, {
         provider: before?.agent?.kind || null,

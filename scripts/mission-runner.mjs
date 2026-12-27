@@ -99,6 +99,7 @@ function parseArgs(argv) {
     else if (arg === '--lead') opts.overrides.leadProvider = argv[++i];
     else if (arg === '--worker') opts.overrides.workerProvider = argv[++i];
     else if (arg === '--critic') opts.overrides.criticProvider = argv[++i];
+    else if (arg === '--no-critic') opts.overrides.skipCritic = true;
     else if (arg === '--lead-model') opts.overrides.leadModel = argv[++i];
     else if (arg === '--worker-model') opts.overrides.workerModel = argv[++i];
     else if (arg === '--critic-model') opts.overrides.criticModel = argv[++i];
@@ -326,7 +327,7 @@ async function main() {
       console.log(JSON.stringify(record, null, 2));
     } else {
       console.log(`[mission:${loaded.id}] ${record.id} | outcome=${record.outcome} | escalated=${record.escalation?.escalated ? 'YES' : 'no'} | rounds=${record.rounds.length}`);
-      console.log(`  providers : Lead=${record.providers.lead.requested} / Worker=${record.providers.worker.requested} / Critic=${record.providers.critic.requested}`);
+      console.log(`  providers : Lead=${record.providers.lead.requested} / Worker=${record.providers.worker.requested} / Critic=${record.providers.critic.requested || 'off'}`);
       console.log(`  summary   : ${record.summary}`);
       if (record.page?.url) console.log(`  page      : ${record.page.url}`);
       if (record.inbox?.id) console.log(`  inbox     : ${record.inbox.id}`);

@@ -100,17 +100,23 @@ function understandWithAgy(context, { signal, proxy, spawnProcess = spawn }) {
     let output = '';
     let stderr = '';
     let killTimer = null;
-    const onAbort = () => {
+    const armForceKill = () => {
+      if (killTimer || child.exitCode !== null || child.signalCode !== null) return;
       killTimer = setTimeout(() => {
-        try { child.kill?.('SIGKILL'); } catch {}
+        killTimer = null;
+        if (child.exitCode === null && child.signalCode === null) {
+          try { child.kill?.('SIGKILL'); } catch {}
+        }
       }, 3_000);
       killTimer.unref?.();
     };
-    if (signal) signal.addEventListener('abort', onAbort, { once: true });
-    const cleanup = () => {
+    const clearKillTimer = () => {
       if (killTimer) { clearTimeout(killTimer); killTimer = null; }
-      if (signal) signal.removeEventListener('abort', onAbort);
     };
+    const detachSignal = () => {
+      if (signal) signal.removeEventListener('abort', armForceKill);
+    };
+    if (signal) signal.addEventListener('abort', armForceKill, { once: true });
     child.stdout.setEncoding('utf8');
     child.stdout.on('data', (chunk) => { output += chunk; });
     if (child.stderr) {
@@ -119,13 +125,20 @@ function understandWithAgy(context, { signal, proxy, spawnProcess = spawn }) {
         if (stderr.length < 4096) stderr += chunk.slice(0, 4096 - stderr.length);
       });
     }
+    child.on('exit', clearKillTimer);
     child.on('error', (error) => {
-      cleanup();
-      if (signal?.aborted) reject(new Error('任务理解超时或已取消，没有执行操作。'));
-      else reject(new Error(`AGY 路由器不可用：${error.message}`));
+      detachSignal();
+      if (signal?.aborted || error?.name === 'AbortError') {
+        armForceKill();
+        reject(new Error('任务理解超时或已取消，没有执行操作。'));
+      } else {
+        clearKillTimer();
+        reject(new Error(`AGY 路由器不可用：${error.message}`));
+      }
     });
     child.on('close', (code) => {
-      cleanup();
+      detachSignal();
+      clearKillTimer();
       if (signal?.aborted) { reject(new Error('任务理解超时或已取消，没有执行操作。')); return; }
       if (code !== 0) {
         if (stderr.trim()) console.warn(`AGY router exited (${code}): ${stderr.trim().slice(0, 400)}`);

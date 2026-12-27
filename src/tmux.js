@@ -2763,22 +2763,23 @@ async function runSessionScroll(name, lines, overrides) {
     }
   }
   if (!isCurrent()) return;
+  const exactTarget = `=${name}:`;
   if (lines > 0) {
     sessionModeDirty.add(name);
     // copy-mode is idempotent here: re-entering while already in it keeps the current
     // scroll position rather than resetting it. `-e` makes tmux leave copy mode on its
     // own once the view is back at the bottom.
-    await execTmux(['copy-mode', '-e', '-t', name, ';', 'send-keys', '-X', '-t', name, '-N', String(count), 'scroll-up']);
+    await execTmux(['copy-mode', '-e', '-t', exactTarget, ';', 'send-keys', '-X', '-t', exactTarget, '-N', String(count), 'scroll-up']);
     return;
   }
   // Scrolling forward is only meaningful inside copy mode; tmux answers "not in a mode"
   // otherwise, which is the no-op we want rather than an error worth surfacing.
-  await execTmux(['send-keys', '-X', '-t', name, '-N', String(count), 'scroll-down']).catch(() => {});
+  await execTmux(['send-keys', '-X', '-t', exactTarget, '-N', String(count), 'scroll-down']).catch(() => {});
 }
 
 export async function getSessionSize(name) {
   if (!validateSessionName(name)) throw new Error('无效的会话名');
-  const { stdout } = await exec('tmux', ['display-message', '-p', '-t', `${name}:`, '#{window_width}\t#{window_height}\t#{status}']);
+  const { stdout } = await exec('tmux', ['display-message', '-p', '-t', `=${name}:`, '#{window_width}\t#{window_height}\t#{status}']);
   const [rawWidth, rawHeight, status] = stdout.trim().split('\t');
   return { width: Number(rawWidth), height: Number(rawHeight) + tmuxStatusRows(status) };
 }

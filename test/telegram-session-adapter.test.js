@@ -91,4 +91,24 @@ test('AGY snapshots normalize tail turn status from live tmux status and expose 
   const afterDone = await adapter.read(target);
   assert.equal(afterDone.thread.tmux.status, 'done');
   assert.equal(afterDone.thread.turns[1].status, 'completed');
+
+  // Empty AGY tail turn older than 15s grace window when session is idle must finalize as completed
+  const staleTurn = { id: '4', createdAt: Date.now() - 30_000, items: [{ id: 'u4', type: 'userMessage', content: [{ type: 'text', text: '被取消' }] }] };
+  const freshTurn = { id: '5', createdAt: Date.now() - 2_000, items: [{ id: 'u5', type: 'userMessage', content: [{ type: 'text', text: '刚发送' }] }] };
+  const adapterStale = createTelegramSessionAdapter({
+    connection: {},
+    list: async () => [{ ...session, status: 'done' }],
+    read: async () => ({ thread: { id: 'uuid-1', turns: [staleTurn] } }),
+    pendingRequests: () => [],
+    rpc: async () => ({}),
+  });
+  assert.equal((await adapterStale.read(target)).thread.turns[0].status, 'completed');
+  const adapterFresh = createTelegramSessionAdapter({
+    connection: {},
+    list: async () => [{ ...session, status: 'done' }],
+    read: async () => ({ thread: { id: 'uuid-1', turns: [freshTurn] } }),
+    pendingRequests: () => [],
+    rpc: async () => ({}),
+  });
+  assert.equal((await adapterFresh.read(target)).thread.turns[0].status, 'inProgress');
 });

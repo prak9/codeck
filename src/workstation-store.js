@@ -296,18 +296,22 @@ export class WorkstationStore {
     if (!this.db.prepare('DELETE FROM workstation_bots WHERE id = ?').run(id).changes) throw workstationError(404, 'Bot 不存在');
   }
 
-  recordSessionRename(oldName, newName, { createdAt = null, now = Date.now() } = {}) {
+  recordSessionRename(oldName, newName, { createdAt = null, workfileIdentityMap = null, now = Date.now() } = {}) {
     const from = String(oldName || '').trim();
     const to = String(newName || '').trim();
-    if (!from || !to || from === to) return { bots: 0, tasks: 0, runs: 0, timers: 0, events: 0 };
+    if (!from || !to || from === to) {
+      return { bots: 0, tasks: 0, runs: 0, timers: 0, events: 0, proposals: 0, timerChecks: 0, outputs: 0 };
+    }
     const matchesSession = (target) => Boolean(
       target && target.session === from && (createdAt == null || target.createdAt === createdAt),
     );
+    const idMap = workfileIdentityMap && typeof workfileIdentityMap === 'object' ? workfileIdentityMap : {};
     let bots = 0;
     let tasks = 0;
     let runs = 0;
     let timers = 0;
     let events = 0;
+    let outputs = 0;
     this.db.exec('BEGIN IMMEDIATE');
     try {
       for (const row of this.db.prepare('SELECT id, target FROM workstation_bots').all()) {
@@ -322,13 +326,30 @@ export class WorkstationStore {
           .run(randomUUID(), now, row.id);
         bots += 1;
       }
-      for (const row of this.db.prepare('SELECT id, target FROM workstation_tasks').all()) {
+      for (const row of this.db.prepare('SELECT id, target, outputs FROM workstation_tasks').all()) {
         let target;
-        try { target = JSON.parse(row.target); } catch { continue; }
-        if (!matchesSession(target)) continue;
-        const nextTarget = JSON.stringify(canonicalTarget({ ...target, session: to }));
-        this.db.prepare('UPDATE workstation_tasks SET target = ?, updated_at = ? WHERE id = ?').run(nextTarget, now, row.id);
-        tasks += 1;
+        try { target = JSON.parse(row.target); } catch { target = null; }
+        let taskOutputs;
+        try { taskOutputs = JSON.parse(row.outputs || '[]'); } catch { taskOutputs = []; }
+        const targetMatched = matchesSession(target);
+        let outputsChanged = false;
+        const nextOutputs = Array.isArray(taskOutputs)
+          ? taskOutputs.map((out) => {
+            if (!out || typeof out !== 'object') return out;
+            const mappedId = out.identity && Object.hasOwn(idMap, out.identity) ? idMap[out.identity] : null;
+            if (mappedId && (out.session === from || targetMatched)) {
+              outputsChanged = true;
+              outputs += 1;
+              return { ...out, session: to, identity: mappedId };
+            }
+            return out;
+          })
+          : taskOutputs;
+        if (!targetMatched && !outputsChanged) continue;
+        const nextTarget = targetMatched ? JSON.stringify(canonicalTarget({ ...target, session: to })) : row.target;
+        this.db.prepare('UPDATE workstation_tasks SET target = ?, outputs = ?, updated_at = ? WHERE id = ?')
+          .run(nextTarget, JSON.stringify(nextOutputs), now, row.id);
+        if (targetMatched) tasks += 1;
       }
       for (const row of this.db.prepare('SELECT id, target FROM workstation_runs').all()) {
         let target;
@@ -378,7 +399,9 @@ export class WorkstationStore {
           let config;
           try { config = JSON.parse(row.dispatch_config || '{}'); } catch { continue; }
           if (!matchesSession(config?.target)) continue;
-          config.target = canonicalTarget({ ...config.target, session: to });
+          try {
+            config.target = canonicalTarget({ ...config.target, session: to });
+          } catch { continue; }
           this.db.prepare('UPDATE workstation_proposals SET dispatch_config = ?, updated_at = ? WHERE id = ?')
             .run(JSON.stringify(config), now, row.id);
           proposals += 1;
@@ -390,7 +413,7 @@ export class WorkstationStore {
         timerChecks += changed;
       }
       this.db.exec('COMMIT');
-      return { bots, tasks, runs, timers, events, proposals, timerChecks };
+      return { bots, tasks, runs, timers, events, proposals, timerChecks, outputs };
     } catch (error) {
       this.db.exec('ROLLBACK');
       throw error;

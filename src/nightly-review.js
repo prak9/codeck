@@ -311,56 +311,68 @@ export function createNightlyReviewStore({
         markdownPath: mdPath(targetDate),
         proposals,
       };
-      return saveReport(report);
+      return withDateLock(targetDate, () => saveReport(report));
     };
     activeRun = execute().finally(() => { activeRun = null; });
     return activeRun;
+  }
+
+  const dateQueues = new Map();
+  function withDateLock(date, fn) {
+    const key = String(date || '');
+    const next = (dateQueues.get(key) || Promise.resolve()).catch(() => {}).then(fn);
+    dateQueues.set(key, next);
+    return next.finally(() => { if (dateQueues.get(key) === next) dateQueues.delete(key); });
   }
 
   async function decide(date, proposalId, status, { applyToSoul = false, note = '' } = {}) {
     if (!['approved', 'rejected', 'pending'].includes(status)) {
       throw Object.assign(new Error('审批状态仅支持 approved / rejected / pending'), { status: 400 });
     }
-    const report = await get(date);
-    if (!report) throw Object.assign(new Error(`未找到 ${date} 的复盘提案`), { status: 404 });
-    const item = report.proposals.find((p) => p.id === proposalId);
-    if (!item) throw Object.assign(new Error(`未找到提案 ${proposalId}`), { status: 404 });
-    if (status === 'approved' && applyToSoul && item.botId && botSoulStore) {
-      const applied = await botSoulStore.appendEvolutionRule(item.botId, {
-        date,
-        proposalId: item.id,
-        rule: item.ruleCandidate || item.evidence,
-      });
-      item.soulApplied = {
-        at: now().toISOString(),
-        botId: item.botId,
-        path: applied.path,
-        backupFile: applied.backupFile || null,
-        bullet: applied.bullet,
-      };
-    }
-    item.status = status;
-    item.decidedAt = now().toISOString();
-    if (typeof note === 'string' && note.trim()) item.decisionNote = note.trim().slice(0, 500);
-    return saveReport(report);
+    return withDateLock(date, async () => {
+      const report = await get(date);
+      if (!report) throw Object.assign(new Error(`未找到 ${date} 的复盘提案`), { status: 404 });
+      const item = report.proposals.find((p) => p.id === proposalId);
+      if (!item) throw Object.assign(new Error(`未找到提案 ${proposalId}`), { status: 404 });
+      if (status === 'approved' && applyToSoul && item.botId && botSoulStore) {
+        const applied = await botSoulStore.appendEvolutionRule(item.botId, {
+          date,
+          proposalId: item.id,
+          rule: item.ruleCandidate || item.evidence,
+        });
+        item.soulApplied = {
+          at: now().toISOString(),
+          botId: item.botId,
+          path: applied.path,
+          backupFile: applied.backupFile || null,
+          bullet: applied.bullet,
+        };
+      }
+      item.status = status;
+      item.decidedAt = now().toISOString();
+      if (typeof note === 'string' && note.trim()) item.decisionNote = note.trim().slice(0, 500);
+      return saveReport(report);
+    });
   }
 
   async function decideAll(date, status) {
     if (!['approved', 'rejected'].includes(status)) {
       throw Object.assign(new Error('批量审批状态仅支持 approved / rejected'), { status: 400 });
     }
-    const report = await get(date);
-    if (!report) return { date, updated: 0 };
-    let updated = 0;
-    const decidedAt = now().toISOString();
-    for (const item of report.proposals || []) {
-      if (item.status !== 'pending') continue;
-      item.status = status;
-      item.decidedAt = decidedAt;
-      updated += 1;
-    }
-    if (updated > 0) await saveReport(report);
-    return { date, updated };
+    return withDateLock(date, async () => {
+      const report = await get(date);
+      if (!report) return { date, updated: 0 };
+      let updated = 0;
+      const decidedAt = now().toISOString();
+      for (const item of report.proposals || []) {
+        if (item.status !== 'pending') continue;
+        item.status = status;
+        item.decidedAt = decidedAt;
+        updated += 1;
+      }
+      if (updated > 0) await saveReport(report);
+      return { date, updated };
+    });
   }
 
   function startSchedule({

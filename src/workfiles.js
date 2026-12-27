@@ -177,25 +177,50 @@ export function createWorkfiles(directory, { uploadRoot } = {}) {
     queues.set(scope, operation);
     return operation.finally(() => { if (queues.get(scope) === operation) queues.delete(scope); });
   }, async renameSession(oldSession, newName) {
-    if (!oldSession?.name || !newName || oldSession.name === newName) return 0;
+    if (!oldSession?.name || !newName || oldSession.name === newName) return { moved: 0, identityMap: {} };
     const oldName = oldSession.name;
     let files;
     try { files = await fs.readdir(directory); }
-    catch (error) { if (error.code === 'ENOENT') return 0; throw error; }
+    catch (error) { if (error.code === 'ENOENT') return { moved: 0, identityMap: {} }; throw error; }
     let moved = 0;
+    const identityMap = {};
     for (const file of files) {
       if (!/^[a-f\d]{64}\.json$/u.test(file)) continue;
+      const oldScope = file.slice(0, -5);
       const fullPath = path.join(directory, file);
-      let record;
-      try { record = JSON.parse(await fs.readFile(fullPath, 'utf8')); } catch { continue; }
-      if (record?.session?.name !== oldName) continue;
-      if (oldSession.createdAt != null && record.session.createdAt != null && record.session.createdAt !== oldSession.createdAt) continue;
-      const nextSession = { ...record.session, name: newName };
-      await save(nextSession, record.items || []);
-      if (fileFor(nextSession) !== fullPath) await fs.rm(fullPath, { force: true }).catch(() => {});
-      moved += 1;
+      const runSerialized = async () => {
+        let record;
+        try { record = JSON.parse(await fs.readFile(fullPath, 'utf8')); } catch { return; }
+        if (record?.session?.name !== oldName) return;
+        if (oldSession.createdAt != null && record.session.createdAt != null && record.session.createdAt !== oldSession.createdAt) return;
+        const nextSession = { ...record.session, name: newName };
+        const newScope = workfileIdentity(nextSession);
+        const doMove = async () => {
+          let fresh;
+          try { fresh = JSON.parse(await fs.readFile(fullPath, 'utf8')); } catch { return; }
+          if (fresh?.session?.name !== oldName) return;
+          const existingTarget = await list(nextSession);
+          const merged = existingTarget.length
+            ? [...(fresh.items || []), ...existingTarget.filter((item) => !(fresh.items || []).some((x) => x.id === item.id))]
+            : (fresh.items || []);
+          await save(nextSession, merged);
+          if (fileFor(nextSession) !== fullPath) await fs.rm(fullPath, { force: true }).catch(() => {});
+          identityMap[oldScope] = newScope;
+          moved += 1;
+        };
+        if (newScope !== oldScope) {
+          const targetOp = (queues.get(newScope) || Promise.resolve()).catch(() => {}).then(doMove);
+          queues.set(newScope, targetOp);
+          await targetOp.finally(() => { if (queues.get(newScope) === targetOp) queues.delete(newScope); });
+        } else {
+          await doMove();
+        }
+      };
+      const sourceOp = (queues.get(oldScope) || Promise.resolve()).catch(() => {}).then(runSerialized);
+      queues.set(oldScope, sourceOp);
+      await sourceOp.finally(() => { if (queues.get(oldScope) === sourceOp) queues.delete(oldScope); });
     }
-    return moved;
+    return { moved, identityMap };
   }, async file(session, id, versionId) {
     const record = (await list(session)).find(item => item.id === id);
     const version = record?.versions.find(item => item.id === versionId);

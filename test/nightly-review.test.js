@@ -130,6 +130,29 @@ test('createNightlyReviewStore persists draft proposals, stays idempotent per da
     } finally {
       schedule.stop();
     }
+
+    // Concurrent decide() calls on the same date must serialize without losing either decision
+    const concurrentStore = createNightlyReviewStore({
+      directory: path.join(dir, 'concurrent'),
+      listSessions: async () => [{ name: 's1', agent: { kind: 'agy', id: 't1' } }],
+      openThread: async () => ({
+        thread: {
+          turns: [
+            { items: [{ type: 'userMessage', text: '不要自动覆盖配置文件' }] },
+            { items: [{ type: 'userMessage', text: '不要把密钥写进日志里' }] },
+          ],
+        },
+      }),
+    });
+    const rep = await concurrentStore.run({ date: '2026-12-27' });
+    assert.ok(rep.proposals.length >= 2);
+    await Promise.all([
+      concurrentStore.decide('2026-12-27', rep.proposals[0].id, 'approved'),
+      concurrentStore.decide('2026-12-27', rep.proposals[1].id, 'rejected'),
+    ]);
+    const loaded = await concurrentStore.get('2026-12-27');
+    assert.equal(loaded.proposals.find((p) => p.id === rep.proposals[0].id).status, 'approved');
+    assert.equal(loaded.proposals.find((p) => p.id === rep.proposals[1].id).status, 'rejected');
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
   }

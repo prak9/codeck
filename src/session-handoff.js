@@ -235,6 +235,7 @@ export async function handoffSession({
   });
 
   let briefSent = false;
+  let briefError = null;
   if (realizedProvider !== 'shell' && typeof submitBrief === 'function') {
     let ready = typeof capturePane !== 'function';
     if (!ready) {
@@ -249,9 +250,14 @@ export async function handoffSession({
       }
     }
     if (ready) {
-      await submitBrief(resolvedTarget, brief, { client: realizedProvider });
-      briefSent = true;
-      await invalidateSessions?.();
+      try {
+        await submitBrief(resolvedTarget, brief, { client: realizedProvider });
+        briefSent = true;
+        await invalidateSessions?.();
+      } catch (error) {
+        briefSent = false;
+        briefError = error?.message || String(error);
+      }
     }
   }
 
@@ -300,6 +306,7 @@ export async function handoffSession({
     reboundBots: rebindSummary.reboundBots,
     pendingBotRebinds: rebindSummary.pendingBotRebinds,
     briefSent,
+    ...(briefError ? { briefError } : {}),
     brief,
   };
 }

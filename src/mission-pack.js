@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -53,7 +54,16 @@ function normalizeTextField(value) {
   return String(value || '').trim();
 }
 
+const DISABLED_CRITIC_TOKENS = new Set(['none', 'off', 'false', 'disabled']);
+function isDisabledCriticSpec(spec) {
+  if (spec === false || spec === null) return true;
+  if (typeof spec === 'string' && DISABLED_CRITIC_TOKENS.has(spec.trim().toLowerCase())) return true;
+  if (spec && typeof spec === 'object' && (spec.enabled === false || isDisabledCriticSpec(spec.provider))) return true;
+  return false;
+}
+
 function normalizeRoleSpec(spec, fallbackProvider = '', fallbackModel = '') {
+  if (spec === false || spec === null) return { provider: 'none', model: '' };
   if (typeof spec === 'string') {
     return { provider: spec.trim() || fallbackProvider, model: fallbackModel };
   }
@@ -148,8 +158,12 @@ export async function loadMissionPack(packRef, { dataDir } = {}) {
   const id = sanitizeSlug(raw.id || path.basename(packDir), 'mission');
   const lead = normalizeRoleSpec(raw.lead, raw.leadProvider || 'agy', raw.leadModel || '');
   const worker = normalizeRoleSpec(raw.worker, raw.workerProvider || lead.provider, raw.workerModel || '');
+  const skipCritic = Boolean(raw.skipCritic) || isDisabledCriticSpec(raw.critic) || isDisabledCriticSpec(raw.criticProvider);
+  const criticExplicit = raw.critic !== undefined || Boolean(raw.criticProvider) || raw.skipCritic !== undefined;
   const defaultCritic = worker.provider === 'codex' ? 'agy' : 'codex';
-  const critic = normalizeRoleSpec(raw.critic, raw.criticProvider || defaultCritic, raw.criticModel || '');
+  const critic = skipCritic
+    ? { provider: 'none', model: '' }
+    : normalizeRoleSpec(raw.critic, raw.criticProvider || defaultCritic, raw.criticModel || '');
 
   const soulPath = resolvePackFile(packDir, raw.soulFile || 'SOUL.md');
   let soulMarkdown = '';
@@ -187,6 +201,8 @@ export async function loadMissionPack(packRef, { dataDir } = {}) {
     lead,
     worker,
     critic,
+    skipCritic,
+    criticExplicit,
     allowHomogeneousCritic: Boolean(raw.allowHomogeneousCritic),
     maxRounds: Number.isFinite(Number(raw.maxRounds)) ? Number(raw.maxRounds) : 2,
     escalation: String(raw.escalation || 'major_only').trim(),
@@ -217,33 +233,67 @@ export async function loadMissionPack(packRef, { dataDir } = {}) {
   };
 }
 
-export async function acquirePackLock(lockFile) {
+export async function acquirePackLock(lockFile, { staleEmptyMs = 10_000, maxAttempts = 5 } = {}) {
   await fs.mkdir(path.dirname(lockFile), { recursive: true, mode: 0o700 });
-  try {
-    const handle = await fs.open(lockFile, 'wx', 0o600);
-    await handle.writeFile(JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() }) + '\n');
-    return async () => {
-      await handle.close().catch(() => {});
-      await fs.rm(lockFile, { force: true }).catch(() => {});
-    };
-  } catch (error) {
-    if (error?.code === 'EEXIST') {
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    let handle = null;
+    try {
+      handle = await fs.open(lockFile, 'wx', 0o600);
+      await handle.writeFile(JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() }) + '\n');
+      const stat = await handle.stat();
+      await handle.close();
+      handle = null;
+      const lockIno = stat.ino;
+      return async () => {
+        try {
+          const cur = await fs.stat(lockFile);
+          if (cur.ino !== lockIno) return;
+        } catch {
+          return;
+        }
+        await fs.rm(lockFile, { force: true }).catch(() => {});
+      };
+    } catch (error) {
+      if (handle) {
+        await handle.close().catch(() => {});
+        await fs.rm(lockFile, { force: true }).catch(() => {});
+        throw error;
+      }
+      if (error?.code !== 'EEXIST') throw error;
+
+      let shouldRecover = false;
       try {
-        const raw = JSON.parse(await fs.readFile(lockFile, 'utf8'));
-        if (raw?.pid) {
+        const text = await fs.readFile(lockFile, 'utf8');
+        let raw = null;
+        try { raw = text.trim() ? JSON.parse(text) : null; } catch { raw = null; }
+        if (raw && Number.isSafeInteger(raw.pid) && raw.pid > 0) {
           try {
             process.kill(raw.pid, 0);
             return null;
-          } catch {
-            await fs.rm(lockFile, { force: true }).catch(() => {});
-            return acquirePackLock(lockFile);
+          } catch (killErr) {
+            if (killErr?.code === 'ESRCH') shouldRecover = true;
+            else return null; // EPERM or other: process exists or unknown, do not steal lock
           }
+        } else {
+          const stat = await fs.stat(lockFile);
+          if (Date.now() - stat.mtimeMs >= staleEmptyMs) shouldRecover = true;
         }
-      } catch {}
-      return null;
+      } catch (readErr) {
+        if (readErr?.code === 'ENOENT') continue;
+        return null;
+      }
+
+      if (!shouldRecover) return null;
+      const staleCopy = `${lockFile}.stale.${crypto.randomUUID()}`;
+      try {
+        await fs.rename(lockFile, staleCopy);
+        await fs.rm(staleCopy, { force: true }).catch(() => {});
+      } catch (renameErr) {
+        if (renameErr?.code !== 'ENOENT') return null;
+      }
     }
-    throw error;
   }
+  return null;
 }
 
 export async function checkPackCooldown(statePath, {
@@ -285,13 +335,44 @@ export function resolveEffectivePackSettings(loaded, { mode = '', adapterOptions
     throw new Error(`Mission Pack「${loaded.id}」未定义模式「${cleanMode}」${available.length ? `（可选：${available.join(', ')}）` : ''}`);
   }
 
-  const leadProvider = String(overrides.leadProvider || modeCfg?.lead?.provider || cfg.lead.provider || 'agy').trim();
-  const workerProvider = String(overrides.workerProvider || modeCfg?.worker?.provider || cfg.worker.provider || leadProvider).trim();
+  const modeLead = modeCfg?.lead !== undefined || modeCfg?.leadProvider
+    ? normalizeRoleSpec(modeCfg.lead, modeCfg.leadProvider || '', modeCfg.leadModel || '')
+    : null;
+  const modeWorker = modeCfg?.worker !== undefined || modeCfg?.workerProvider
+    ? normalizeRoleSpec(modeCfg.worker, modeCfg.workerProvider || '', modeCfg.workerModel || '')
+    : null;
+  const modeHasCritic = modeCfg?.critic !== undefined || modeCfg?.criticProvider !== undefined || modeCfg?.skipCritic !== undefined;
+  const modeCriticDisabled = Boolean(modeCfg?.skipCritic) || isDisabledCriticSpec(modeCfg?.critic) || isDisabledCriticSpec(modeCfg?.criticProvider);
+  const modeCritic = modeHasCritic && !modeCriticDisabled
+    ? normalizeRoleSpec(modeCfg.critic, modeCfg.criticProvider || '', modeCfg.criticModel || '')
+    : null;
+
+  const overrideHasCritic = overrides.criticProvider !== undefined || overrides.skipCritic !== undefined;
+  const overrideCriticDisabled = Boolean(overrides.skipCritic) || isDisabledCriticSpec(overrides.criticProvider);
+
+  const leadProvider = String(overrides.leadProvider || modeLead?.provider || cfg.lead.provider || 'agy').trim();
+  const workerProvider = String(overrides.workerProvider || modeWorker?.provider || cfg.worker.provider || leadProvider).trim();
   const defaultCritic = workerProvider === 'codex' ? 'agy' : 'codex';
-  const criticProvider = String(overrides.criticProvider || modeCfg?.critic?.provider || cfg.critic.provider || defaultCritic).trim();
-  const leadModel = String(overrides.leadModel ?? modeCfg?.lead?.model ?? cfg.lead.model ?? '').trim();
-  const workerModel = String(overrides.workerModel ?? modeCfg?.worker?.model ?? cfg.worker.model ?? '').trim();
-  const criticModel = String(overrides.criticModel ?? modeCfg?.critic?.model ?? cfg.critic.model ?? '').trim();
+
+  const skipCritic = overrideHasCritic
+    ? overrideCriticDisabled
+    : (modeHasCritic ? modeCriticDisabled : Boolean(cfg.skipCritic));
+
+  let criticProvider;
+  if (skipCritic) {
+    criticProvider = 'none';
+  } else if (overrides.criticProvider) {
+    criticProvider = String(overrides.criticProvider).trim();
+  } else if (modeCritic?.provider) {
+    criticProvider = modeCritic.provider;
+  } else if (cfg.criticExplicit && cfg.critic.provider && !isDisabledCriticSpec(cfg.critic.provider)) {
+    criticProvider = cfg.critic.provider;
+  } else {
+    criticProvider = defaultCritic;
+  }
+  const leadModel = String(overrides.leadModel ?? modeLead?.model ?? cfg.lead.model ?? '').trim();
+  const workerModel = String(overrides.workerModel ?? modeWorker?.model ?? cfg.worker.model ?? '').trim();
+  const criticModel = skipCritic ? '' : String(overrides.criticModel ?? modeCritic?.model ?? cfg.critic.model ?? '').trim();
 
   const mergedAdapterOptions = {
     ...cfg.adapterOptions,
@@ -314,6 +395,7 @@ export function resolveEffectivePackSettings(loaded, { mode = '', adapterOptions
     leadProvider,
     workerProvider,
     criticProvider,
+    skipCritic,
     leadModel,
     workerModel,
     criticModel,
@@ -443,6 +525,7 @@ export async function runMissionPack({
       leadProvider: effective.leadProvider,
       workerProvider: effective.workerProvider,
       criticProvider: effective.criticProvider,
+      skipCritic: effective.skipCritic,
       leadModel: effective.leadModel,
       workerModel: effective.workerModel,
       criticModel: effective.criticModel,

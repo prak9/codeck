@@ -55,3 +55,65 @@ test('session-lead-runner detects a new turn even when AgentHub sliding window i
   assert.equal(result.turnId, 'turn-21');
   assert.deepEqual(result.structured, { action: 'skip', reason: 'no anomaly' });
 });
+
+test('session-lead-runner fails fast on baseline openThread error and ignores deliveryOnly synthetic turns', async () => {
+  const broken = createSessionLeadRunner({
+    connection: { url: 'https://127.0.0.1:4310', token: 'tok' },
+    sessionName: 'quant-lead',
+    rpc: async (_conn, message) => {
+      if (message.type === 'openThread') throw new Error('rpc unavailable');
+      return { submissionStatus: 'submitted' };
+    },
+    request: async () => ({
+      sessions: [{ name: 'quant-lead', status: 'done', executionState: 'idle', agent: { kind: 'agy', id: 'agy-lead-1' } }],
+    }),
+    sleep: async () => {},
+  });
+  await assert.rejects(
+    broken.runTurn({ prompt: 'hi', timeoutMs: 5_000, initialWaitMs: 0, pollMs: 1 }),
+    /基线历史/,
+  );
+
+  let polls = 0;
+  const runner = createSessionLeadRunner({
+    connection: { url: 'https://127.0.0.1:4310', token: 'tok' },
+    sessionName: 'quant-lead',
+    rpc: async (_conn, message) => {
+      if (message.type === 'sendSessionMessage') return { submissionStatus: 'submitted' };
+      if (message.type === 'openThread') {
+        polls += 1;
+        if (polls === 1) {
+          return { thread: { id: 'agy-lead-1', turns: [{ id: 't1', status: 'completed', items: [{ type: 'agentMessage', text: 'old' }] }] } };
+        }
+        if (polls === 2) {
+          return {
+            thread: {
+              id: 'agy-lead-1',
+              turns: [
+                { id: 't1', status: 'completed', items: [{ type: 'agentMessage', text: 'old' }] },
+                { id: 'synthetic-1', deliveryOnly: true, status: 'completed', items: [{ type: 'userMessage', text: 'prompt' }] },
+              ],
+            },
+          };
+        }
+        return {
+          thread: {
+            id: 'agy-lead-1',
+            turns: [
+              { id: 't1', status: 'completed', items: [{ type: 'agentMessage', text: 'old' }] },
+              { id: 't2', status: 'completed', items: [{ type: 'agentMessage', text: '真实回复' }] },
+            ],
+          },
+        };
+      }
+      throw new Error(`unexpected ${message.type}`);
+    },
+    request: async () => ({
+      sessions: [{ name: 'quant-lead', status: 'done', executionState: 'idle', agent: { kind: 'agy', id: 'agy-lead-1' } }],
+    }),
+    sleep: async () => {},
+  });
+  const res = await runner.runTurn({ prompt: 'hi', timeoutMs: 5_000, initialWaitMs: 0, pollMs: 1 });
+  assert.equal(res.turnId, 't2');
+  assert.equal(res.output, '真实回复');
+});

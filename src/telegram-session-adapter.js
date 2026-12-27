@@ -16,12 +16,14 @@ function normalizeTelegramThread(thread, session, provider) {
     return thread.tmux ? thread : { ...thread, tmux };
   }
   const active = session.status === 'working' || session.status === 'background';
+  const nowMs = Date.now();
   const turns = thread.turns.map((turn, index) => {
     if (turn?.status) return turn;
     if (index === thread.turns.length - 1) {
       const hasReplyOrError = Array.isArray(turn?.items)
         && turn.items.some((item) => item?.type === 'agentMessage' || item?.type === 'agentError');
-      if (active || !hasReplyOrError) return { ...turn, status: 'inProgress' };
+      const withinGrace = Number.isFinite(turn?.createdAt) && (nowMs - turn.createdAt) < 15_000;
+      if (active || (!hasReplyOrError && withinGrace)) return { ...turn, status: 'inProgress' };
     }
     return { ...turn, status: 'completed' };
   });

@@ -114,7 +114,7 @@ export async function createCheckpoints(file) {
           const existing = next[newName];
           if (existing && existing.identity !== moving.identity) {
             const archivedExisting = Object.fromEntries(Object.entries(existing).filter(([key]) => key !== 'archives'));
-            moving.archives = [...(moving.archives || []), archivedExisting];
+            moving.archives = [...(moving.archives || []), ...(existing.archives || []), archivedExisting];
           }
         }
         next[newName] = moving;

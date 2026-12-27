@@ -44,11 +44,25 @@ export function bindAlwaysOnPanel({ button, badge, token, enabled = () => true, 
   let lastDryRun = null;
   let activeSpeech = null;
   let pollTimer = null;
+  let renderSeq = 0;
+  let renderController = null;
 
   function stopSpeech() {
     if (!activeSpeech) return;
     activeSpeech.dispose();
     activeSpeech = null;
+  }
+
+  function runAction(fn) {
+    return async (...args) => {
+      try {
+        await fn(...args);
+      } catch (error) {
+        if (error?.name !== 'AbortError') {
+          statusEl.textContent = error?.message || '操作失败';
+        }
+      }
+    };
   }
 
   async function apiFetch(url, options = {}) {
@@ -61,7 +75,7 @@ export function bindAlwaysOnPanel({ button, badge, token, enabled = () => true, 
       },
     });
     if (response.status === 204) return {};
-    const data = await response.json();
+    const data = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`);
     return data;
   }
@@ -97,12 +111,13 @@ export function bindAlwaysOnPanel({ button, badge, token, enabled = () => true, 
     } catch { /* ignore background badge error */ }
   }
 
-  async function renderOverview() {
+  async function renderOverview(seq = renderSeq, signal = renderController?.signal) {
     const [data, entitiesData, eventsData] = await Promise.all([
-      apiFetch('/api/always-on/overview'),
-      apiFetch('/api/always-on/entities'),
-      apiFetch('/api/always-on/events?limit=15'),
+      apiFetch('/api/always-on/overview', { signal }),
+      apiFetch('/api/always-on/entities', { signal }),
+      apiFetch('/api/always-on/events?limit=15', { signal }),
     ]);
+    if (seq !== renderSeq || !dialog.open) return;
     butlerToggle.checked = Boolean(data.butlerEnabled);
     updateBadge(data.stats);
     bodyEl.replaceChildren();
@@ -132,26 +147,26 @@ export function bindAlwaysOnPanel({ button, badge, token, enabled = () => true, 
           el('button', {
             type: 'button',
             class: 'always-on-btn primary',
-            onclick: async () => {
+            onclick: runAction(async () => {
               await apiFetch(`/api/always-on/approvals/${encodeURIComponent(item.id)}/resolve`, {
                 method: 'POST',
                 body: JSON.stringify({ decision: 'approved', note: noteInput.value.trim() || null }),
               });
               statusEl.textContent = `已批准：${item.summary}`;
               await renderCurrentTab();
-            },
+            }),
           }, '批准'),
           el('button', {
             type: 'button',
             class: 'always-on-btn',
-            onclick: async () => {
+            onclick: runAction(async () => {
               await apiFetch(`/api/always-on/approvals/${encodeURIComponent(item.id)}/resolve`, {
                 method: 'POST',
                 body: JSON.stringify({ decision: 'rejected', note: noteInput.value.trim() || null }),
               });
               statusEl.textContent = `已拒绝：${item.summary}`;
               await renderCurrentTab();
-            },
+            }),
           }, '拒绝'),
         );
         card.append(head, el('p', { class: 'always-on-meta' }, `${item.sessionName || item.scopeKey} · ${new Date(item.createdAt).toLocaleString()}`), noteInput, actions);
@@ -172,26 +187,26 @@ export function bindAlwaysOnPanel({ button, badge, token, enabled = () => true, 
           el('button', {
             type: 'button',
             class: 'always-on-btn primary',
-            onclick: async () => {
+            onclick: runAction(async () => {
               await apiFetch(`/api/always-on/proposals/${encodeURIComponent(prop.id)}/resolve`, {
                 method: 'POST',
                 body: JSON.stringify({ decision: 'accepted' }),
               });
               statusEl.textContent = `已采纳并更新目标：${prop.title}`;
               await renderCurrentTab();
-            },
+            }),
           }, '采纳'),
           el('button', {
             type: 'button',
             class: 'always-on-btn subtle',
-            onclick: async () => {
+            onclick: runAction(async () => {
               await apiFetch(`/api/always-on/proposals/${encodeURIComponent(prop.id)}/resolve`, {
                 method: 'POST',
                 body: JSON.stringify({ decision: 'rejected' }),
               });
               statusEl.textContent = `已忽略：${prop.title}`;
               await renderCurrentTab();
-            },
+            }),
           }, '忽略'),
         );
         card.append(chead, el('p', { class: 'always-on-meta' }, prop.rationale), actions);
@@ -254,15 +269,16 @@ export function bindAlwaysOnPanel({ button, badge, token, enabled = () => true, 
         entityRow.append(el('button', {
           type: 'button',
           class: selectedEntityKey === item.entityKey ? 'always-on-btn primary' : 'always-on-btn',
-          onclick: async () => {
+          onclick: runAction(async () => {
             selectedEntityKey = selectedEntityKey === item.entityKey ? null : item.entityKey;
-            await renderOverview();
-          },
+            await renderCurrentTab();
+          }),
         }, `${item.entityKey} (${item.count})`));
       }
       details.append(entityRow);
       if (selectedEntityKey) {
-        const tl = await apiFetch(`/api/always-on/entities/${encodeURIComponent(selectedEntityKey)}/timeline`);
+        const tl = await apiFetch(`/api/always-on/entities/${encodeURIComponent(selectedEntityKey)}/timeline`, { signal });
+        if (seq !== renderSeq || !dialog.open) return;
         const tlCard = el('article', { class: 'always-on-card' });
         tlCard.style.marginTop = '8px';
         tlCard.append(el('strong', {}, tl.entityKey));
@@ -280,9 +296,11 @@ export function bindAlwaysOnPanel({ button, badge, token, enabled = () => true, 
     bodyEl.append(details);
   }
 
-  async function renderBlueprints() {
+  async function renderBlueprints(seq = renderSeq, signal = renderController?.signal) {
     stopSpeech();
-    const data = await apiFetch('/api/always-on/blueprints');
+    const data = await apiFetch('/api/always-on/blueprints', { signal });
+    if (seq !== renderSeq || !dialog.open) return;
+    stopSpeech();
     bodyEl.replaceChildren();
 
     const head = el('div', { class: 'always-on-section-head' });
@@ -294,7 +312,7 @@ export function bindAlwaysOnPanel({ button, badge, token, enabled = () => true, 
         onclick: () => {
           showArchitect = !showArchitect;
           if (!showArchitect) architectAnalysis = null;
-          renderBlueprints();
+          void renderCurrentTab();
         },
       }, showArchitect ? '收起新建' : '＋ 新建目标'),
     );
@@ -352,7 +370,7 @@ export function bindAlwaysOnPanel({ button, badge, token, enabled = () => true, 
             });
             architectQIndex = 0;
             statusEl.textContent = '';
-            await renderBlueprints();
+            await renderCurrentTab();
           } catch (e) { statusEl.textContent = e.message; }
         },
       }, '梳理方案'));
@@ -375,7 +393,7 @@ export function bindAlwaysOnPanel({ button, badge, token, enabled = () => true, 
             el('button', {
               type: 'button',
               class: 'always-on-btn primary',
-              onclick: async () => {
+              onclick: runAction(async () => {
                 const val = ansInput.value.trim();
                 if (val) {
                   if (q.field === 'tacitRulesMd') architectAnalysis.draft.tacitRulesMd += `\n- ${val}`;
@@ -383,13 +401,13 @@ export function bindAlwaysOnPanel({ button, badge, token, enabled = () => true, 
                   else architectAnalysis.draft[q.field] = val;
                 }
                 architectQIndex++;
-                await renderBlueprints();
-              },
+                await renderCurrentTab();
+              }),
             }, '继续'),
             el('button', {
               type: 'button',
               class: 'always-on-btn subtle',
-              onclick: async () => { architectQIndex = architectAnalysis.questions.length; await renderBlueprints(); },
+              onclick: runAction(async () => { architectQIndex = architectAnalysis.questions.length; await renderCurrentTab(); }),
             }, '直接生成'),
           );
           qBox.append(ansInput, qRow);
@@ -401,7 +419,7 @@ export function bindAlwaysOnPanel({ button, badge, token, enabled = () => true, 
             el('button', {
               type: 'button',
               class: 'always-on-btn primary',
-              onclick: async () => {
+              onclick: runAction(async () => {
                 await apiFetch('/api/always-on/architect/materialize', {
                   method: 'POST',
                   body: JSON.stringify({
@@ -412,13 +430,13 @@ export function bindAlwaysOnPanel({ button, badge, token, enabled = () => true, 
                 architectAnalysis = null;
                 showArchitect = false;
                 statusEl.textContent = '目标已创建（默认暂停，建议先演练再开启）';
-                await renderBlueprints();
-              },
+                await renderCurrentTab();
+              }),
             }, '确认创建'),
             el('button', {
               type: 'button',
               class: 'always-on-btn subtle',
-              onclick: () => { architectAnalysis = null; renderBlueprints(); },
+              onclick: () => { architectAnalysis = null; void renderCurrentTab(); },
             }, '取消'),
           );
           archCard.append(recInput, matRow);
@@ -448,33 +466,33 @@ export function bindAlwaysOnPanel({ button, badge, token, enabled = () => true, 
         el('button', {
           type: 'button',
           class: 'always-on-btn',
-          onclick: async () => {
+          onclick: runAction(async () => {
             const nextStatus = bp.status === 'active' ? 'paused' : 'active';
             await apiFetch(`/api/always-on/blueprints/${encodeURIComponent(bp.slug)}/status`, {
               method: 'PATCH',
               body: JSON.stringify({ status: nextStatus }),
             });
             statusEl.textContent = nextStatus === 'active' ? `已开启：${bp.title}` : `已暂停：${bp.title}`;
-            await renderBlueprints();
-          },
+            await renderCurrentTab();
+          }),
         }, bp.status === 'active' ? '暂停' : '开启'),
         el('button', {
           type: 'button',
           class: 'always-on-btn',
-          onclick: async () => {
+          onclick: runAction(async () => {
             statusEl.textContent = '正在只读演练…';
             lastDryRun = await apiFetch(`/api/always-on/blueprints/${encodeURIComponent(bp.slug)}/dry-run`, { method: 'POST' });
             statusEl.textContent = '';
-            await renderBlueprints();
-          },
+            await renderCurrentTab();
+          }),
         }, '试运行'),
         el('button', {
           type: 'button',
           class: 'always-on-btn subtle',
-          onclick: async () => {
+          onclick: runAction(async () => {
             const res = await apiFetch(`/api/always-on/collectors/${encodeURIComponent(bp.slug)}/publish`, { method: 'POST', body: JSON.stringify({}) });
             statusEl.textContent = res.url ? `已生成记录页：${res.url}` : '已生成记录页';
-          },
+          }),
         }, '生成记录页'),
       );
       card.append(chead, el('p', { class: 'always-on-meta' }, bp.goal), actions);
@@ -482,8 +500,9 @@ export function bindAlwaysOnPanel({ button, badge, token, enabled = () => true, 
     }
   }
 
-  async function renderTimers() {
-    const data = await apiFetch('/api/always-on/timers');
+  async function renderTimers(seq = renderSeq, signal = renderController?.signal) {
+    const data = await apiFetch('/api/always-on/timers', { signal });
+    if (seq !== renderSeq || !dialog.open) return;
     data.timers = data.timers.filter(timer => !timer.scopeKey.startsWith('workstation:'));
     bodyEl.replaceChildren();
 
@@ -493,7 +512,7 @@ export function bindAlwaysOnPanel({ button, badge, token, enabled = () => true, 
       el('button', {
         type: 'button',
         class: showTimerForm ? 'always-on-btn subtle' : 'always-on-btn primary',
-        onclick: () => { showTimerForm = !showTimerForm; renderTimers(); },
+        onclick: () => { showTimerForm = !showTimerForm; void renderCurrentTab(); },
       }, showTimerForm ? '收起' : '＋ 新增提醒'),
     );
     bodyEl.append(head);
@@ -538,33 +557,35 @@ export function bindAlwaysOnPanel({ button, badge, token, enabled = () => true, 
         actions.append(el('button', {
           type: 'button',
           class: 'always-on-btn',
-          onclick: async () => {
+          onclick: runAction(async () => {
             await apiFetch(`/api/always-on/timers/${encodeURIComponent(t.id)}`, {
               method: 'PATCH',
               body: JSON.stringify({ action: t.status === 'active' ? 'pause' : 'resume' }),
             });
-            await renderTimers();
-          },
+            await renderCurrentTab();
+          }),
         }, t.status === 'active' ? '暂停' : '恢复'));
       }
       actions.append(el('button', {
         type: 'button',
         class: 'always-on-btn subtle',
-        onclick: async () => {
+        onclick: runAction(async () => {
           await apiFetch(`/api/always-on/timers/${encodeURIComponent(t.id)}`, { method: 'DELETE' });
-          await renderTimers();
-        },
+          await renderCurrentTab();
+        }),
       }, '删除'));
       card.append(chead, el('p', { class: 'always-on-meta' }, `${t.sessionName || t.scopeKey} · ${new Date(t.dueAt).toLocaleString()}`), actions);
       bodyEl.append(card);
     }
   }
 
-  async function renderMemory() {
-    const list = await apiFetch('/api/always-on/memory');
+  async function renderMemory(seq = renderSeq, signal = renderController?.signal) {
+    const list = await apiFetch('/api/always-on/memory', { signal });
+    if (seq !== renderSeq || !dialog.open) return;
     const allFiles = [...list.baseline, ...(list.blueprints || []), ...list.notes, ...list.progress, ...list.archive];
     if (!allFiles.some(f => f.path === activeMemoryPath)) activeMemoryPath = 'instructions.md';
-    const current = await apiFetch('/api/always-on/memory/file?' + new URLSearchParams({ path: activeMemoryPath }));
+    const current = await apiFetch('/api/always-on/memory/file?' + new URLSearchParams({ path: activeMemoryPath }), { signal });
+    if (seq !== renderSeq || !dialog.open) return;
 
     bodyEl.replaceChildren();
     const head = el('div', { class: 'always-on-section-head' });
@@ -573,12 +594,12 @@ export function bindAlwaysOnPanel({ button, badge, token, enabled = () => true, 
       el('button', {
         type: 'button',
         class: 'always-on-btn',
-        onclick: async () => {
+        onclick: runAction(async () => {
           statusEl.textContent = '正在整理记忆…';
           const res = await apiFetch('/api/always-on/memory/dream', { method: 'POST' });
           statusEl.textContent = `整理完成：归档 ${res.archived.length} 份，去重 ${res.dedupedNotes.length} 份`;
-          await renderMemory();
-        },
+          await renderCurrentTab();
+        }),
       }, '整理记忆'),
     );
     bodyEl.append(head);
@@ -588,10 +609,10 @@ export function bindAlwaysOnPanel({ button, badge, token, enabled = () => true, 
       fileRow.append(el('button', {
         type: 'button',
         class: file.path === activeMemoryPath ? 'always-on-btn primary' : 'always-on-btn',
-        onclick: async () => {
+        onclick: runAction(async () => {
           activeMemoryPath = file.path;
-          await renderMemory();
-        },
+          await renderCurrentTab();
+        }),
       }, `${file.path}${file.locked ? ' 🔒' : ''}`));
     }
     bodyEl.append(fileRow);
@@ -604,14 +625,14 @@ export function bindAlwaysOnPanel({ button, badge, token, enabled = () => true, 
       el('button', {
         type: 'button',
         class: 'always-on-btn primary',
-        onclick: async () => {
+        onclick: runAction(async () => {
           await apiFetch('/api/always-on/memory/file', {
             method: 'PUT',
             body: JSON.stringify({ path: current.path, content: textarea.value }),
           });
           statusEl.textContent = `已保存 ${current.path}`;
-          await renderMemory();
-        },
+          await renderCurrentTab();
+        }),
       }, '保存'),
     );
     editor.append(textarea, saveRow);
@@ -620,16 +641,20 @@ export function bindAlwaysOnPanel({ button, badge, token, enabled = () => true, 
 
   async function renderCurrentTab() {
     if (!dialog.open) return;
+    renderController?.abort();
+    renderController = new AbortController();
+    const seq = ++renderSeq;
+    const { signal } = renderController;
     stopSpeech();
     statusEl.textContent = '正在加载…';
     try {
-      if (currentTab === 'overview') await renderOverview();
-      else if (currentTab === 'blueprints') await renderBlueprints();
-      else if (currentTab === 'timers') await renderTimers();
-      else await renderMemory();
-      if (statusEl.textContent === '正在加载…') statusEl.textContent = '';
+      if (currentTab === 'overview') await renderOverview(seq, signal);
+      else if (currentTab === 'blueprints') await renderBlueprints(seq, signal);
+      else if (currentTab === 'timers') await renderTimers(seq, signal);
+      else await renderMemory(seq, signal);
+      if (seq === renderSeq && statusEl.textContent === '正在加载…') statusEl.textContent = '';
     } catch (error) {
-      statusEl.textContent = error.message;
+      if (seq === renderSeq && error?.name !== 'AbortError') statusEl.textContent = error.message;
     }
   }
 
@@ -657,7 +682,12 @@ export function bindAlwaysOnPanel({ button, badge, token, enabled = () => true, 
   dialog.querySelector('[data-refresh]').onclick = () => renderCurrentTab();
   dialog.querySelector('[data-close]').onclick = () => dialog.close();
   let opener = button;
-  dialog.addEventListener('close', () => { stopSpeech(); if (opener?.isConnected) opener.focus(); });
+  dialog.addEventListener('close', () => {
+    renderSeq += 1;
+    renderController?.abort();
+    stopSpeech();
+    if (opener?.isConnected) opener.focus();
+  });
 
   function open(tab = 'overview', trigger = button) {
     if (!enabled() || !token()) return;

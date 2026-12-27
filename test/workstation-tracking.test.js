@@ -217,4 +217,28 @@ test('one-to-one Telegram bindings are owner-only and survive restart, retries a
   );
   assert.equal(handoff.reboundBots, 1);
   assert.notEqual(reopened.telegramBinding(7).key, beforeHandoffKey, 'recordHandoff bumps Telegram revision on Bot rebind');
+
+  // Session rename also updates pinned workfile outputs (session + identity) and survives malformed proposals
+  const outTask = f.store.trackTask({
+    title: '带产物任务',
+    anchor: 'turn:9',
+    target: { session: 'alpha', createdAt: 7000, provider: 'agy', threadId: 't-alpha' },
+  });
+  f.store.updateTask(outTask.id, {
+    output: { kind: 'workfile', session: 'alpha', identity: 'old-id-1', itemId: 'item-1', versionId: 'v1', title: '报告' },
+  });
+  f.store.createProposal({
+    title: '无合法 target 的提案',
+    prompt: '核查',
+    dispatchMode: 'session',
+    dispatchConfig: { target: { session: 'alpha', provider: 'invalid-provider' } },
+  });
+  const outRename = f.store.recordSessionRename('alpha', 'beta', {
+    createdAt: 7000,
+    workfileIdentityMap: { 'old-id-1': 'new-id-1' },
+  });
+  assert.equal(outRename.outputs, 1);
+  const updatedOutTask = f.store.task(outTask.id);
+  assert.equal(updatedOutTask.outputs[0].session, 'beta');
+  assert.equal(updatedOutTask.outputs[0].identity, 'new-id-1');
 });

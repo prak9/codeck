@@ -261,6 +261,28 @@ test('cross-provider hot handoff preserves workfiles, tracks workstation tasks/b
     const updatedTask = workstation.task(task.id);
     assert.ok(updatedTask.runs.some((r) => r.status === 'handed_off' && r.target.provider === 'claude'));
     assert.ok(updatedTask.updates.some((u) => u.handoff?.fromProvider === 'agy' && u.handoff?.toProvider === 'claude'));
+
+    // Even when submitBrief throws, workfile copy, checkpoint set, and workstation rebind still complete
+    const resSubmitFail = await handoffSession({
+      sourceName: 'research',
+      client: 'codex',
+      sendBrief: true,
+    }, {
+      listSessions: async () => sessions,
+      killSession: async (name) => { sessions = sessions.filter((s) => s.name !== name); },
+      createSession: async (opts) => {
+        sessions.push({ name: opts.name, createdAt: 3000, agent: { kind: opts.client, id: 'codex-t3', cwd: opts.cwd } });
+      },
+      submitBrief: async () => { throw new Error('terminal busy'); },
+      checkpoints,
+      workfiles,
+      workstation,
+    });
+    assert.equal(resSubmitFail.briefSent, false);
+    assert.match(resSubmitFail.briefError, /terminal busy/);
+    assert.equal(resSubmitFail.copiedWorkfiles, 1);
+    assert.equal(resSubmitFail.reboundBots, 1);
+    assert.equal(workstation.bot(bot.id).target.threadId, 'codex-t3');
   } finally {
     alwaysOn.close();
     await fs.rm(dir, { recursive: true, force: true });

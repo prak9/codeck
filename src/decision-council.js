@@ -31,16 +31,45 @@ function buildSeatPrompt(title, prompt) {
   ].join('\n');
 }
 
+function formatCouncilError(error, provider, timeoutMs) {
+  const isTimeout = error?.killed === true || error?.code === 'ETIMEDOUT' || /timed?\s*out/i.test(String(error?.message || ''));
+  if (isTimeout) {
+    const sec = Math.max(1, Math.round((Number(timeoutMs) || DEFAULT_TIMEOUT_MS) / 1000));
+    return `${provider} 执行超时（>${sec}s）`;
+  }
+  const rawMsg = String(error?.message || error || '未知错误').trim();
+  const stderr = String(error?.stderr || '').trim();
+  let detail;
+  if (/^Command failed:/u.test(rawMsg)) {
+    const lines = stderr.split('\n').map((l) => l.trim()).filter((l) => l && !/^Command failed:/u.test(l));
+    detail = lines.slice(-2).join('；') || (error?.code != null ? `子进程异常退出（退出码 ${error.code}）` : '子进程异常终止');
+  } else {
+    detail = rawMsg.split('\n')[0].trim();
+  }
+  return detail.length > 240 ? `${detail.slice(0, 239)}…` : detail;
+}
+
 async function defaultProviderRunner({ provider, prompt, cwd, timeoutMs }) {
   const adapter = getProviderAdapter(provider);
   const spec = adapter?.councilExecSpec?.(prompt, cwd);
   if (!spec) throw new Error(`Provider ${provider} 不支持非交互会诊执行`);
-  const { stdout, stderr } = await exec(spec.command, spec.args, {
-    cwd: cwd || process.cwd(),
-    timeout: timeoutMs,
-    maxBuffer: 4 * 1024 * 1024,
-    env: { ...process.env, ...spec.env },
-  });
+  let stdout = '';
+  let stderr = '';
+  try {
+    const out = await exec(spec.command, spec.args, {
+      cwd: cwd || process.cwd(),
+      timeout: timeoutMs,
+      maxBuffer: 4 * 1024 * 1024,
+      env: { ...process.env, ...spec.env },
+    });
+    stdout = out.stdout;
+    stderr = out.stderr;
+  } catch (error) {
+    const wrapped = new Error(formatCouncilError(error, provider, timeoutMs));
+    wrapped.killed = Boolean(error?.killed);
+    wrapped.code = error?.code ?? null;
+    throw wrapped;
+  }
   const text = String(stdout || '').trim() || String(stderr || '').trim();
   if (!text) throw new Error(`${provider} 返回空输出`);
   return { output: text.slice(0, MAX_OUTPUT_CHARS), model: null };
@@ -164,6 +193,10 @@ export function createDecisionCouncil({
     const cleanPrompt = String(prompt || '').trim();
     if (!cleanPrompt) throw councilError(400, '请提供会诊议题内容（prompt）');
     if (cleanPrompt.length > MAX_PROMPT_CHARS) throw councilError(400, `会诊议题不能超过 ${MAX_PROMPT_CHARS} 字`);
+    const cleanFolder = String(folder || 'council').trim();
+    if (publish && cleanFolder && !/^[\p{L}\p{N}][\p{L}\p{N}_-]{0,63}$/u.test(cleanFolder)) {
+      throw councilError(400, '无效的 Pages 文件夹名（仅允许字母、数字、下划线与连字符）');
+    }
     const cleanTitle = String(title || '').trim().slice(0, 160) || cleanPrompt.split('\n')[0].slice(0, 60);
     const boundedTimeout = Math.min(600_000, Math.max(1_000, Number(timeoutMs) || DEFAULT_TIMEOUT_MS));
     const selectedProviders = await resolveProviders(providers);
@@ -204,7 +237,7 @@ export function createDecisionCouncil({
           durationMs: Math.max(0, now() - seatStart),
           output: '',
           summary: '',
-          error: error?.message || String(error),
+          error: formatCouncilError(error, provider, boundedTimeout),
         };
       }
     }));
@@ -228,18 +261,24 @@ export function createDecisionCouncil({
     };
     record.markdown = renderCouncilMarkdown(record);
 
+    await saveRecord(record);
+
     if (publish && pageStore) {
-      const published = await pageStore.publish({
-        title: `决策会诊：${cleanTitle}`,
-        layout: 'markdown',
-        folder: folder || 'council',
-        markdown: record.markdown,
-        source: { key: `council:${id}` },
-      });
-      record.page = { id: published.id, url: published.url, title: published.title, folder: published.folder || null };
+      try {
+        const published = await pageStore.publish({
+          title: `决策会诊：${cleanTitle}`,
+          layout: 'markdown',
+          folder: cleanFolder || 'council',
+          markdown: record.markdown,
+          source: { key: `council:${id}` },
+        });
+        record.page = { id: published.id, url: published.url, title: published.title, folder: published.folder || null };
+      } catch (error) {
+        record.page = { error: error.message };
+      }
+      await saveRecord(record);
     }
 
-    await saveRecord(record);
     return record;
   }
 

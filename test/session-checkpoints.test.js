@@ -84,11 +84,14 @@ test('rename preserves checkpoint even when target name has a stale dead entry',
  const store = await createCheckpoints(file);
  const deadTarget = { name: 'joelead', createdAt: 100, agent: { kind: 'codex', id: 'old-dead' } };
  const activeSrc = { name: 'joe', createdAt: 200, agent: { kind: 'agy', id: 'live-agy' } };
- await store.set(deadTarget, { text: '旧死会话便签' });
+ await store.set(deadTarget, { text: '旧死会话便签', progress: { goal: '旧目标1' } });
+ await store.set(deadTarget, { text: '旧死会话新任务', newTask: true, progress: { goal: '旧目标2' } });
  await store.set(activeSrc, { text: '活跃会话便签', progress: { goal: '盯期货日报' } });
  await store.rename('joe', 'joelead', activeSrc);
  const renamed = { ...activeSrc, name: 'joelead' };
  assert.equal(store.get(renamed)?.text, '活跃会话便签');
  assert.equal(store.get(renamed)?.progress?.goal, '盯期货日报');
  assert.equal(store.get(activeSrc), null);
+ const persisted = JSON.parse(await fs.readFile(file, 'utf8'));
+ assert.ok(persisted.joelead.archives.some((a) => a.progress?.goal === '旧目标1'), 'existing archives on overwritten name must be preserved');
 });

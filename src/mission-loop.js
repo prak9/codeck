@@ -62,6 +62,9 @@ export function classifyExecutionFailure(error) {
 }
 
 export function formatExecutionError(error, { role = 'worker', provider = '', timeoutMs = 0 } = {}) {
+  if (error?.formatted === true && typeof error.message === 'string' && error.message.trim()) {
+    return error.message.trim();
+  }
   const roleLabel = ROLE_LABELS[role] || role;
   const providerTag = provider ? `（${provider}）` : '';
   const failureClass = classifyExecutionFailure(error);
@@ -150,36 +153,31 @@ export function extractStructuredJson(text) {
     }
   }
 
-  // Fallback: locate balanced JSON object starting from last closing brace.
-  const end = raw.lastIndexOf('}');
-  if (end === -1) return null;
-  let depth = 0;
-  let inString = false;
-  let escaped = false;
-  for (let i = end; i >= 0; i -= 1) {
-    const ch = raw[i];
-    if (inString) {
-      if (escaped) {
-        escaped = false;
-      } else if (ch === '\\') {
-        escaped = true;
-      } else if (ch === '"') {
-        inString = false;
+  // Fallback: scan closing braces from right to left and locate balanced JSON objects.
+  for (let end = raw.lastIndexOf('}'); end !== -1; end = raw.lastIndexOf('}', end - 1)) {
+    let depth = 0;
+    let inString = false;
+    for (let i = end; i >= 0; i -= 1) {
+      const ch = raw[i];
+      if (ch === '"') {
+        let backslashes = 0;
+        for (let j = i - 1; j >= 0 && raw[j] === '\\'; j -= 1) backslashes += 1;
+        if (backslashes % 2 === 0) inString = !inString;
+        continue;
       }
-      continue;
-    }
-    if (ch === '"') {
-      inString = true;
-    } else if (ch === '}') {
-      depth += 1;
-    } else if (ch === '{') {
-      depth -= 1;
-      if (depth === 0) {
-        try {
-          const parsed = JSON.parse(raw.slice(i, end + 1));
-          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
-        } catch {
-          return null;
+      if (inString) continue;
+      if (ch === '}') {
+        depth += 1;
+      } else if (ch === '{') {
+        depth -= 1;
+        if (depth === 0) {
+          try {
+            const parsed = JSON.parse(raw.slice(i, end + 1));
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
+          } catch {
+            // Continue searching earlier closing braces.
+          }
+          break;
         }
       }
     }
@@ -214,6 +212,7 @@ export async function defaultProviderRunner({
     stderr = out.stderr;
   } catch (error) {
     const wrapped = new Error(formatExecutionError(error, { role, provider, timeoutMs }));
+    wrapped.formatted = true;
     wrapped.cause = error;
     wrapped.failureClass = classifyExecutionFailure(error);
     wrapped.killed = Boolean(error?.killed);
@@ -234,12 +233,15 @@ export function buildLeadPrompt({
   recentLedger = [],
   constraints = [],
   workerTimeoutMs = DEFAULT_TIMEOUT_MS,
+  criticEnabled = true,
 }) {
   const workerBudgetMin = Math.max(5, Math.round((Number(workerTimeoutMs) || DEFAULT_TIMEOUT_MS) / 60_000));
   const targetFinishMin = Math.max(3, Math.round(workerBudgetMin * 0.65));
   const lines = [
     '你正在担任自主研究/工程组织中的【主管（Lead Agent）】。',
-    '你的职责不是盲目干活，而是：基于传感器事实与历史墓志铭，决定今天是否值得立题、拆解单一可证伪假设派给下属 Worker、设定冷启动 Critic 的核验清单；若发现重大反证或硬阻塞，直接选择 escalate；若无高价值信号则选择 skip。',
+    criticEnabled
+      ? '你的职责不是盲目干活，而是：基于传感器事实与历史墓志铭，决定今天是否值得立题、拆解单一可证伪假设派给下属 Worker、设定冷启动 Critic 的核验清单；若发现重大反证或硬阻塞，直接选择 escalate；若无高价值信号则选择 skip。'
+      : '你的职责不是盲目干活，而是：基于传感器事实与历史墓志铭，决定今天是否值得立题、拆解单一可证伪假设派给下属 Worker、设定客观硬指标验收清单；若发现重大反证或硬阻塞，直接选择 escalate；若无高价值信号则选择 skip。',
     '',
     '## 高质量派工与高管汇报铁律',
     `- **时间预算守卫（防超时）**：下属 Worker 单轮硬超时为 ${workerBudgetMin} 分钟；你的 workerBrief 必须按「先证伪后展开」设计为 **${targetFinishMin} 分钟内可稳定落盘** 的最小可行验证路径（3～5 个核心证伪步骤，任一硬门槛失败即止损判 DIES），严禁一口气塞入过多外围长文阅读或全量扫库。`,
@@ -451,14 +453,20 @@ export function shouldEscalateOutcome(outcome, escalationPolicy = 'major_only') 
 }
 
 export function renderMissionMarkdown(record) {
-  const meta = OUTCOME_META[record.outcome] || { label: record.outcome || '未知状态', callout: 'NOTE' };
+  const hasCritic = Boolean(record.providers?.critic?.requested);
+  const baseMeta = OUTCOME_META[record.outcome] || { label: record.outcome || '未知状态', callout: 'NOTE' };
+  const meta = !hasCritic && record.outcome === 'SURVIVES'
+    ? { ...baseMeta, label: '候选通过验证' }
+    : baseMeta;
   const lastRound = record.rounds.at(-1);
   const topicText = record.leadPlan?.topic && record.leadPlan.topic !== record.title ? record.leadPlan.topic : '';
   const headline = record.summary || record.leadPlan?.executiveSummary || '已完成本轮研判。';
   const decisionNeeded = String(record.leadPlan?.decisionNeeded || '').trim();
   const criticText = lastRound?.critic
-    ? `${lastRound.critic.verdict}${lastRound.critic.summary ? ` · ${sanitizePlainSummary(lastRound.critic.summary, 80)}` : ''}`
-    : '未进入审稿';
+    ? (lastRound.critic.verdict === 'SKIPPED'
+      ? '已关闭（确定性守门直判）'
+      : `${lastRound.critic.verdict}${lastRound.critic.summary ? ` · ${sanitizePlainSummary(lastRound.critic.summary, 80)}` : ''}`)
+    : (hasCritic ? '未进入审稿' : '已关闭');
 
   const lines = [
     `# ${record.title}${topicText ? ` · ${topicText}` : ''}`,
@@ -467,7 +475,7 @@ export function renderMissionMarkdown(record) {
     `> **${meta.label}**：${headline}`,
     ...(decisionNeeded ? [`> **需要你拍板**：${decisionNeeded}`] : []),
     '',
-    '| 结论状态 | 核心选题 | 内部互审 | 总耗时 | 异构审稿结论 |',
+    `| 结论状态 | 核心选题 | 内部轮次 | 总耗时 | ${hasCritic ? '异构审稿结论' : '门禁核验'} |`,
     '| :--- | :--- | :--- | :--- | :--- |',
     `| **${meta.label}** (\`${record.outcome}\`) | ${topicText || '—'} | ${record.rounds.length} / ${record.maxReviewRounds + 1} 轮 | ${formatDurationHuman(record.durationMs)} | ${criticText.replace(/\|/gu, '／')} |`,
     '',
@@ -495,7 +503,7 @@ export function renderMissionMarkdown(record) {
 
   // Section 3: Execution & Cold-Start Critic review summary
   if (record.rounds.length) {
-    lines.push(`## ${record.inlineReportMarkdown ? '三' : '二'}、沙盒验证与冷启动异构审稿`, '');
+    lines.push(`## ${record.inlineReportMarkdown ? '三' : '二'}、${hasCritic ? '沙盒验证与冷启动异构审稿' : '沙盒验证与确定性门禁'}`, '');
     for (const round of record.rounds) {
       lines.push(`### 第 ${round.round} 轮（耗时 ${formatDurationHuman(round.worker.durationMs + (round.critic?.durationMs || 0))}）`);
       if (round.worker.error) {
@@ -507,7 +515,11 @@ export function renderMissionMarkdown(record) {
         }
       }
       if (round.critic) {
-        lines.push(`- **冷启动审稿人（\`${round.critic.realizedProvider || round.critic.requestedProvider}\`）**：**${round.critic.verdict}**${round.critic.summary ? ` — ${round.critic.summary}` : ''}`);
+        if (round.critic.verdict === 'SKIPPED') {
+          lines.push(`- **审稿门禁**：${round.critic.summary || '已关闭外部 Critic，按确定性守门与沙盒验证直判'}`);
+        } else {
+          lines.push(`- **冷启动审稿人（\`${round.critic.realizedProvider || round.critic.requestedProvider || 'off'}\`）**：**${round.critic.verdict}**${round.critic.summary ? ` — ${round.critic.summary}` : ''}`);
+        }
         const checks = Array.isArray(round.critic.checklistResults) ? round.critic.checklistResults : [];
         if (checks.length) {
           lines.push('', '| 必检项 | 判定 | 核查依据 |', '| :--- | :--- | :--- |');
@@ -537,7 +549,7 @@ export function renderMissionMarkdown(record) {
     `- **Mission ID**：\`${record.id}\``,
     `- **执行时间**：${record.createdAt}`,
     `- **升级判定**：${record.escalation?.reason || '—'}`,
-    `- **引擎实跑**：Lead \`${record.providers.lead.requested}\`→\`${record.providers.lead.realized || '—'}\` / Worker \`${record.providers.worker.requested}\`→\`${record.providers.worker.realized || '—'}\` / Critic \`${record.providers.critic.requested}\`→\`${record.providers.critic.realized || '—'}\``,
+    `- **引擎实跑**：Lead \`${record.providers.lead.requested}\`→\`${record.providers.lead.realized || '—'}\` / Worker \`${record.providers.worker.requested}\`→\`${record.providers.worker.realized || '—'}\` / Critic \`${record.providers.critic.requested || 'off'}\`→\`${record.providers.critic.realized || '—'}\``,
     ...(record.botName ? [`- **归属 Bot**：${record.botName}（\`${record.botId}\`）`] : []),
     ...(record.cwd ? [`- **工作目录**：\`${record.cwd}\``] : []),
     ...(record.leadPlan?.editableSurface ? [`- **可调面**：\`${record.leadPlan.editableSurface}\``] : []),
@@ -635,7 +647,7 @@ export function createMissionLoop({
       String(record.rounds.length),
       cleanTsvCell(record.providers.lead.realized || record.providers.lead.requested, 24),
       cleanTsvCell(record.providers.worker.realized || record.providers.worker.requested, 24),
-      cleanTsvCell(record.providers.critic.realized || record.providers.critic.requested, 24),
+      cleanTsvCell(record.providers.critic.realized || record.providers.critic.requested || 'off', 24),
       record.escalation?.escalated ? 'true' : 'false',
       cleanTsvCell(record.page?.url || '', 200),
       cleanTsvCell(record.inbox?.id || '', 64),
@@ -655,7 +667,13 @@ export function createMissionLoop({
     return byName;
   }
 
-  async function resolveRoleProviders({ leadProvider, workerProvider, criticProvider, allowHomogeneousCritic = false }) {
+  async function resolveRoleProviders({
+    leadProvider,
+    workerProvider,
+    criticProvider,
+    skipCritic = false,
+    allowHomogeneousCritic = false,
+  }) {
     let available = [...COUNCIL_PROVIDER_IDS];
     if (typeof healthMonitor?.snapshot === 'function') {
       const snap = await healthMonitor.snapshot().catch(() => null);
@@ -669,7 +687,12 @@ export function createMissionLoop({
     const pickWorker = workerProvider ? String(workerProvider).trim() : pickLead;
     if (!isCouncilProvider(pickWorker)) throw missionError(400, `不支持的 Worker 引擎：${pickWorker}`);
 
-    let pickCritic = criticProvider ? String(criticProvider).trim() : '';
+    const rawCritic = criticProvider === false || criticProvider === null ? 'none' : String(criticProvider || '').trim();
+    if (skipCritic || ['none', 'off', 'false', 'disabled'].includes(rawCritic.toLowerCase())) {
+      return { lead: pickLead, worker: pickWorker, critic: null };
+    }
+
+    let pickCritic = rawCritic;
     if (!pickCritic) {
       pickCritic = available.find((id) => id !== pickWorker && id !== pickLead)
         || available.find((id) => id !== pickWorker)
@@ -691,6 +714,7 @@ export function createMissionLoop({
     leadProvider = '',
     workerProvider = '',
     criticProvider = '',
+    skipCritic = false,
     leadModel = '',
     workerModel = '',
     criticModel = '',
@@ -733,10 +757,14 @@ export function createMissionLoop({
     const effectiveWorkerTimeout = clampTimeout(workerTimeoutMs, boundedTimeout);
     const effectiveCriticTimeout = clampTimeout(criticTimeoutMs, boundedTimeout);
 
+    const effectiveSkipCritic = Boolean(skipCritic || botMission.skipCritic);
     const providers = await resolveRoleProviders({
       leadProvider: leadProvider || botMission.leadProvider || '',
       workerProvider: workerProvider || botMission.workerProvider || '',
-      criticProvider: criticProvider || botMission.criticProvider || '',
+      criticProvider: criticProvider !== '' && criticProvider !== undefined
+        ? criticProvider
+        : (botMission.criticProvider ?? ''),
+      skipCritic: effectiveSkipCritic,
       allowHomogeneousCritic,
     });
 
@@ -813,7 +841,8 @@ export function createMissionLoop({
 
     if (dryRun) {
       record.outcome = sensorResult.forceOutcome || 'DRY_RUN';
-      record.summary = `Dry-Run 预检完成：Lead=${providers.lead} / Worker=${providers.worker} / Critic=${providers.critic}（异构）；策略=${effectivePolicy}；${record.sensor.summary || '无传感器阻塞'}`;
+      const criticDesc = providers.critic ? `${providers.critic}（异构）` : '已关闭';
+      record.summary = `Dry-Run 预检完成：Lead=${providers.lead} / Worker=${providers.worker} / Critic=${criticDesc}；策略=${effectivePolicy}；${record.sensor.summary || '无传感器阻塞'}`;
       record.escalation = { publishPage: false, pushInbox: false, escalated: false, reason: 'Dry-Run 不写入外部状态或 Inbox' };
       record.durationMs = Math.max(0, now() - startedMs);
       record.markdown = renderMissionMarkdown(record);
@@ -835,6 +864,7 @@ export function createMissionLoop({
       recentLedger,
       constraints,
       workerTimeoutMs: effectiveWorkerTimeout,
+      criticEnabled: Boolean(providers.critic),
     });
     const leadStart = now();
     let leadRaw = '';
@@ -858,7 +888,7 @@ export function createMissionLoop({
       leadExecutiveBrief = res && typeof res === 'object' && typeof res.humanBrief === 'string'
         ? res.humanBrief.trim()
         : '';
-      record.providers.lead.realized = providers.lead;
+      record.providers.lead.realized = res?.realizedProvider || providers.lead;
       record.providers.lead.model = res?.model || null;
     } catch (error) {
       if (error?.defer) {
@@ -1019,7 +1049,69 @@ export function createMissionLoop({
         }
       }
 
-      // Stage 3: Cold-Start Heterogeneous Critic (ZERO Builder reasoning context)
+      const resolveWorkerOutcome = (criticNote = '') => {
+        const claimed = String(workerEntry.parsed?.claimedVerdict || '').toUpperCase();
+        if (claimed === 'DIES' || workerEntry.status === 'dies') {
+          return {
+            outcome: 'DIES',
+            summary: workerEntry.parsed?.summary || criticNote || '假设已被客观验证证伪，静默入墓志铭',
+          };
+        }
+        if (claimed === 'HARD_BLOCKER' || workerEntry.status === 'blocked') {
+          return {
+            outcome: 'HARD_BLOCKER',
+            summary: workerEntry.parsed?.summary || criticNote || '沙盒执行遇到环境/权限硬阻塞，需人工介入',
+          };
+        }
+        if (claimed === 'MAJOR_DISCONFIRMATION') {
+          return {
+            outcome: 'MAJOR_DISCONFIRMATION',
+            summary: workerEntry.parsed?.summary || criticNote || '发现重大反证，升级拍板',
+          };
+        }
+        if (claimed === 'SURVIVES') {
+          return {
+            outcome: 'SURVIVES',
+            summary: workerEntry.parsed?.summary || criticNote || '候选方案通过门禁验证',
+          };
+        }
+        return {
+          outcome: 'HARD_BLOCKER',
+          summary: workerEntry.parsed?.summary || criticNote || `沙盒研究员未输出合法终态判定（${claimed || '空'}），按 fail-closed 拦截`,
+        };
+      };
+
+      // Stage 3: Cold-Start Heterogeneous Critic (skipped cleanly when Critic is disabled)
+      if (!providers.critic) {
+        const criticEntry = {
+          requestedProvider: null,
+          realizedProvider: null,
+          model: null,
+          verdict: hardVetoReason ? 'REJECT' : 'SKIPPED',
+          confidence: null,
+          summary: hardVetoReason
+            ? `确定性守门硬否决：${hardVetoReason}`
+            : '已关闭 Critic 审稿，按确定性证据守门与沙盒验证结论裁决',
+          checklistResults: [],
+          fatalFlaws: [],
+          findings: hardVetoReason ? [`[HARD_VETO] ${hardVetoReason}`] : [],
+          revisionInstructions: '',
+          escalationOutcome: '',
+          durationMs: 0,
+          error: null,
+        };
+        record.rounds.push({ round, worker: workerEntry, critic: criticEntry });
+        if (hardVetoReason) {
+          record.outcome = 'DIES';
+          record.summary = criticEntry.summary;
+        } else {
+          const decided = resolveWorkerOutcome();
+          record.outcome = decided.outcome;
+          record.summary = decided.summary;
+        }
+        break;
+      }
+
       const criticPrompt = buildColdStartCriticPrompt({
         title: cleanTitle,
         objective: cleanObjective,
@@ -1060,10 +1152,11 @@ export function createMissionLoop({
           timeoutMs: effectiveCriticTimeout,
         });
         const cOutput = typeof cRes === 'string' ? cRes : String(cRes?.output || '');
-        criticEntry.realizedProvider = providers.critic;
+        const realizedCritic = cRes?.realizedProvider || providers.critic;
+        criticEntry.realizedProvider = realizedCritic;
         criticEntry.model = cRes?.model || null;
         criticEntry.durationMs = Math.max(0, now() - criticStart);
-        record.providers.critic.realized = providers.critic;
+        record.providers.critic.realized = realizedCritic;
         record.providers.critic.model = criticEntry.model;
 
         const parsedCritic = extractStructuredJson(cOutput);
@@ -1071,7 +1164,7 @@ export function createMissionLoop({
         if (!['AGREE', 'REVISE', 'REJECT', 'ESCALATE'].includes(verdict)) {
           criticEntry.verdict = 'ESCALATE';
           criticEntry.escalationOutcome = 'HARD_BLOCKER';
-          criticEntry.summary = `冷启动 Critic（${providers.critic}）未输出合法裁决 JSON，按 fail-closed 拦截`;
+          criticEntry.summary = `冷启动 Critic（${realizedCritic}）未输出合法裁决 JSON，按 fail-closed 拦截`;
           criticEntry.findings = [clipText(cOutput, 500)];
         } else {
           criticEntry.verdict = verdict;
@@ -1094,7 +1187,9 @@ export function createMissionLoop({
           // Fail-closed checklist guard: Critic cannot sign AGREE if any checklist item is FAIL or fatalFlaws exist
           const failedChecks = criticEntry.checklistResults.filter((c) => c.status === 'FAIL');
           const claimed = String(workerEntry.parsed?.claimedVerdict || '').toUpperCase();
-          if (criticEntry.verdict === 'AGREE' && claimed !== 'DIES' && (failedChecks.length > 0 || criticEntry.fatalFlaws.length > 0)) {
+          const exemptFromChecklistGuard = claimed === 'DIES' || workerEntry.status === 'dies'
+            || claimed === 'HARD_BLOCKER' || workerEntry.status === 'blocked';
+          if (criticEntry.verdict === 'AGREE' && !exemptFromChecklistGuard && (failedChecks.length > 0 || criticEntry.fatalFlaws.length > 0)) {
             criticEntry.verdict = round <= boundedRounds ? 'REVISE' : 'REJECT';
             const reasonBits = [
               ...failedChecks.map((c) => `未通过「${c.item}」：${c.note || 'FAIL'}`),
@@ -1123,17 +1218,9 @@ export function createMissionLoop({
       record.rounds.push({ round, worker: workerEntry, critic: criticEntry });
 
       if (criticEntry.verdict === 'AGREE') {
-        const claimed = String(workerEntry.parsed?.claimedVerdict || '').toUpperCase();
-        if (claimed === 'DIES' || workerEntry.status === 'dies') {
-          record.outcome = 'DIES';
-          record.summary = workerEntry.parsed?.summary || criticEntry.summary || '假设已被客观验证证伪（Critic 复核一致），静默入墓志铭';
-        } else if (claimed === 'MAJOR_DISCONFIRMATION') {
-          record.outcome = 'MAJOR_DISCONFIRMATION';
-          record.summary = workerEntry.parsed?.summary || criticEntry.summary || '发现重大反证，经异构 Critic 复核一致，升级拍板';
-        } else {
-          record.outcome = 'SURVIVES';
-          record.summary = workerEntry.parsed?.summary || criticEntry.summary || '候选策略通过全部门禁与冷启动异构 Critic 复核';
-        }
+        const decided = resolveWorkerOutcome(criticEntry.summary);
+        record.outcome = decided.outcome;
+        record.summary = decided.summary;
         break;
       }
 
@@ -1347,6 +1434,7 @@ export function mountMissionLoopRoutes(app, { ownerOnly, missionLoop }) {
         leadProvider: body.leadProvider,
         workerProvider: body.workerProvider,
         criticProvider: body.criticProvider,
+        skipCritic: Boolean(body.skipCritic),
         allowHomogeneousCritic: Boolean(body.allowHomogeneousCritic),
         maxReviewRounds: body.maxReviewRounds,
         escalationPolicy: body.escalationPolicy,

@@ -329,4 +329,48 @@ test('acquirePackLock, cooldown backoff, directorTitle, and provider missionExec
   const codexWrite = getProviderAdapter('codex').missionExecSpec('hi', { cwd: '/tmp', mode: 'sandbox_write', addDirs: ['/tmp/shared'] });
   assert.ok(codexWrite.args.includes('workspace-write'));
   assert.ok(codexWrite.args.includes('--add-dir'));
+
+  // Stale empty/corrupt lockfile older than 10s is recovered cleanly without deadlocking
+  const corruptLock = path.join(root, 'corrupt.lock');
+  await fs.writeFile(corruptLock, '');
+  const oldTime = new Date(Date.now() - 20_000);
+  await fs.utimes(corruptLock, oldTime, oldTime);
+  const recoveredCorrupt = await acquirePackLock(corruptLock);
+  assert.ok(recoveredCorrupt, 'stale empty lockfile must be recovered');
+  await recoveredCorrupt();
+
+  // Pack supports critic: false, string role overrides in modes, and recomputing defaultCritic on worker override
+  const packDir = path.join(root, 'mission-packs', 'flex-pack');
+  await fs.mkdir(packDir, { recursive: true });
+  await fs.writeFile(path.join(packDir, 'mission.json'), JSON.stringify({
+    id: 'flex-pack',
+    title: '灵活配置（{{date}}）',
+    cwd: root,
+    objective: '测试无 Critic 与 modes 字符串角色覆盖',
+    lead: 'agy',
+    worker: 'agy',
+    critic: false,
+    modes: {
+      codexMode: { lead: 'codex', worker: 'codex', critic: 'agy' },
+    },
+  }));
+  const dryOff = await runMissionPack({
+    pack: 'flex-pack',
+    dataDir: root,
+    missionsDir: path.join(root, 'missions'),
+    dryRun: true,
+  });
+  assert.equal(dryOff.providers.critic.requested, null);
+  assert.match(dryOff.summary, /Critic=已关闭/);
+
+  const dryMode = await runMissionPack({
+    pack: 'flex-pack',
+    dataDir: root,
+    missionsDir: path.join(root, 'missions'),
+    mode: 'codexMode',
+    dryRun: true,
+  });
+  assert.equal(dryMode.providers.lead.requested, 'codex');
+  assert.equal(dryMode.providers.worker.requested, 'codex');
+  assert.equal(dryMode.providers.critic.requested, 'agy');
 });

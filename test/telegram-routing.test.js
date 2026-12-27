@@ -107,4 +107,36 @@ test('understandTelegram supports explicit routerProvider=agy with proxy env and
     }),
     /任务理解返回格式无效，未执行。/,
   );
+
+  // Aborting understandWithAgy escalates to SIGKILL if child ignores SIGTERM
+  const signals = [];
+  let stuckChild;
+  const controller = new AbortController();
+  const abortPromise = understandTelegram(agyContext, {
+    routerProvider: 'agy',
+    signal: controller.signal,
+    spawnProcess: () => {
+      stuckChild = new EventEmitter();
+      stuckChild.stdout = new PassThrough();
+      stuckChild.stderr = new PassThrough();
+      stuckChild.killed = false;
+      stuckChild.exitCode = null;
+      stuckChild.signalCode = null;
+      stuckChild.kill = (sig) => {
+        signals.push(sig);
+        if (sig === 'SIGKILL') {
+          stuckChild.signalCode = 'SIGKILL';
+          stuckChild.emit('close', null, 'SIGKILL');
+        }
+      };
+      queueMicrotask(() => {
+        controller.abort();
+        stuckChild.emit('error', Object.assign(new Error('aborted'), { name: 'AbortError' }));
+      });
+      return stuckChild;
+    },
+  });
+  await assert.rejects(abortPromise);
+  await new Promise((resolve) => setTimeout(resolve, 3200));
+  assert.ok(signals.includes('SIGKILL'), `expected SIGKILL escalation, got ${JSON.stringify(signals)}`);
 });

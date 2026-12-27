@@ -314,18 +314,30 @@ export function createPageStore(directory) {
         if (summary.source?.session !== oldName) continue;
         if (provider && summary.source?.provider && summary.source.provider !== provider) continue;
         if (threadId && summary.source?.threadId && summary.source.threadId !== threadId) continue;
-        await mutate(summary.id, async () => {
-          const page = await get(summary.id);
-          if (page.source?.session !== oldName) return;
-          page.source = { ...page.source, session: newName };
-          for (const comment of page.comments || []) {
-            if (comment?.target?.tmuxSession === oldName && !comment.delivery) {
+        try {
+          await mutate(summary.id, async () => {
+            const page = await get(summary.id);
+            if (page.source?.session !== oldName) return;
+            const mismatchedComment = (page.comments || []).some((c) => (
+              c?.target?.tmuxSession === oldName
+              && ((provider && c.target.provider && c.target.provider !== provider)
+                || (threadId && c.target.threadId && c.target.threadId !== threadId))
+            ));
+            if (!page.source?.threadId && mismatchedComment) return;
+            page.source = { ...page.source, session: newName };
+            for (const comment of page.comments || []) {
+              if (comment?.target?.tmuxSession !== oldName || comment.delivery) continue;
+              if (provider && comment.target.provider && comment.target.provider !== provider) continue;
+              if (threadId && comment.target.threadId && comment.target.threadId !== threadId) continue;
               comment.target = { ...comment.target, tmuxSession: newName };
             }
-          }
-          await save(page);
-          updated += 1;
-        });
+            await save(page);
+            updated += 1;
+          });
+        } catch (error) {
+          if (error?.status === 404) continue;
+          throw error;
+        }
       }
       return updated;
     },

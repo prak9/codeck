@@ -746,3 +746,121 @@ test('MissionLoop readability and quality guards: error sanitization, inverted-p
   assert.match(md, /<details>\n<summary>技术审计与原始态势（点击展开）<\/summary>/);
   assert.ok(md.indexOf('## 二、深度研究简报') < md.indexOf('<details>'), 'Executive report must appear before collapsed technical details');
 });
+
+test('MissionLoop supports disabling Critic cleanly, maps HARD_BLOCKER/unknown verdicts fail-closed, handles escaped JSON, and avoids double-wrapping errors', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'codeck-mission-nocritic-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+
+  // 1) skipCritic / criticProvider='none' skips Critic while preserving deterministic hardVetoReason
+  const calledRoles = [];
+  const noCriticLoop = createMissionLoop({
+    directory: path.join(root, 'missions'),
+    runner: async ({ role, provider }) => {
+      calledRoles.push(role);
+      if (role === 'lead') {
+        return {
+          output: '```json\n{"action":"explore","topic":"fast_gate","hypothesis":"h","falsifier":"f","workerBrief":"w"}\n```',
+          realizedProvider: provider,
+        };
+      }
+      if (role === 'worker') {
+        return {
+          output: '```json\n{"status":"completed","claimedVerdict":"SURVIVES","summary":"通过全部 5 关硬门槛","artifacts":["/tmp/ok.md"]}\n```',
+          realizedProvider: provider,
+        };
+      }
+      throw new Error('Critic must not be invoked when disabled');
+    },
+  });
+
+  const dry = await noCriticLoop.run({
+    title: '关闭 Critic 预检',
+    objective: '测试 dryRun 关闭 Critic',
+    leadProvider: 'agy',
+    workerProvider: 'agy',
+    criticProvider: 'none',
+    dryRun: true,
+  });
+  assert.equal(dry.providers.critic.requested, null);
+  assert.match(dry.summary, /Critic=已关闭/);
+
+  const survived = await noCriticLoop.run({
+    title: '无 Critic 通过',
+    objective: '验证无 Critic 走确定性守门',
+    leadProvider: 'agy',
+    workerProvider: 'agy',
+    skipCritic: true,
+  });
+  assert.equal(survived.outcome, 'SURVIVES');
+  assert.deepEqual(calledRoles, ['lead', 'worker']);
+  assert.equal(survived.rounds[0].critic.verdict, 'SKIPPED');
+  assert.match(renderMissionMarkdown(survived), /候选通过验证/);
+
+  const vetoed = await noCriticLoop.run({
+    title: '无 Critic 硬否决',
+    objective: '验证无 Critic 仍执行 hardVetoReason',
+    leadProvider: 'agy',
+    workerProvider: 'agy',
+    criticProvider: false,
+    evidenceCollector: async () => ({ hardVetoReason: '产物文件缺失' }),
+  });
+  assert.equal(vetoed.outcome, 'DIES');
+  assert.equal(vetoed.rounds[0].critic.verdict, 'REJECT');
+  assert.match(vetoed.summary, /确定性守门硬否决/);
+
+  // 2) Confirmed HARD_BLOCKER or unrecognized claimedVerdict must never become SURVIVES
+  const blockerLoop = createMissionLoop({
+    directory: path.join(root, 'missions'),
+    runner: async ({ role }) => {
+      if (role === 'lead') {
+        return { output: '```json\n{"action":"explore","topic":"env_err","hypothesis":"h","falsifier":"f","workerBrief":"w"}\n```' };
+      }
+      if (role === 'worker') {
+        return { output: '```json\n{"status":"blocked","claimedVerdict":"HARD_BLOCKER","summary":"沙盒缺少凭证"}\n```' };
+      }
+      return {
+        output: '```json\n{"verdict":"AGREE","summary":"确认环境阻塞","checklistResults":[{"item":"产出文件","status":"FAIL","note":"因缺凭证未产出"}]}\n```',
+      };
+    },
+  });
+  const blocked = await blockerLoop.run({
+    title: '硬阻塞验证',
+    objective: '确认 HARD_BLOCKER 不被误判为 SURVIVES',
+    leadProvider: 'agy',
+    workerProvider: 'agy',
+    criticProvider: 'codex',
+  });
+  assert.equal(blocked.outcome, 'HARD_BLOCKER');
+  assert.equal(blocked.rounds.length, 1);
+
+  const weirdLoop = createMissionLoop({
+    directory: path.join(root, 'missions'),
+    runner: async ({ role }) => {
+      if (role === 'lead') {
+        return { output: '```json\n{"action":"explore","topic":"weird","hypothesis":"h","falsifier":"f","workerBrief":"w"}\n```' };
+      }
+      if (role === 'worker') {
+        return { output: '```json\n{"status":"completed","claimedVerdict":"MAYBE","summary":"不确定"}\n```' };
+      }
+      return { output: '```json\n{"verdict":"AGREE","summary":"ok"}\n```' };
+    },
+  });
+  const weird = await weirdLoop.run({
+    title: '非法 verdict 拦截',
+    objective: '确认未知 claimedVerdict fail-closed',
+    leadProvider: 'agy',
+    workerProvider: 'agy',
+    criticProvider: 'codex',
+  });
+  assert.equal(weird.outcome, 'HARD_BLOCKER');
+
+  // 3) extractStructuredJson handles escaped quotes and trailing pseudo-JSON braces
+  assert.deepEqual(
+    extractStructuredJson('ok {"summary":"say \\"hello\\" {nested}","verdict":"AGREE"} trailing {not json}'),
+    { summary: 'say "hello" {nested}', verdict: 'AGREE' },
+  );
+
+  // 4) formatExecutionError preserves already-formatted error without double-prefixing
+  const formattedOnce = Object.assign(new Error('沙盒研究员（agy）执行超时（超过 20 分钟 预算被终止）'), { formatted: true });
+  assert.equal(formatExecutionError(formattedOnce, { role: 'worker', provider: 'agy' }), formattedOnce.message);
+});

@@ -31,7 +31,7 @@ Codeck 核心仓库只提供通用的分层编排引擎（[`src/mission-loop.js`
   ],
   "lead": { "provider": "agy", "model": "" },
   "worker": { "provider": "agy", "model": "" },
-  "critic": { "provider": "codex", "model": "gpt-6-luna" },
+  "critic": false,
   "maxRounds": 2,
   "escalation": "major_only",
   "timeoutSec": 900,
@@ -50,7 +50,7 @@ Codeck 核心仓库只提供通用的分层编排引擎（[`src/mission-loop.js`
 }
 ```
 
-- **纯声明式模式**：省略 `adapter` 时，引擎直接按 `objective` / `constraints` + Bot `SOUL.md` 驱动「Lead → Worker ↔ 异构 Critic → 分级升级」。
+- **纯声明式模式**：省略 `adapter` 时，引擎直接按 `objective` / `constraints` + Bot `SOUL.md` 驱动「Lead → Worker → 门禁核验（可选冷启动异构 Critic）→ 分级升级」。配置 `"critic": false` / `"skipCritic": true` 或命令行传入 `--no-critic` / `--critic none` 可关闭外部 Critic，仅保留确定性 `evidenceCollector` 硬否决与沙盒验证直判。
 - **适配器插件契约（`adapter.mjs`）**：导出 `createMissionAdapter(ctx)`，可按需返回 `{ sensor, workerExecutor, evidenceCollector, cleanup, dedupeKey, extraMeta }`。`ctx` 自动注入 `{ packId, packDir, config, effective, adapterOptions, mode, dateKey, cwd, getProviderAdapter, sanitizeSlug, now }`，适配器无需写死 Codeck 源码路径。
 - **常驻主管会话**：配置 `leadSession` 后，Lead 立题与实验收尾复盘直接在该 live 会话内以自然主管口吻完成（结构化回执走 sidecar JSON 文件，不污染对话），并自动同步进度便签。
 

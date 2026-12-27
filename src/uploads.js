@@ -129,14 +129,18 @@ export async function saveUploadStream(request, { fileName, relativePath, conten
     : resolveUploadPath(relativePath, fileName, root);
   await fs.promises.mkdir(root, { recursive: true, mode: 0o700 });
   const realRoot = await fs.promises.realpath(root);
-  await fs.promises.mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
-  const realParent = await fs.promises.realpath(path.dirname(target));
-  const parentRel = path.relative(realRoot, realParent);
-  if (parentRel.startsWith('..') || path.isAbsolute(parentRel)) {
+  const existingAncestor = nearestExistingRealpath(path.dirname(target));
+  if (existingAncestor && !isContainedInRoot(realRoot, existingAncestor)) {
     throw new Error('非法的上传路径');
   }
+  await fs.promises.mkdir(path.dirname(target), { recursive: true, mode: 0o700 });
+  const realParent = await fs.promises.realpath(path.dirname(target));
+  if (!isContainedInRoot(realRoot, realParent)) {
+    throw new Error('非法的上传路径');
+  }
+  const canonicalTarget = path.join(realParent, path.basename(target));
   try {
-    const existing = await fs.promises.lstat(target);
+    const existing = await fs.promises.lstat(canonicalTarget);
     if (existing.isSymbolicLink()) throw new Error('非法的上传路径');
   } catch (error) {
     if (error.code !== 'ENOENT') throw error;
@@ -162,8 +166,8 @@ export async function saveUploadStream(request, { fileName, relativePath, conten
     await saved;
     if (contentType && !size) throw new Error('图片内容为空');
     if (contentType && !SIGNATURES[contentType](header)) throw new Error('图片内容与格式不匹配');
-    await fs.promises.rename(temporary, target);
-    return target;
+    await fs.promises.rename(temporary, canonicalTarget);
+    return canonicalTarget;
   } finally {
     request.unpipe(limiter);
     request.removeListener('aborted', abort);
@@ -240,9 +244,23 @@ export function resolveDownloadPath(rawPath, root = uploadRoot) {
 export function saveFileUpload(content, fileName, relativePath, root = uploadRoot) {
   if (!Buffer.isBuffer(content)) throw new Error('上传内容必须是二进制数据');
   const target = resolveUploadPath(relativePath, fileName, root);
+  fs.mkdirSync(root, { recursive: true, mode: 0o700 });
+  const realRoot = fs.realpathSync(root);
+  const existingAncestor = nearestExistingRealpath(path.dirname(target));
+  if (existingAncestor && !isContainedInRoot(realRoot, existingAncestor)) {
+    throw new Error('非法的上传路径');
+  }
   fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
-  fs.writeFileSync(target, content, { mode: 0o600 });
-  return target;
+  const realParent = fs.realpathSync(path.dirname(target));
+  if (!isContainedInRoot(realRoot, realParent)) {
+    throw new Error('非法的上传路径');
+  }
+  const canonicalTarget = path.join(realParent, path.basename(target));
+  let existing = null;
+  try { existing = fs.lstatSync(canonicalTarget); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  if (existing?.isSymbolicLink()) throw new Error('非法的上传路径');
+  fs.writeFileSync(canonicalTarget, content, { mode: 0o600 });
+  return canonicalTarget;
 }
 
 export function saveImageUpload(content, contentType, root = uploadRoot) {

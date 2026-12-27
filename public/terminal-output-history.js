@@ -1,4 +1,4 @@
-import { visibleOutput, writeAgentOutputToClipboard } from './remote-copy.js?v=5';
+import { visibleOutput, writeAgentOutputToClipboard } from './remote-copy.js?v=6';
 
 export function bindOutputHistory({ getTarget, loadPage, notify }) {
   const dialog = document.querySelector('#outputHistoryDialog');

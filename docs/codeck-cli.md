@@ -96,7 +96,7 @@ codeck bot unbind-telegram codeckbot --telegram @codeckbot
 ```sh
 codeck mission list [--bot NAME_OR_ID] [--escalated-only]
 codeck mission show mission-ID
-codeck mission run --title "日常巡检" --bot team-lead --lead agy --worker agy --critic codex --dry-run
+codeck mission run --title "日常巡检" --bot team-lead --lead agy --worker agy --no-critic --dry-run
 codeck mission pack list
 codeck mission pack run <pack-id> --dry-run
 codeck mission council list

@@ -1,7 +1,7 @@
 import { bindWorkfiles, uploadWorkContext } from './workfiles.js?v=4';
 import { renderSessionProgress } from './session-progress.js?v=2';
-import { bindHistorySearch } from './history-search.js?v=2';
-import { bindAlwaysOnPanel } from './always-on-panel.js?v=4';
+import { bindHistorySearch } from './history-search.js?v=3';
+import { bindAlwaysOnPanel } from './always-on-panel.js?v=5';
 import { bindWorkstation, workstationTarget } from './workstation.js?v=36';
 import { sessionExecutionState, executionLabel, checkpointLabel } from './execution-status.js?v=3';
 import { createTerminalStream, decodeTerminalSocketMessage } from './terminal-stream.js?v=2';
@@ -34,7 +34,7 @@ import {
 } from './terminal-utils.js?v=22';
 import { createSpeechInput, mergeSpeechDraft } from './remote-speech.js?v=7';
 import { latestAgentOutputText, writeAgentOutputToClipboard } from './remote-copy.js?v=6';
-import { bindOutputHistory } from './terminal-output-history.js?v=1';
+import { bindOutputHistory } from './terminal-output-history.js?v=2';
 import { acceptStreamCursor, acceptStreamFrame } from './stream-state.js?v=3';
 import { applySnapshotPatch } from './snapshot-patch.js?v=2';
 import { sessionsRenderSignature } from './session-render.js?v=3';
@@ -1213,11 +1213,24 @@ function getSessionByIndex(index) {
   return sessionVisibilityPartition().visible[index - 1] || null;
 }
 
+let switchSessionSeq = 0;
+
 function switchToSession(sessionName) {
   if (!sessionName) return false;
-  if (workstation?.visible()) void workstation.close();
-  if (state.active === sessionName) return true;
-  connect(sessionName);
+  const seq = ++switchSessionSeq;
+  const finish = () => {
+    if (seq !== switchSessionSeq) return;
+    if (state.active === sessionName) {
+      if (!$('#terminalView').hidden) focusTerminalInput();
+      return;
+    }
+    connect(sessionName);
+  };
+  if (workstation?.visible()) {
+    void workstation.close().then(finish);
+    return true;
+  }
+  finish();
   return true;
 }
 

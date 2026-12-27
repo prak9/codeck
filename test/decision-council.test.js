@@ -116,3 +116,46 @@ test('decision council runs heterogeneous providers in parallel, reports failure
   assert.match(formatClientResult(cliOut), /2\/3 完成/);
   assert.match(renderCouncilMarkdown(record), /盲区提示/);
 });
+
+test('decision council rejects invalid folder upfront, persists record when publish fails, and strips verbose CLI command dumps', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'codeck-council-guard-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+
+  let runnerCalls = 0;
+  const council = createDecisionCouncil({
+    directory: path.join(root, 'council'),
+    pageStore: {
+      publish: async () => { throw new Error('disk quota exceeded'); },
+    },
+    runner: async ({ provider }) => {
+      runnerCalls += 1;
+      if (provider === 'claude') {
+        throw Object.assign(
+          new Error('Command failed: claude -p "SECRET_LONG_PROMPT_DO_NOT_LEAK"\nstderr details'),
+          { stderr: '429 overloaded\nretry later', code: 1 },
+        );
+      }
+      return { output: `## ${provider} 建议\n\n保持轻量。` };
+    },
+  });
+
+  await assert.rejects(
+    council.run({ title: '非法目录', prompt: '测试', providers: ['codex', 'claude'], publish: true, folder: '../escape' }),
+    /文件夹名/,
+  );
+  assert.equal(runnerCalls, 0, 'invalid folder must fail before invoking any provider');
+
+  const record = await council.run({
+    title: '发布失败容错测试',
+    prompt: '测试容错',
+    providers: ['codex', 'claude'],
+    publish: true,
+    folder: 'council',
+  });
+  const saved = await council.get(record.id);
+  assert.equal(saved.id, record.id);
+  assert.match(saved.page.error, /disk quota exceeded/);
+  const failedSeat = saved.seats.find((s) => s.requestedProvider === 'claude');
+  assert.doesNotMatch(failedSeat.error, /SECRET_LONG_PROMPT_DO_NOT_LEAK/);
+  assert.match(failedSeat.error, /429 overloaded/);
+});

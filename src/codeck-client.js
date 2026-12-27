@@ -107,6 +107,10 @@ export const CLI_GROUP_HELP = Object.freeze({
   health: `codeck health — 宿主机节点健康与过载体检
   codeck health [--refresh]`,
 
+  filing: `codeck filing — 财报原文抓取、中英对照翻译（agy neon-medium）与 Outbox 双栏阅读页发布
+  codeck filing list TICKER [--market us|hk|cn] [--form 10-K|10-Q|20-F] [--limit N] [--archive]
+  codeck filing read TICKER [PERIOD] [--mode core|full|--full] [--section ITEM] [--model gemini-4-neon-medium] [--concurrency 4] [--folder filings] [--session NAME] [--no-publish]`,
+
   legacy: `历史兼容命令（冻结的 Always-On 层与旧平铺别名，继续向后兼容但不推荐新脚本依赖）：
   旧平铺别名（均已收口至上方 8 大领域）：
     codeck workfiles ...    → codeck session workfiles ...
@@ -154,6 +158,7 @@ export const CLI_HELP = `Codeck 统一 CLI — 原生 Agent 控制面、公共�
   inbox        待办收件箱与复盘（list / propose / accept / dismiss / review）
   bot          Bot 组织、SOUL 与 Telegram（list / show / create / update / org / soul / telegram / bind-telegram）
   mission      自主任务、Mission Packs 与多引擎会诊（list / show / run / pack / council）
+  filing       财报原文抓取、中英对照翻译与 Outbox 双栏发布（list / read）
   health       宿主机节点健康体检（health [--refresh]）
 
 兼容层：
@@ -359,6 +364,7 @@ export async function runCodeck(argv, connection, { request = clientRequest, rpc
         ...(options.lead ? { leadProvider: options.lead } : {}),
         ...(options.worker ? { workerProvider: options.worker } : {}),
         ...(options.critic ? { criticProvider: options.critic } : {}),
+        ...(options['no-critic'] ? { skipCritic: true } : {}),
         ...(options['max-rounds'] ? { maxReviewRounds: Number(options['max-rounds']) } : {}),
         ...(options.escalation ? { escalationPolicy: options.escalation } : {}),
         ...(options.folder ? { folder: options.folder } : {}),
