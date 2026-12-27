@@ -390,3 +390,56 @@ test('local recognition runtime failure falls back to online recognition once', 
   assert.equal(errors.length, 0);
   assert.ok(statuses.some((m) => m.includes('切换为浏览器在线识别')));
 });
+
+test('cancel and restart during pending local availability check ignores stale resolution on reused recognizer instance', async () => {
+  const resolvers = [];
+  class DeferredLocalRecognition extends FakeRecognition {
+    static available() {
+      return new Promise((resolve) => resolvers.push(resolve));
+    }
+
+    start() {
+      this.startCount = (this.startCount || 0) + 1;
+      if (this.started && !this.aborted) {
+        throw Object.assign(new Error('already started'), { name: 'InvalidStateError' });
+      }
+      this.aborted = false;
+      this.started = true;
+      this.onstart?.();
+    }
+  }
+  FakeRecognition.instances.length = 0;
+  const listeningEvents = [];
+  const errors = [];
+  const speech = createSpeechInput({
+    scope: { SpeechRecognition: DeferredLocalRecognition },
+    lang: 'zh-CN',
+    onListeningChange: (v) => listeningEvents.push(v),
+    onError: (e) => errors.push(e),
+  });
+
+  // 1. Start attempt 1 (P1 pending) -> cancel -> start attempt 2 (P2 pending, reusing same recognizer instance)
+  assert.equal(speech.start(), true);
+  assert.equal(resolvers.length, 1);
+  assert.equal(speech.stop(), true);
+  assert.equal(speech.start(), true);
+  assert.equal(resolvers.length, 2);
+  assert.equal(FakeRecognition.instances.length, 1, 'must reuse single recognizer instance');
+
+  // 2. Stale P1 resolves FIRST — must be completely ignored without starting the recognizer
+  resolvers[0]('available');
+  await new Promise((resolve) => setImmediate(resolve));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(FakeRecognition.instances[0].startCount || 0, 0, 'stale availability promise must not start recognizer');
+  assert.equal(speech.listening, false);
+
+  // 3. Current P2 resolves — starts cleanly exactly once with no InvalidStateError or extra instance
+  resolvers[1]('available');
+  await new Promise((resolve) => setImmediate(resolve));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(FakeRecognition.instances.length, 1);
+  assert.equal(FakeRecognition.instances[0].startCount, 1);
+  assert.equal(speech.listening, true);
+  assert.deepEqual(errors, []);
+  speech.dispose();
+});

@@ -1,4 +1,4 @@
-import { createSpeechInput, mergeSpeechDraft } from './remote-speech.js?v=7';
+import { createSpeechInput, mergeSpeechDraft } from './remote-speech.js?v=8';
 
 export function bindAlwaysOnPanel({ button, badge, token, enabled = () => true, activeSession = () => null }) {
   if (!button) return { sync() {}, open() {} };

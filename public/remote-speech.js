@@ -45,6 +45,7 @@ export function createSpeechInput({
   let usingLocal = false;
   let releaseTimer = null;
   let availabilityTimer = null;
+  let attemptId = 0;
 
   function clearReleaseTimer() {
     if (releaseTimer === null) return;
@@ -91,6 +92,7 @@ export function createSpeechInput({
 
   function finish(active) {
     if (recognition !== active) return;
+    attemptId += 1;
     recognition = null;
     started = false;
     usingLocal = false;
@@ -108,10 +110,13 @@ export function createSpeechInput({
       if (!retried && instance === active) {
         // 复用的对象拒绝重启 (InvalidStateError 等): 换一个新的再来一次,
         // 否则语音功能会就此死掉。
+        attemptId += 1;
         release(active);
         instance = null;
         recognition = null;
         started = false;
+        usingLocal = false;
+        setListening(false);
         return start(true);
       }
       finish(active);
@@ -120,7 +125,7 @@ export function createSpeechInput({
     }
   }
 
-  async function beginWithLocalRecognition(active, availability, retried = false) {
+  async function beginWithLocalRecognition(active, availability, retried = false, attempt = attemptId) {
     let local = false;
     try {
       const timeoutPromise = new Promise((resolve) => {
@@ -131,15 +136,18 @@ export function createSpeechInput({
         }, availabilityTimeoutMs);
       });
       const result = await Promise.race([availability, timeoutPromise]);
+      if (attempt !== attemptId || recognition !== active) return;
       clearAvailabilityTimer();
-      if (recognition !== active) return;
       local = result === 'available';
       if (!local && (result === 'downloadable' || result === 'downloading') && typeof Recognition.install === 'function') {
         onStatus('正在下载本地语音识别语言包…');
         local = await Recognition.install({ langs: [lang], processLocally: true, quality: 'dictation' });
       }
-    } catch { clearAvailabilityTimer(); /* Fall back to the browser's online recognizer. */ }
-    if (recognition !== active) return;
+    } catch {
+      if (attempt === attemptId) clearAvailabilityTimer();
+      /* Fall back to the browser's online recognizer. */
+    }
+    if (attempt !== attemptId || recognition !== active) return;
     if (local) {
       try { active.processLocally = true; usingLocal = true; }
       catch { local = false; usingLocal = false; }
@@ -183,6 +191,8 @@ export function createSpeechInput({
       if (code !== 'aborted') onError(speechRecognitionError(event));
     };
     active.onend = () => finish(active);
+    attemptId += 1;
+    const currentAttempt = attemptId;
     recognition = active;
     if (!forceOnline && typeof Recognition.available === 'function') {
       onStatus('正在检查本地语音识别…');
@@ -192,7 +202,7 @@ export function createSpeechInput({
       } catch {
         return begin(active, retried);
       }
-      beginWithLocalRecognition(active, availability, retried);
+      beginWithLocalRecognition(active, availability, retried, currentAttempt);
       return true;
     }
     return begin(active, retried);
@@ -219,9 +229,11 @@ export function createSpeechInput({
 
   function abort() {
     if (!recognition) return false;
+    attemptId += 1;
     const active = recognition;
     recognition = null;
     started = false;
+    usingLocal = false;
     setListening(false);
     release(active);
     return true;

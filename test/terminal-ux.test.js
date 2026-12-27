@@ -77,6 +77,8 @@ test('terminal zoom shortcuts match Cmd/Ctrl +/-/0 without colliding with Alt or
   assert.equal(resolveTerminalZoomShortcut({ metaKey: true, code: 'NumpadAdd', key: '+' }), 'in');
   assert.equal(resolveTerminalZoomShortcut({ metaKey: true, code: 'Minus', key: '-' }), 'out');
   assert.equal(resolveTerminalZoomShortcut({ ctrlKey: true, code: 'NumpadSubtract', key: '-' }), 'out');
+  assert.equal(resolveTerminalZoomShortcut({ ctrlKey: true, shiftKey: true, code: 'Minus', key: '_' }), null);
+  assert.equal(resolveTerminalZoomShortcut({ metaKey: true, shiftKey: true, code: 'Minus', key: '_' }), null);
   assert.equal(resolveTerminalZoomShortcut({ metaKey: true, code: 'Digit0', key: '0' }), 'reset');
   assert.equal(resolveTerminalZoomShortcut({ ctrlKey: true, code: 'Numpad0', key: '0' }), 'reset');
   assert.equal(resolveTerminalZoomShortcut({ metaKey: true, shiftKey: true, code: 'Digit0', key: ')' }), null);

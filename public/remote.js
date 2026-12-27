@@ -1,11 +1,11 @@
 import { bindWorkfiles, uploadWorkContext } from './workfiles.js?v=5';
 import { renderSessionProgress } from './session-progress.js?v=2';
 import { bindHistorySearch } from './history-search.js?v=4';
-import { bindAlwaysOnPanel } from './always-on-panel.js?v=7';
-import { bindWorkstation, sameWorkstationTarget, workstationTarget } from './workstation.js?v=40';
+import { bindAlwaysOnPanel } from './always-on-panel.js?v=8';
+import { bindWorkstation, sameWorkstationTarget, workstationTarget } from './workstation.js?v=41';
 import { turnStatusLabel, executionLabel, checkpointLabel } from './execution-status.js?v=3';
 import { filterSessionNames } from './session-search.js?v=1';
-import { filterQuickSwitchSessions } from './terminal-ux.js?v=1';
+import { filterQuickSwitchSessions } from './terminal-ux.js?v=2';
 import { CONTINUE_PROMPT } from './continue-prompt.js?v=3';
 import { bindTerminalHeartbeat } from './terminal-heartbeat.js?v=3';
 import { clipboardFiles } from './clipboard-files.js?v=1';
@@ -49,9 +49,9 @@ import {
   transcriptNeedsLatestButton,
 } from './remote-scroll.js?v=3';
 import { resolveViewportGeometry } from './remote-viewport.js?v=1';
-import { bindMobileDrawerGestures, bindBottomSheetGestures } from './mobile-gestures.js?v=1';
+import { bindMobileDrawerGestures, bindBottomSheetGestures } from './mobile-gestures.js?v=2';
 import { sanitizeOfflineActionUrl } from './sw-policy.js?v=2';
-import { createSpeechInput, mergeSpeechDraft } from './remote-speech.js?v=7';
+import { createSpeechInput, mergeSpeechDraft } from './remote-speech.js?v=8';
 import { chooseStopScope } from './session-stop.js?v=1';
 import { autonomyDisplayText, AUTONOMY_PROGRESS_PROMPT, AUTONOMY_PLANNING_PROMPT } from './remote-autonomy.js?v=30';
 import { applySnapshotPatch } from './snapshot-patch.js?v=2';

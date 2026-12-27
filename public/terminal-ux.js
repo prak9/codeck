@@ -61,7 +61,7 @@ export function resolveTerminalZoomShortcut(event) {
   const code = String(event.code || '');
   const key = String(event.key || '');
   if (code === 'Equal' || code === 'NumpadAdd' || key === '+' || key === '=') return 'in';
-  if (code === 'Minus' || code === 'NumpadSubtract' || key === '-' || key === '_') return 'out';
+  if (!event.shiftKey && (code === 'Minus' || code === 'NumpadSubtract' || key === '-')) return 'out';
   if (!event.shiftKey && (code === 'Digit0' || code === 'Numpad0' || key === '0')) return 'reset';
   return null;
 }

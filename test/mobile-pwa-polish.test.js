@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {
+  bindBottomSheetGestures,
   computeDrawerDragOffset,
   isHorizontalSwipeIntent,
   isVerticalSwipeDownIntent,
@@ -119,4 +120,87 @@ test('remote PWA wires gestures, Service Worker, reconnect strip, content-visibi
     '/sw.js must remain behind requireWebSession',
   );
   assert.match(serverJs, /app\.get\('\/sw\.js'[\s\S]{0,120}Cache-Control', 'no-cache'/);
+});
+
+test('bindBottomSheetGestures ignores downward swipes inside scrolled nested containers and still dismisses at scrollTop=0 or from header', () => {
+  const prevDoc = globalThis.document;
+  const listeners = new Map();
+  const fakeDoc = {
+    addEventListener(type, fn) { listeners.set(type, fn); },
+    removeEventListener(type) { listeners.delete(type); },
+  };
+  globalThis.document = fakeDoc;
+  try {
+    let closedCount = 0;
+    const sheet = {
+      id: 'switchDialog',
+      scrollTop: 0,
+      style: {},
+      classList: { add() {}, remove() {} },
+      getBoundingClientRect: () => ({ height: 400 }),
+      dispatchEvent: () => true,
+      close() { closedCount += 1; },
+      parentElement: fakeDoc,
+      closest(sel) { return sel === 'dialog.sheet[open]' ? sheet : null; },
+    };
+    const innerList = {
+      scrollTop: 48,
+      parentElement: sheet,
+      closest(sel) { return sel === 'dialog.sheet[open]' ? sheet : null; },
+    };
+    const rowItem = {
+      scrollTop: 0,
+      parentElement: innerList,
+      closest(sel) { return sel === 'dialog.sheet[open]' ? sheet : null; },
+    };
+    const headerNode = {
+      scrollTop: 0,
+      parentElement: sheet,
+      closest(sel) {
+        if (sel === '.sheet-head') return headerNode;
+        if (sel === 'dialog.sheet[open]') return sheet;
+        return null;
+      },
+    };
+
+    const unbind = bindBottomSheetGestures({ isMobile: () => true });
+    try {
+      let prevented = false;
+      listeners.get('touchstart')({ target: rowItem, touches: [{ clientX: 100, clientY: 100 }] });
+      listeners.get('touchmove')({
+        touches: [{ clientX: 100, clientY: 260 }],
+        cancelable: true,
+        preventDefault() { prevented = true; },
+      });
+      listeners.get('touchend')({});
+      assert.equal(prevented, false);
+      assert.equal(closedCount, 0);
+
+      listeners.get('touchstart')({ target: headerNode, touches: [{ clientX: 100, clientY: 100 }] });
+      listeners.get('touchmove')({
+        touches: [{ clientX: 100, clientY: 260 }],
+        cancelable: true,
+        preventDefault() { prevented = true; },
+      });
+      listeners.get('touchend')({});
+      assert.equal(prevented, true);
+      assert.equal(closedCount, 1);
+
+      innerList.scrollTop = 0;
+      prevented = false;
+      listeners.get('touchstart')({ target: rowItem, touches: [{ clientX: 100, clientY: 100 }] });
+      listeners.get('touchmove')({
+        touches: [{ clientX: 100, clientY: 260 }],
+        cancelable: true,
+        preventDefault() { prevented = true; },
+      });
+      listeners.get('touchend')({});
+      assert.equal(prevented, true);
+      assert.equal(closedCount, 2);
+    } finally {
+      unbind();
+    }
+  } finally {
+    globalThis.document = prevDoc;
+  }
 });

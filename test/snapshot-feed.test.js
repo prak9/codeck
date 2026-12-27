@@ -329,3 +329,60 @@ test('the feed counts full and delta frames so the saving is measurable', async 
   stop();
   feed.close();
 });
+
+test('idle eviction of V2 subscribeFrom entries keeps sequence monotonic so reconnecting clients never drop snapshots or sync stale state', async () => {
+  const { acceptStreamFrame } = await import('../public/stream-state.js');
+  const timers = new Map();
+  let nextTimerId = 1;
+  let value = { version: 1, items: ['old-a'] };
+  const feed = createSnapshotFeed(async () => structuredClone(value), {
+    epoch: 'epoch-evict',
+    intervalMs: 1000,
+    retentionMs: 60_000,
+    schedule: (fn, ms) => {
+      const id = nextTimerId++;
+      timers.set(id, { fn, ms });
+      return id;
+    },
+    cancel: (id) => timers.delete(id),
+  });
+
+  // 1. Client A connects and receives snapshot(1)
+  const framesA = [];
+  const stopA = feed.subscribeFrom('sessions', null, (frame) => framesA.push(frame));
+  await feed.refresh('sessions');
+  await new Promise((resolve) => setImmediate(resolve));
+  const cursorA = { epoch: 'epoch-evict', sequence: framesA.find((f) => f.kind === 'snapshot').sequence };
+  assert.equal(cursorA.sequence, 1);
+
+  // 2. Client A disconnects and >60s idle retention timer fires, evicting entry from `entries`
+  stopA();
+  const idleEntry = [...timers.entries()].find(([, t]) => t.ms === 60_000);
+  assert.ok(idleEntry, 'idle retention timer must be scheduled');
+  timers.delete(idleEntry[0]);
+  idleEntry[1].fn();
+
+  // 3. State changes while idle; Client B opens the resource and receives a fresh post-eviction snapshot
+  value = { version: 2, items: ['new-b', 'new-c'] };
+  const framesB = [];
+  const stopB = feed.subscribeFrom('sessions', null, (frame) => framesB.push(frame));
+  await feed.refresh('sessions');
+  await new Promise((resolve) => setImmediate(resolve));
+  const snapB = framesB.find((f) => f.kind === 'snapshot');
+  assert.ok(snapB.sequence > cursorA.sequence, 'post-eviction snapshot sequence must exceed evicted sequence');
+
+  // 4. Client A reconnects with pre-eviction cursorA -> must receive a full snapshot accepted by acceptStreamFrame, never stale synchronized
+  const reconnectA = [];
+  const stopA2 = feed.subscribeFrom('sessions', cursorA, (frame) => reconnectA.push(frame));
+  await new Promise((resolve) => setImmediate(resolve));
+  const firstFrame = reconnectA[0];
+  assert.equal(firstFrame?.kind, 'snapshot', 'stale pre-eviction cursor must receive a full snapshot, not bare synchronized/delta');
+  assert.deepEqual(firstFrame.snapshot, value);
+  const accepted = acceptStreamFrame(cursorA, firstFrame, 'snapshot');
+  assert.equal(accepted.accepted, true);
+  assert.equal(accepted.cursor.sequence, snapB.sequence);
+
+  stopA2();
+  stopB();
+  feed.close();
+});

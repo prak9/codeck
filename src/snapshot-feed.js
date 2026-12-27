@@ -32,6 +32,7 @@ export function createSnapshotFeed(loadSnapshot, {
     delta: { count: 0, bytes: 0 },
   };
   let closed = false;
+  let evictedMaxSequence = 0;
 
   function entryFor(resource) {
     const key = resourceKey(resource);
@@ -41,7 +42,7 @@ export function createSnapshotFeed(loadSnapshot, {
         key,
         resource,
         subscribers: new Set(),
-        sequence: 0,
+        sequence: evictedMaxSequence,
         fingerprint: null,
         latest: null,
         journal: [],
@@ -87,6 +88,7 @@ export function createSnapshotFeed(loadSnapshot, {
     entry.idleTimer = schedule(() => {
       entry.idleTimer = null;
       if (entry.subscribers.size) return;
+      evictedMaxSequence = Math.max(evictedMaxSequence, entry.sequence);
       dropSnapshot(entry);
       if (entries.get(entry.key) === entry) entries.delete(entry.key);
     }, retentionMs);

@@ -254,7 +254,12 @@ export function bindBottomSheetGestures({ isMobile, nonDismissibleIds = ['tokenD
     const sheet = event.target?.closest?.('dialog.sheet[open]');
     if (!sheet || blocked.has(sheet.id)) return;
     const inHeader = Boolean(event.target?.closest?.('.sheet-head'));
-    if (!inHeader && sheet.scrollTop > 2) return;
+    if (!inHeader) {
+      for (let node = event.target; node && node !== document; node = node.parentElement) {
+        if (node.scrollTop > 2) return;
+        if (node === sheet) break;
+      }
+    }
     if (event.target?.closest?.('input, textarea, select')) return;
 
     const touch = event.touches[0];

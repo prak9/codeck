@@ -1,6 +1,6 @@
 import { reconcileChildOrder } from './keyed-children.js?v=1';
 import { renderAutomations, workstationRunLabel } from './workstation-automations.js?v=4';
-import { renderInbox } from './workstation-inbox.js?v=13';
+import { renderInbox } from './workstation-inbox.js?v=14';
 import { safeInboxUrl } from './inbox-format.js?v=3';
 import { executionLabel, sessionExecutionState } from './execution-status.js?v=3';
 

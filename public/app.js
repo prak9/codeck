@@ -1,8 +1,8 @@
 import { bindWorkfiles, uploadWorkContext } from './workfiles.js?v=5';
 import { renderSessionProgress } from './session-progress.js?v=2';
 import { bindHistorySearch } from './history-search.js?v=4';
-import { bindAlwaysOnPanel } from './always-on-panel.js?v=7';
-import { bindWorkstation, workstationTarget } from './workstation.js?v=40';
+import { bindAlwaysOnPanel } from './always-on-panel.js?v=8';
+import { bindWorkstation, workstationTarget } from './workstation.js?v=41';
 import { sessionExecutionState, executionLabel, checkpointLabel } from './execution-status.js?v=3';
 import { createTerminalStream, decodeTerminalSocketMessage } from './terminal-stream.js?v=2';
 import { bindMobileScroll } from './mobile-scroll.js?v=2';
@@ -32,7 +32,7 @@ import {
   registerTerminalOsc52Clipboard,
   resetTerminalInput,
 } from './terminal-utils.js?v=22';
-import { createSpeechInput, mergeSpeechDraft } from './remote-speech.js?v=7';
+import { createSpeechInput, mergeSpeechDraft } from './remote-speech.js?v=8';
 import { latestAgentOutputText, writeAgentOutputToClipboard } from './remote-copy.js?v=6';
 import { bindOutputHistory } from './terminal-output-history.js?v=2';
 import { acceptStreamCursor, acceptStreamFrame } from './stream-state.js?v=3';
@@ -95,8 +95,8 @@ import {
   saveTerminalFontSize,
   saveZenMode,
   stepTerminalFontSize,
-} from './terminal-ux.js?v=1';
-import { bindBottomSheetGestures, bindMobileDrawerGestures } from './mobile-gestures.js?v=1';
+} from './terminal-ux.js?v=2';
+import { bindBottomSheetGestures, bindMobileDrawerGestures } from './mobile-gestures.js?v=2';
 import { resolveViewportGeometry } from './remote-viewport.js?v=1';
 import { sanitizeOfflineActionUrl } from './sw-policy.js?v=2';
 
