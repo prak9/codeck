@@ -63,10 +63,12 @@ function extractUserMessageText(stepPayload) {
 function latestTurnStatus(turn, latestStep) {
   if (turn.items.at(-1)?.type === 'agentError') return 'failed';
   if (!latestStep || latestStep.step_format !== 0) return 'inProgress';
+  // Non-15 steps (e.g. tool calls 132:6/7 or hidden retry errors 17) are overwhelmingly mid-turn
+  // transitions while AGY recovers and continues; only planner step 15 carries terminal state.
+  if (latestStep.step_type !== 15) return 'inProgress';
   const stepStatus = stepField(latestStep.step_payload, 4, 0);
   if (stepStatus === 6) return 'interrupted';
-  if (stepStatus === 7 || latestStep.step_type === 17) return 'failed';
-  if (latestStep.step_type !== 15) return 'inProgress';
+  if (stepStatus === 7) return 'failed';
   if (stepStatus !== null && stepStatus !== 3) return 'inProgress';
   const planner = stepField(latestStep.step_payload, 20, 2);
   if (!planner) return 'inProgress';

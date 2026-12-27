@@ -406,7 +406,7 @@ test('AGY history extracts field-3 user prompt items and computes accurate turn 
     ]);
     assert.equal(backend.openThread(idPlanTool).thread.turns[0].status, 'inProgress');
 
-    // 3. Interrupted turn (step status 6) and terminal tool/error endings (132:6, 132:7, hidden 17)
+    // 3. Planner interrupted turn (15:6) reports interrupted, while mid-turn tool/hidden-retry steps (132:6/7, hidden 17) stay inProgress
     const idInterrupted = '66666666-7777-8888-9999-aaaaaaaaaaaa';
     writeDb(idInterrupted, [
       [0, 14, userField3Step('长任务')],
@@ -416,36 +416,45 @@ test('AGY history extracts field-3 user prompt items and computes accurate turn 
 
     const idToolInterrupted = '77777777-8888-9999-aaaa-bbbbbbbbbbbb';
     writeDb(idToolInterrupted, [
-      [0, 14, userField3Step('中断工具')],
+      [0, 14, userField3Step('重试工具')],
       [1, 132, fieldVar(4, 6)],
     ]);
-    assert.equal(backend.openThread(idToolInterrupted).thread.turns[0].status, 'interrupted');
+    assert.equal(backend.openThread(idToolInterrupted).thread.turns[0].status, 'inProgress');
 
     const idHiddenErr = '88888888-9999-aaaa-bbbb-cccccccccccc';
     writeDb(idHiddenErr, [
-      [0, 14, userField3Step('异常终止')],
+      [0, 14, userField3Step('静默重试')],
       [1, 17, Buffer.from('c201081a060a0148120158', 'hex')],
     ]);
-    assert.equal(backend.openThread(idHiddenErr).thread.turns[0].status, 'failed');
+    assert.equal(backend.openThread(idHiddenErr).thread.turns[0].status, 'inProgress');
 
-    // 4. Active AGY inProgress turn MUST still show live tmux activity card & tmux.activity in Remote UI
+    // 4. Active AGY inProgress turn MUST still show live tmux activity card, prefer tmux.activity,
+    //    and attach checkpointTerminalActivity onto the active AGY turn itself (never an earlier turn or detached localOnly turn)
     const {
       shouldShowTerminalActivity,
       agentActivityText,
       checkpointTerminalActivity,
     } = await import('../public/agent-model.js');
+    const activeTurn = backend.openThread(idRunTool).thread.turns[0];
     const activeThread = {
-      ...backend.openThread(idRunTool).thread,
+      id: idRunTool,
       provider: 'agy',
       liveOutput: '⠋ Running pytest...',
       tmux: { name: 'agy-work', status: 'working', available: true, activity: '正在运行测试' },
+      turns: [
+        { id: 'prev-0', status: 'completed', items: [{ id: 'u-prev', type: 'userMessage', content: [{ type: 'text', text: '旧轮次' }] }] },
+        activeTurn,
+      ],
     };
     assert.equal(shouldShowTerminalActivity(activeThread), true);
     assert.equal(agentActivityText(activeThread), '正在运行测试');
     const checkpointed = checkpointTerminalActivity(activeThread, { commandId: 'stop-1' });
+    assert.equal(checkpointed.turns.length, 2, 'must not create a detached localOnly checkpoint turn');
+    assert.equal(checkpointed.turns[0].items.some((i) => i.type === 'terminalOutput'), false);
     assert.equal(
-      checkpointed.turns.some((t) => t.items.some((i) => i.type === 'terminalOutput' && i.text.includes('Running pytest'))),
+      checkpointed.turns[1].items.some((i) => i.type === 'terminalOutput' && i.text.includes('Running pytest')),
       true,
+      'must attach terminalOutput to the active AGY inProgress turn',
     );
   } finally {
     await fs.rm(root, { recursive: true, force: true });

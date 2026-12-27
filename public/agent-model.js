@@ -678,7 +678,7 @@ export function checkpointTerminalActivity(currentThread, { commandId, output, t
   const anchoredTurnIndex = turnId ? turns.findIndex((turn) => turn.id === turnId) : -1;
   const turnIndex = anchoredTurnIndex >= 0
     ? anchoredTurnIndex
-    : turns.findLastIndex((turn) => !turn.deliveryOnly && turn.status !== 'inProgress');
+    : turns.findLastIndex((turn) => !turn.deliveryOnly && (currentThread.provider === 'agy' || turn.status !== 'inProgress'));
   if (turnIndex < 0) {
     const checkpointTurn = {
       id: `terminal-checkpoint-turn:${commandId}`,

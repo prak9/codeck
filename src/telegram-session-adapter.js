@@ -21,11 +21,11 @@ function normalizeTelegramThread(thread, session, provider) {
     if (index < thread.turns.length - 1) {
       return turn?.status ? turn : { ...turn, status: 'completed' };
     }
-    if (turn?.status === 'failed' || turn?.status === 'errored' || turn?.status === 'interrupted') {
+    if (active) return { ...turn, status: 'inProgress' };
+    if (turn?.status === 'failed' || turn?.status === 'errored'
+      || turn?.status === 'interrupted' || turn?.status === 'completed') {
       return turn;
     }
-    if (active) return { ...turn, status: 'inProgress' };
-    if (turn?.status === 'completed') return turn;
     const hasReplyOrError = Array.isArray(turn?.items)
       && turn.items.some((item) => item?.type === 'agentMessage' || item?.type === 'agentError');
     const withinGrace = Number.isFinite(turn?.createdAt) && (nowMs - turn.createdAt) < 15_000;

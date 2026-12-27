@@ -132,4 +132,24 @@ test('AGY snapshots normalize tail turn status from live tmux status and expose 
     rpc: async () => ({}),
   });
   assert.equal((await dbInProgressWhileIdle.read(target)).thread.turns[0].status, 'completed');
+
+  // 3) live working session overrides transient failed/interrupted DB status so mid-turn retries never drop final replies
+  const dbFailedWhileWorking = createTelegramSessionAdapter({
+    connection: {},
+    list: async () => [{ ...session, status: 'working' }],
+    read: async () => ({ thread: { id: 'uuid-1', turns: [{ id: '7', status: 'failed', items: [{ id: 'u7', type: 'userMessage', content: [{ type: 'text', text: '重试中' }] }] }] } }),
+    pendingRequests: () => [],
+    rpc: async () => ({}),
+  });
+  assert.equal((await dbFailedWhileWorking.read(target)).thread.turns[0].status, 'inProgress');
+
+  // 4) once idle, terminal failed/interrupted status is preserved
+  const dbFailedWhileIdle = createTelegramSessionAdapter({
+    connection: {},
+    list: async () => [{ ...session, status: 'done' }],
+    read: async () => ({ thread: { id: 'uuid-1', turns: [{ id: '7', status: 'failed', items: [{ id: 'u7', type: 'userMessage', content: [{ type: 'text', text: '失败了' }] }] }] } }),
+    pendingRequests: () => [],
+    rpc: async () => ({}),
+  });
+  assert.equal((await dbFailedWhileIdle.read(target)).thread.turns[0].status, 'failed');
 });

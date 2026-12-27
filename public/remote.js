@@ -32,7 +32,7 @@ import {
   turnErrorText,
   userMessageDeliveryBaseline,
   userMessageText,
-} from './agent-model.js?v=61';
+} from './agent-model.js?v=62';
 import { reconcileChildOrder } from './keyed-children.js?v=1';
 import { remoteThreadRenderFields, sessionsRenderSignature } from './session-render.js?v=3';
 import { composerControlState, composerSubmitAction, createComposerRequestGate, draftAfterSuccessfulSend, sessionStatusAfterSend } from './remote-composer.js?v=7';
@@ -2977,7 +2977,7 @@ function renderThread() {
   const agyStatus = state.provider === 'agy' ? (state.thread?.tmux?.status || '') : '';
   const nodes = (state.thread?.turns || []).map((turn) => {
     const node = existingTurnNodes.get(turn.id);
-    if (node?._codeckTurn === turn && (!turn.deliveryOnly || node._codeckAgyStatus === agyStatus)) return node;
+    if (node?._codeckTurn === turn && node._codeckAgyStatus === agyStatus) return node;
     return node ? reconcileTurnNode(node, turn, agyStatus, threadKey) : renderTurn(turn, agyStatus, threadKey);
   });
   // 首帧只带尾部若干轮 (打开 1.2MB 的会话原本要 73ms), 更早的按需再取。
