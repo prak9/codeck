@@ -406,13 +406,47 @@ test('AGY history extracts field-3 user prompt items and computes accurate turn 
     ]);
     assert.equal(backend.openThread(idPlanTool).thread.turns[0].status, 'inProgress');
 
-    // 3. Interrupted turn (step status 6) reports interrupted
+    // 3. Interrupted turn (step status 6) and terminal tool/error endings (132:6, 132:7, hidden 17)
     const idInterrupted = '66666666-7777-8888-9999-aaaaaaaaaaaa';
     writeDb(idInterrupted, [
       [0, 14, userField3Step('长任务')],
       [1, 15, plannerStep({ text: '', status: 6 })],
     ]);
     assert.equal(backend.openThread(idInterrupted).thread.turns[0].status, 'interrupted');
+
+    const idToolInterrupted = '77777777-8888-9999-aaaa-bbbbbbbbbbbb';
+    writeDb(idToolInterrupted, [
+      [0, 14, userField3Step('中断工具')],
+      [1, 132, fieldVar(4, 6)],
+    ]);
+    assert.equal(backend.openThread(idToolInterrupted).thread.turns[0].status, 'interrupted');
+
+    const idHiddenErr = '88888888-9999-aaaa-bbbb-cccccccccccc';
+    writeDb(idHiddenErr, [
+      [0, 14, userField3Step('异常终止')],
+      [1, 17, Buffer.from('c201081a060a0148120158', 'hex')],
+    ]);
+    assert.equal(backend.openThread(idHiddenErr).thread.turns[0].status, 'failed');
+
+    // 4. Active AGY inProgress turn MUST still show live tmux activity card & tmux.activity in Remote UI
+    const {
+      shouldShowTerminalActivity,
+      agentActivityText,
+      checkpointTerminalActivity,
+    } = await import('../public/agent-model.js');
+    const activeThread = {
+      ...backend.openThread(idRunTool).thread,
+      provider: 'agy',
+      liveOutput: '⠋ Running pytest...',
+      tmux: { name: 'agy-work', status: 'working', available: true, activity: '正在运行测试' },
+    };
+    assert.equal(shouldShowTerminalActivity(activeThread), true);
+    assert.equal(agentActivityText(activeThread), '正在运行测试');
+    const checkpointed = checkpointTerminalActivity(activeThread, { commandId: 'stop-1' });
+    assert.equal(
+      checkpointed.turns.some((t) => t.items.some((i) => i.type === 'terminalOutput' && i.text.includes('Running pytest'))),
+      true,
+    );
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }

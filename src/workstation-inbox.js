@@ -184,13 +184,15 @@ export function createWorkstationInbox({
     }
     let dispatchConfig = {};
     if (dispatchMode === 'project') {
-      const project = input.project
-        ? {
-          ...input.project,
-          ...(input.project.fallbackProviders === undefined && input.fallbackProviders !== undefined
-            ? { fallbackProviders: input.fallbackProviders }
-            : {}),
-        }
+      const project = input.project !== undefined
+        ? (input.project && typeof input.project === 'object' && !Array.isArray(input.project)
+          ? {
+            ...input.project,
+            ...(input.project.fallbackProviders === undefined && input.fallbackProviders !== undefined
+              ? { fallbackProviders: input.fallbackProviders }
+              : {}),
+          }
+          : input.project)
         : {
           provider: input.provider,
           cwd: input.cwd,
@@ -274,21 +276,23 @@ export function createWorkstationInbox({
         throw workstationError(400, '执行提示词格式无效，最长 12000 字');
       }
       if (dispatchMode === 'project') {
-        const projectInput = overrides.project
-          ? {
-            ...overrides.project,
-            ...(overrides.fallbackProviders !== undefined
-              ? { fallbackProviders: overrides.fallbackProviders }
-              : overrides.project.fallbackProviders === undefined && dispatchConfig.fallbackProviders
-                ? { fallbackProviders: dispatchConfig.fallbackProviders }
-                : {}),
-          }
+        const projectInput = overrides.project !== undefined
+          ? (overrides.project && typeof overrides.project === 'object' && !Array.isArray(overrides.project)
+            ? {
+              ...overrides.project,
+              ...(overrides.fallbackProviders !== undefined
+                ? { fallbackProviders: overrides.fallbackProviders }
+                : overrides.project.fallbackProviders === undefined && dispatchConfig.fallbackProviders
+                  ? { fallbackProviders: dispatchConfig.fallbackProviders }
+                  : {}),
+            }
+            : overrides.project)
           : (overrides.provider || overrides.cwd || overrides.sessionName || overrides.fallbackProviders !== undefined
             ? {
               provider: overrides.provider ?? dispatchConfig.provider,
               cwd: overrides.cwd ?? dispatchConfig.cwd,
               sessionName: overrides.sessionName ?? dispatchConfig.sessionName,
-              fallbackProviders: overrides.fallbackProviders ?? dispatchConfig.fallbackProviders,
+              fallbackProviders: overrides.fallbackProviders !== undefined ? overrides.fallbackProviders : dispatchConfig.fallbackProviders,
             }
             : dispatchConfig);
         dispatchConfig = await resolveProjectConfig(projectInput);

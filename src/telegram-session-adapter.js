@@ -18,14 +18,20 @@ function normalizeTelegramThread(thread, session, provider) {
   const active = session.status === 'working' || session.status === 'background';
   const nowMs = Date.now();
   const turns = thread.turns.map((turn, index) => {
-    if (turn?.status) return turn;
-    if (index === thread.turns.length - 1) {
-      const hasReplyOrError = Array.isArray(turn?.items)
-        && turn.items.some((item) => item?.type === 'agentMessage' || item?.type === 'agentError');
-      const withinGrace = Number.isFinite(turn?.createdAt) && (nowMs - turn.createdAt) < 15_000;
-      if (active || (!hasReplyOrError && withinGrace)) return { ...turn, status: 'inProgress' };
+    if (index < thread.turns.length - 1) {
+      return turn?.status ? turn : { ...turn, status: 'completed' };
     }
-    return { ...turn, status: 'completed' };
+    if (turn?.status === 'failed' || turn?.status === 'errored' || turn?.status === 'interrupted') {
+      return turn;
+    }
+    if (active) return { ...turn, status: 'inProgress' };
+    if (turn?.status === 'completed') return turn;
+    const hasReplyOrError = Array.isArray(turn?.items)
+      && turn.items.some((item) => item?.type === 'agentMessage' || item?.type === 'agentError');
+    const withinGrace = Number.isFinite(turn?.createdAt) && (nowMs - turn.createdAt) < 15_000;
+    return (!hasReplyOrError && withinGrace)
+      ? { ...turn, status: 'inProgress' }
+      : { ...turn, status: 'completed' };
   });
   return { ...thread, tmux, turns };
 }

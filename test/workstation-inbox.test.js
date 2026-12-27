@@ -938,4 +938,19 @@ test('project proposals validate, persist, and honor stored fallbackProviders on
   assert.equal(accepted.proposal.dispatchResult.requestedProvider, 'codex');
   assert.equal(accepted.proposal.dispatchResult.realizedProvider, 'claude');
   assert.equal(accepted.proposal.dispatchResult.fallbackUsed, true);
+
+  // Explicit fallbackProviders: null on flat acceptProposal override clears stored fallbacks instead of keeping them.
+  const clearProp = await (await f.req('/proposals', 'POST', {
+    title: '显式清除降级链验证',
+    prompt: '执行检查',
+    project: { provider: 'codex', cwd: f.projectDir, fallbackProviders: ['claude'] },
+  })).json();
+  const clearAttempts = [];
+  f.setCreate(async ({ provider }) => {
+    clearAttempts.push(provider);
+    throw Object.assign(new Error('codex down'), { notStarted: true });
+  });
+  const clearedRes = await f.req(`/proposals/${clearProp.id}/accept`, 'POST', { fallbackProviders: null });
+  assert.equal(clearedRes.status, 409);
+  assert.deepEqual(clearAttempts, ['codex'], 'explicit null fallbackProviders must suppress stored fallbacks');
 });

@@ -146,7 +146,7 @@ function createFixture() {
   });
   for (const fn of [
     'statusText', 'safeJson', 'clippedText', 'updateToolCard', 'toolCard',
-    'toolCardSpec', 'itemNode', 'reconcileItemNode', 'agentOutputActions',
+    'toolCardSpec', 'effectiveTurnStatus', 'itemNode', 'reconcileItemNode', 'agentOutputActions',
     'syncAgentOutputActions', 'syncTurnFoot', 'turnImagesObserveKey',
     'reconcileTurnNode', 'renderTurn',
   ]) {
@@ -226,4 +226,24 @@ test('streaming updates reconcile an active turn in place without recreating unc
   context.reconcileTurnNode(section, { ...turnV3 }, '', 'codex:thread-1:work');
   assert.equal(getObserveCalls(), 1, 'does not re-observe already observed completed turn');
   assert.ok(section.children.includes(supplement), 'preserves observed turn image supplement');
+
+  // Idle AGY session whose DB tail turn is 'inProgress' must settle without an infinite spinner/streaming cursor
+  context.state.provider = 'agy';
+  context.state.thread = { id: 'agy-1', tmux: { name: 'agy-work', status: 'done' } };
+  const agyTurn = {
+    id: 'agy-t1',
+    status: 'inProgress',
+    items: [
+      { id: 'u-a', type: 'userMessage', content: [{ type: 'text', text: 'Hi' }] },
+      { id: 'a-a', type: 'agentMessage', text: 'Interim' },
+    ],
+  };
+  const idleSection = context.renderTurn(agyTurn, '', 'agy:agy-1:agy-work');
+  assert.equal(idleSection.querySelector('.assistant-message').classList.contains('streaming'), false);
+  assert.equal(idleSection.querySelector('.turn-foot').querySelector('.spinner'), null);
+
+  context.state.thread = { id: 'agy-1', tmux: { name: 'agy-work', status: 'working' } };
+  context.reconcileTurnNode(idleSection, agyTurn, '', 'agy:agy-1:agy-work');
+  assert.equal(idleSection.querySelector('.assistant-message').classList.contains('streaming'), true);
+  assert.ok(idleSection.querySelector('.turn-foot').querySelector('.spinner'));
 });

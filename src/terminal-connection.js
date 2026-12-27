@@ -234,6 +234,8 @@ export async function handleTerminalConnection(ws, session, viewport, overrides 
   let ptyPaused = false;
   let resyncPending = false;
   let switchingTerminal = false;
+  let deferringFastSwitchInput = false;
+  let drainingPending = false;
   let outputDrainTimer = null;
   const controlChannel = useControlChannel && typeof dependencies.createControlChannel === 'function'
     ? dependencies.createControlChannel({ getSession: () => activeSession })
@@ -266,7 +268,15 @@ export async function handleTerminalConnection(ws, session, viewport, overrides 
     })));
   };
   const drainPending = () => {
-    while (pending.length && terminal && !switchingTerminal && !inputOperation && isOpen()) handleMessage(pending.shift());
+    if (drainingPending) return;
+    drainingPending = true;
+    try {
+      while (pending.length && terminal && !switchingTerminal && !deferringFastSwitchInput && !inputOperation && isOpen()) {
+        handleMessage(pending.shift());
+      }
+    } finally {
+      drainingPending = false;
+    }
   };
   const queueTerminalOperation = (message, raw = false) => {
     const generation = inputGeneration;
@@ -329,6 +339,7 @@ export async function handleTerminalConnection(ws, session, viewport, overrides 
     terminal = null;
     ptyPaused = false;
     switchingTerminal = false;
+    deferringFastSwitchInput = false;
     terminalOutput?.cancel();
     terminalOutput = null;
     terminalGrid = '';
@@ -497,8 +508,12 @@ export async function handleTerminalConnection(ws, session, viewport, overrides 
           return;
         }
       }
-      if (!terminal || switchingTerminal || (inputOperation && ((message.type === 'input' && !protocolReply)
-        || message.type === 'scroll' || message.type === 'transcriptClick'))) {
+      const orderedClientAction = (message.type === 'input' && !protocolReply)
+        || message.type === 'resize' || message.type === 'scroll' || message.type === 'transcriptClick';
+      if (!terminal || switchingTerminal || deferringFastSwitchInput
+        || (!drainingPending && pending.length > 0 && orderedClientAction)
+        || (inputOperation && ((message.type === 'input' && !protocolReply)
+          || message.type === 'scroll' || message.type === 'transcriptClick'))) {
         // Retain touch-scroll coalescing without moving a scroll across an input.
         if (message.type === 'scroll' && Number.isInteger(message.lines) && pending.at(-1)?.type === 'scroll') {
           pending.at(-1).lines += message.lines;
@@ -577,6 +592,7 @@ export async function handleTerminalConnection(ws, session, viewport, overrides 
     );
     if (canFastSwitch) {
       switchingTerminal = true;
+      deferringFastSwitchInput = true;
       terminalOutput?.cancel();
       terminalOutput = null;
     } else {
@@ -652,6 +668,7 @@ export async function handleTerminalConnection(ws, session, viewport, overrides 
           ...(controlChannel ? { execTmux: controlChannel.exec } : {}),
         })?.catch?.(() => {});
         if (!isOpen() || sequence !== attachSequence || terminal !== existingTerminal) return;
+        deferringFastSwitchInput = false;
         controlChannel?.switchSession(nextSession);
         drainPending();
         return;

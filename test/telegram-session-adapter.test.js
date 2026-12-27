@@ -111,4 +111,25 @@ test('AGY snapshots normalize tail turn status from live tmux status and expose 
     rpc: async () => ({}),
   });
   assert.equal((await adapterFresh.read(target)).thread.turns[0].status, 'inProgress');
+
+  // Reconcile DB-provided statuses with live tmux state:
+  // 1) interim DB 'completed' while tmux is still working -> 'inProgress' (never prematurely fire Telegram)
+  // 2) stale DB 'inProgress' once tmux is done past grace -> 'completed' (never hang Telegram for 180s)
+  const dbCompletedWhileWorking = createTelegramSessionAdapter({
+    connection: {},
+    list: async () => [{ ...session, status: 'working' }],
+    read: async () => ({ thread: { id: 'uuid-1', turns: [{ id: '6', status: 'completed', items: [{ id: 'a6', type: 'agentMessage', text: '先查一下' }] }] } }),
+    pendingRequests: () => [],
+    rpc: async () => ({}),
+  });
+  assert.equal((await dbCompletedWhileWorking.read(target)).thread.turns[0].status, 'inProgress');
+
+  const dbInProgressWhileIdle = createTelegramSessionAdapter({
+    connection: {},
+    list: async () => [{ ...session, status: 'done' }],
+    read: async () => ({ thread: { id: 'uuid-1', turns: [{ ...staleTurn, status: 'inProgress' }] } }),
+    pendingRequests: () => [],
+    rpc: async () => ({}),
+  });
+  assert.equal((await dbInProgressWhileIdle.read(target)).thread.turns[0].status, 'completed');
 });

@@ -32,7 +32,7 @@ import {
   turnErrorText,
   userMessageDeliveryBaseline,
   userMessageText,
-} from './agent-model.js?v=60';
+} from './agent-model.js?v=61';
 import { reconcileChildOrder } from './keyed-children.js?v=1';
 import { remoteThreadRenderFields, sessionsRenderSignature } from './session-render.js?v=3';
 import { composerControlState, composerSubmitAction, createComposerRequestGate, draftAfterSuccessfulSend, sessionStatusAfterSend } from './remote-composer.js?v=7';
@@ -2278,7 +2278,7 @@ function itemNode(item, turn) {
     const node = element('div', 'message assistant-message');
     node._replyItem = item;
     displayReply(node, item);
-    if (turn.status === 'inProgress' && item === turn.items.at(-1)) node.classList.add('streaming');
+    if (effectiveTurnStatus(turn) === 'inProgress' && item === turn.items.at(-1)) node.classList.add('streaming');
     return node;
   }
   if (item.codeckImages?.length) {
@@ -2298,7 +2298,7 @@ function itemNode(item, turn) {
 }
 
 function reconcileItemNode(existing, item, turn, agyStatus, itemKey) {
-  const isStreaming = turn.status === 'inProgress' && item === turn.items.at(-1);
+  const isStreaming = effectiveTurnStatus(turn) === 'inProgress' && item === turn.items.at(-1);
   if (existing && existing._codeckItem === item) {
     if (item.type === 'agentMessage') {
       existing.classList.toggle('streaming', isStreaming);
@@ -2398,14 +2398,22 @@ function syncAgentOutputActions(existing, text, label = '复制本轮模型输�
   return existing;
 }
 
+function effectiveTurnStatus(turn) {
+  if (turn?.status === 'inProgress' && state.provider === 'agy' && state.thread?.tmux?.status === 'done') {
+    return 'completed';
+  }
+  return turn?.status;
+}
+
 function syncTurnFoot(existing, turn) {
+  const status = effectiveTurnStatus(turn);
   const duration = Number.isFinite(turn.durationMs) ? ` · ${Math.max(.1, turn.durationMs / 1000).toFixed(1)} 秒` : '';
-  const footKey = turn.status === 'inProgress' ? 'inProgress' : `${turnStatusLabel(turn.status)}${duration}`;
+  const footKey = status === 'inProgress' ? 'inProgress' : `${turnStatusLabel(status)}${duration}`;
   if (existing && existing._codeckFootKey === footKey) return existing;
   const foot = existing || element('div', 'turn-foot');
   foot._codeckTurnPart = 'foot';
   foot._codeckFootKey = footKey;
-  if (turn.status === 'inProgress') {
+  if (status === 'inProgress') {
     foot.replaceChildren(element('span', 'spinner'), element('span', 'working', '正在处理'));
   } else {
     foot.textContent = footKey;

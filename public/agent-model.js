@@ -660,7 +660,8 @@ export function checkpointTerminalActivity(currentThread, { commandId, output, t
   const capturedOutput = output != null;
   if (!currentThread || currentThread.provider === 'shell' || !commandId
     || (!capturedOutput
-      && (currentThread.tmux?.status !== 'working' || latestRunningTurn(currentThread)))) return currentThread;
+      && (currentThread.tmux?.status !== 'working'
+        || (currentThread.provider !== 'agy' && latestRunningTurn(currentThread))))) return currentThread;
   const text = String(output ?? currentThread.liveOutput ?? currentThread.tmux?.liveOutput ?? '').trimEnd();
   if (!text.trim()) return currentThread;
   const turns = asArray(currentThread.turns);
@@ -737,7 +738,7 @@ export function shouldShowTerminalActivity(thread) {
   if (!tmux) return false;
   if (thread.nativeCommand?.text || tmux.commandOutput?.text) return true;
   if (thread.provider === 'shell' || tmux.available === false) return true;
-  if (latestRunningTurn(thread)) return false;
+  if (latestRunningTurn(thread) && thread.provider !== 'agy') return false;
   if (tmux.status === 'working') return true;
   if (!thread.liveOutput && !tmux.liveOutput) return false;
 
@@ -754,6 +755,9 @@ export function shouldShowTerminalActivity(thread) {
 }
 
 export function agentActivityText(thread) {
+  if (thread?.provider === 'agy' && thread?.tmux?.status === 'working') {
+    return thread.tmux.activity || '终端 Agent 正在工作';
+  }
   const turn = latestRunningTurn(thread);
   if (!turn) return thread?.tmux?.status === 'working'
     ? thread.tmux.activity || '终端 Agent 正在工作'

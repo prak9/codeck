@@ -1362,3 +1362,46 @@ test('fast session switch queues input/resize while switching, survives mid-swit
   assert.equal(switchCount, 2);
   ws.close();
 });
+
+test('fast session switch preserves strict FIFO order for input and resize across refreshTerminalClient', async () => {
+  const ws = new FakeSocket();
+  const submitted = [];
+  let ptyTerm;
+  let resolveSwitch;
+  let resolveRefresh;
+  await handleTerminalConnection(ws, 'first', { width: 80, height: 24 }, dependencies({
+    canSwitchSession: true,
+    outputFlowControl: true,
+    outputFlowId: '1',
+    outputProtocol: 2,
+    submitTerminalInput: async (session, data) => { submitted.push({ session, data }); },
+    writeTerminalInput: async (session, data, { write }) => { submitted.push({ session, data }); write(data); },
+    createTerminal: () => {
+      ptyTerm = { ...fakeTerminal(), _pty: '/dev/pts/88' };
+      return ptyTerm;
+    },
+    switchTerminalClient: async () => new Promise((resolve) => { resolveSwitch = () => resolve(true); }),
+    refreshTerminalClient: async () => new Promise((resolve) => { resolveRefresh = () => resolve(true); }),
+  }));
+
+  sendFrame(ws, { type: 'switch', session: 'second', cols: 100, rows: 30, flowId: '2' });
+  await nextTurn();
+  sendFrame(ws, { type: 'input', data: 'A' });
+  sendFrame(ws, { type: 'resize', cols: 110, rows: 35 });
+
+  // switchTerminalClient finishes, refreshTerminalClient is still pending
+  resolveSwitch();
+  await nextTurn();
+  sendFrame(ws, { type: 'input', data: 'B' });
+  sendFrame(ws, { type: 'resize', cols: 120, rows: 40 });
+  await nextTurn();
+  assert.deepEqual(submitted, [], 'inputs arriving during refreshTerminalClient stay queued behind earlier inputs');
+
+  resolveRefresh();
+  await nextTurn();
+  await nextTurn();
+  await nextTurn();
+  assert.deepEqual(submitted.map((s) => `${s.session}:${s.data}`), ['second:A', 'second:B']);
+  assert.deepEqual(ptyTerm.sizes.at(-1), [120, 40], 'newer resize must not be overwritten by older queued resize');
+  ws.close();
+});

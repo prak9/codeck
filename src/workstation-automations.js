@@ -206,6 +206,12 @@ export function createWorkstationAutomations({ store, tracking, listSessions, se
     `).all(id);
   }
 
+  const IDENTITY_TIMEOUT_MSG = '已创建会话，等待核实原执行身份；请检查该会话';
+  const stripIdentityTimeout = (value) => {
+    if (!value || !value.startsWith('已显式降级：')) return null;
+    const suffix = `；${IDENTITY_TIMEOUT_MSG}`;
+    return value.endsWith(suffix) ? value.slice(0, -suffix.length) : value;
+  };
   const bindingQuery = `SELECT c.*,e.payload_json FROM timer_checks c JOIN events e ON e.id=c.event_id
     WHERE c.task_id IS NULL AND c.status='enqueued' AND c.pane_id IS NOT NULL`;
   function bind(row, session) {
@@ -214,10 +220,8 @@ export function createWorkstationAutomations({ store, tracking, listSessions, se
     const matchesPane = session?.paneId === row.pane_id && session.createdAt >= row.launched_after - 999 && session.createdAt <= row.launched_before;
     if (!matchesPane || !session.agent?.id || session.agent.kind !== expectedProvider) {
       if (row.dispatch_status === 'launched' && now() - row.launched_before >= 120_000) {
-        const timeoutMsg = '已创建会话，等待核实原执行身份；请检查该会话';
-        const nextError = row.error && row.error.startsWith('已显式降级：')
-          ? `${row.error}；${timeoutMsg}`
-          : timeoutMsg;
+        const baseFailover = stripIdentityTimeout(row.error);
+        const nextError = baseFailover ? `${baseFailover}；${IDENTITY_TIMEOUT_MSG}` : IDENTITY_TIMEOUT_MSG;
         store.db.prepare("UPDATE timer_checks SET dispatch_status='unknown',error=? WHERE timer_id=? AND occurrence=?")
           .run(nextError, row.timer_id, row.occurrence);
       }
@@ -230,7 +234,7 @@ export function createWorkstationAutomations({ store, tracking, listSessions, se
       ? `独立会话已启动（已显式降级：${plan.requestedProvider} → ${plan.realizedProvider}）`
       : '独立会话已启动';
     tracking.recordRun(task.id, { id: row.event_id, target, status: 'launched', summary: runSummary });
-    const keepError = row.error && row.error.startsWith('已显式降级：') ? row.error : null;
+    const keepError = stripIdentityTimeout(row.error);
     store.db.prepare("UPDATE timer_checks SET task_id=?,dispatch_status='launched',error=? WHERE timer_id=? AND occurrence=?")
       .run(task.id, keepError, row.timer_id, row.occurrence);
   }

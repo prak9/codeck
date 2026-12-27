@@ -423,5 +423,45 @@ test('automations persist fallbackProviders and urgent across create/update and 
   time += 180_000;
   await service.reconcile();
   assert.equal(service.runs(rule.id)[0].dispatchStatus, 'launched');
+
+  // Slow-starting failover session that hits 120s timeout then binds via observeThread must strip stale timeout text.
+  let slowSession = null;
+  const slowStore = new AlwaysOnStore(':memory:');
+  const slowTracking = new WorkstationStore(slowStore.db);
+  let slowTime = Date.parse('2026-12-27T07:00:00Z');
+  const slowService = createWorkstationAutomations({
+    store: slowStore,
+    tracking: slowTracking,
+    now: () => slowTime,
+    listSessions: async () => (slowSession ? [slowSession] : []),
+    send: async () => ({ submissionStatus: 'submitted' }),
+    wake: () => {},
+    create: async (task) => {
+      if (task.provider === 'codex') throw Object.assign(new Error('codex 429'), { notStarted: true });
+      slowSession = { name: task.name, paneId: '%66', createdAt: slowTime, agent: null };
+      return { tmuxSession: task.name, paneId: '%66', provider: task.provider };
+    },
+  });
+  const slowRuntime = createAlwaysOnRuntime({ store: slowStore, now: () => slowTime, handleScope: slowService.dispatch });
+  t.after(() => { slowRuntime.close(); slowStore.close(); });
+  const slowRule = await slowService.create({
+    reason: '慢启动降级绑定',
+    project: { provider: 'codex', cwd: os.tmpdir(), fallbackProviders: ['claude'] },
+    dueAt: slowTime + 1000,
+  });
+  await slowService.runNow(slowRule.id, 'slow-1');
+  await slowRuntime.drainScope(slowRule.scopeKey);
+  slowTime += 130_000;
+  await slowService.reconcile();
+  assert.equal(slowService.runs(slowRule.id)[0].dispatchStatus, 'unknown');
+  assert.match(slowService.runs(slowRule.id)[0].error || '', /等待核实原执行身份/);
+
+  slowSession.agent = { kind: 'claude', id: 'claude-late-1', cwd: os.tmpdir() };
+  slowService.observeThread(slowSession, { id: 'claude-late-1', turns: [] });
+  const boundLate = slowService.runs(slowRule.id)[0];
+  assert.equal(boundLate.dispatchStatus, 'launched');
+  assert.ok(boundLate.taskId);
+  assert.match(boundLate.error || '', /^已显式降级：codex → claude/);
+  assert.doesNotMatch(boundLate.error || '', /等待核实原执行身份/);
   overloaded = false;
 });
