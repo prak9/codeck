@@ -261,34 +261,26 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
   }
 
   let pendingClose = null;
-
-  function cancelPendingClose() {
-    if (!pendingClose) return;
-    const activeClose = pendingClose;
-    pendingClose = null;
-    activeClose.cancel();
-  }
+  let navSeq = 0;
 
   function close() {
-    if (route && pendingClose) cancelPendingClose();
-    if (!route) return pendingClose ? pendingClose.promise : Promise.resolve();
+    navSeq++;
+    if (!route) return pendingClose || Promise.resolve();
     const steps = depth;
     stopView();
     if (history.state?.stationKey !== pageKey || !steps) return Promise.resolve();
     let settled = false;
     let fallbackTimer = null;
     let onPop = null;
-    let resolvePromise = null;
-    const finish = () => {
-      if (settled) return;
-      settled = true;
-      if (onPop) window.removeEventListener('popstate', onPop);
-      clearTimeout(fallbackTimer);
-      if (pendingClose?.promise === promise) pendingClose = null;
-      resolvePromise();
-    };
-    const promise = new Promise(resolve => {
-      resolvePromise = resolve;
+    const job = new Promise(resolve => {
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        if (onPop) window.removeEventListener('popstate', onPop);
+        clearTimeout(fallbackTimer);
+        if (pendingClose === job) pendingClose = null;
+        resolve();
+      };
       onPop = (event) => {
         if (event?.state?.stationKey === pageKey) return;
         finish();
@@ -297,8 +289,8 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
       window.addEventListener('popstate', onPop);
       history.go(-steps);
     });
-    pendingClose = { promise, cancel: finish };
-    return promise;
+    pendingClose = job;
+    return job;
   }
 
   function back() {
@@ -321,11 +313,9 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
     heading.focus({ preventScroll: true });
   }
 
-  function navigate(next, trigger, replace = false) {
+  function applyNavigate(next, trigger, replace = false) {
     if (!available()) return;
-    const hadPendingClose = Boolean(pendingClose);
-    if (hadPendingClose) cancelPendingClose();
-    if ((replace && route) || (hadPendingClose && history.state?.stationKey === pageKey)) {
+    if ((replace && route) || (!route && history.state?.stationKey === pageKey)) {
       depth = Math.max(1, Number(history.state?.stationDepth) || depth || 1);
       history.replaceState({ ...history.state, stationKey: pageKey, stationRoute: next, stationDepth: depth }, '');
     } else {
@@ -333,6 +323,19 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
       history.pushState({ ...history.state, stationKey: pageKey, stationRoute: next, stationDepth: depth }, '');
     }
     present(next, trigger);
+  }
+
+  function navigate(next, trigger, replace = false) {
+    if (!available()) return;
+    const seq = ++navSeq;
+    if (pendingClose) {
+      void pendingClose.then(() => {
+        if (seq !== navSeq || !available()) return;
+        applyNavigate(next, trigger, replace);
+      });
+      return;
+    }
+    applyNavigate(next, trigger, replace);
   }
 
   window.addEventListener('popstate', event => {
