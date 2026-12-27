@@ -29,14 +29,17 @@ export function createAlwaysOnRuntime({
   logger = console,
 }) {
   const activeScopes = new Set();
+  const activeDrains = new Set();
   const pendingWakes = new Map();
+  const pendingWakeTimers = new Map();
   let timerTicking = null;
   let closed = false;
 
   async function drainScope(scopeKey) {
     if (closed || activeScopes.has(scopeKey)) return;
     activeScopes.add(scopeKey);
-    try {
+    const run = (async () => {
+      try {
       while (!closed) {
         const batch = store.claimBatch({ scopeKey, workerId, leaseMs, limit: scopeKey.startsWith('workstation:') ? 1 : batchLimit, now: now() });
         if (!batch.length) break;
@@ -102,9 +105,13 @@ export function createAlwaysOnRuntime({
           break;
         } finally { if (renew) clearInterval(renew); }
       }
-    } finally {
-      activeScopes.delete(scopeKey);
-    }
+      } finally {
+        activeScopes.delete(scopeKey);
+      }
+    })();
+    activeDrains.add(run);
+    try { return await run; }
+    finally { activeDrains.delete(run); }
   }
 
   function wake(scopeKey) {
@@ -113,10 +120,12 @@ export function createAlwaysOnRuntime({
     if (pendingWakes.has(scopeKey)) return pendingWakes.get(scopeKey);
     const promise = new Promise(resolve => {
       const t = setTimeout(() => {
+        pendingWakeTimers.delete(scopeKey);
         pendingWakes.delete(scopeKey);
         drainScope(scopeKey).finally(resolve);
       }, batchWindowMs);
       t.unref?.();
+      pendingWakeTimers.set(scopeKey, { timer: t, resolve });
     });
     pendingWakes.set(scopeKey, promise);
     return promise;
@@ -179,7 +188,18 @@ export function createAlwaysOnRuntime({
 
   function close() {
     closed = true;
+    for (const { timer, resolve } of pendingWakeTimers.values()) {
+      clearTimeout(timer);
+      resolve();
+    }
+    pendingWakeTimers.clear();
     pendingWakes.clear();
+  }
+
+  function drain() {
+    const tasks = [...activeDrains];
+    if (timerTicking) tasks.push(timerTicking);
+    return Promise.allSettled(tasks);
   }
 
   return {
@@ -188,6 +208,7 @@ export function createAlwaysOnRuntime({
     drainScope,
     tickTimers,
     recoverOnStartup,
+    drain,
     close,
   };
 }

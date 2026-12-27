@@ -14,6 +14,8 @@ const SESSION_START_MATCH_MS = 120_000;
 const SESSION_MESSAGE_RECEIPT_TTL_MS = 24 * 60 * 60_000;
 const AGY_CONFIRMATION_WAIT_MS = 60_000;
 const SESSION_MESSAGE_RECEIPT_LIMIT = 1_024;
+const AGENT_MAX_BUFFERED_BYTES = 8 * 1024 * 1024;
+const SOCKET_BACKPRESSURE = Symbol('agentSocketBackpressure');
 
 function approvalKey(provider, id) {
   return `${provider}:${String(id)}`;
@@ -30,7 +32,19 @@ function afterReply(result, activate) {
 }
 
 function send(socket, message) {
-  if (socket.readyState === 1) socket.send(JSON.stringify(message));
+  if (socket.readyState !== 1) return false;
+  const bp = socket[SOCKET_BACKPRESSURE];
+  const limit = bp?.maxBufferedBytes ?? AGENT_MAX_BUFFERED_BYTES;
+  if (Number.isFinite(limit) && limit > 0 && (socket.bufferedAmount || 0) > limit) {
+    bp?.onOverflow?.();
+    try {
+      if (typeof socket.terminate === 'function') socket.terminate();
+      else socket.close?.(1008, '客户端消费过慢，连接已断开');
+    } catch {}
+    return false;
+  }
+  socket.send(JSON.stringify(message));
+  return true;
 }
 
 function cleanProvider(value) {
@@ -461,6 +475,7 @@ export class AgentHub {
     // 几乎全花在序列化、permessage-deflate 与客户端解析上, 而用户一眼能看到的
     // 只有最后几轮。更早的按需再取。
     threadTurnWindow = 20,
+    maxBufferedBytes = AGENT_MAX_BUFFERED_BYTES,
   } = {}) {
     this.registry = registry;
     this.defaultCwd = defaultCwd;
@@ -472,6 +487,9 @@ export class AgentHub {
     this.paneExcerpt = paneExcerpt;
     this.autonomy = autonomy;
     this.threadTurnWindow = threadTurnWindow;
+    this.maxBufferedBytes = Number.isFinite(maxBufferedBytes) && maxBufferedBytes > 0
+      ? maxBufferedBytes
+      : AGENT_MAX_BUFFERED_BYTES;
     this.clients = new Map();
     this.commandReceipts = createCommandReceiptCache();
     this.sessionStops = new Set();
@@ -498,6 +516,10 @@ export class AgentHub {
       sessionStatuses: new Map(),
     };
     this.clients.set(socket, client);
+    socket[SOCKET_BACKPRESSURE] = {
+      maxBufferedBytes: this.maxBufferedBytes,
+      onOverflow: () => this.#removeClient(socket),
+    };
     send(socket, {
       type: 'ready',
       defaultCwd: this.defaultCwd,

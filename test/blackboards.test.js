@@ -387,12 +387,34 @@ test('Blackboard dispatch-to-session, handoff opt-out (none), control-plane summ
     "INSERT INTO timer_checks (timer_id, occurrence, due_at, checked_at, status, event_id, dispatch_status) VALUES ('t1', 'occ-fresh', ?, ?, 'enqueued', NULL, 'skipped')",
   ).run(freshTs, freshTs);
 
+  // Insert old NULL dispatch_status (skipped + enqueued->done), confirmed, submitted, and task-bound launched rows (MUST be pruned)
+  alwaysOn.db.prepare(
+    "INSERT INTO events (id, scope_key, source, payload_json, status, created_at, updated_at) VALUES ('ev-null-done', 's', 'timer', '{}', 'done', ?, ?)",
+  ).run(oldTs - 10, oldTs - 10);
+  alwaysOn.db.prepare(
+    "INSERT INTO timer_checks (timer_id, occurrence, due_at, checked_at, status, event_id, dispatch_status) VALUES ('t1', 'occ-null-skip', ?, ?, 'skipped', NULL, NULL)",
+  ).run(oldTs - 12, oldTs - 12);
+  alwaysOn.db.prepare(
+    "INSERT INTO timer_checks (timer_id, occurrence, due_at, checked_at, status, event_id, dispatch_status) VALUES ('t1', 'occ-null-done', ?, ?, 'enqueued', 'ev-null-done', NULL)",
+  ).run(oldTs - 11, oldTs - 11);
+  alwaysOn.db.prepare(
+    "INSERT INTO timer_checks (timer_id, occurrence, due_at, checked_at, status, event_id, dispatch_status) VALUES ('t1', 'occ-confirmed', ?, ?, 'enqueued', NULL, 'confirmed')",
+  ).run(oldTs - 9, oldTs - 9);
+  alwaysOn.db.prepare(
+    "INSERT INTO timer_checks (timer_id, occurrence, due_at, checked_at, status, event_id, dispatch_status, task_id) VALUES ('t1', 'occ-launched-bound', ?, ?, 'enqueued', NULL, 'launched', 'task-1')",
+  ).run(oldTs - 8, oldTs - 8);
+
   const pruned = alwaysOn.pruneHistory({ maxAgeDays: 14, keepLatest: 50, now });
-  assert.ok(pruned.deletedTimerChecks >= 10);
-  assert.ok(pruned.deletedEvents >= 10);
+  assert.ok(pruned.deletedTimerChecks >= 14);
+  assert.ok(pruned.deletedEvents >= 11);
+  assert.equal(alwaysOn.db.prepare("SELECT 1 FROM timer_checks WHERE occurrence = 'occ-null-skip'").get(), undefined, 'old NULL skipped check must be pruned');
+  assert.equal(alwaysOn.db.prepare("SELECT 1 FROM timer_checks WHERE occurrence = 'occ-null-done'").get(), undefined, 'old NULL check with done event must be pruned');
+  assert.equal(alwaysOn.db.prepare("SELECT 1 FROM events WHERE id = 'ev-null-done'").get(), undefined, 'event unpinned by pruned NULL check must be pruned');
+  assert.equal(alwaysOn.db.prepare("SELECT 1 FROM timer_checks WHERE occurrence = 'occ-confirmed'").get(), undefined, 'old confirmed check must be pruned');
+  assert.equal(alwaysOn.db.prepare("SELECT 1 FROM timer_checks WHERE occurrence = 'occ-launched-bound'").get(), undefined, 'old task-bound launched check must be pruned');
   assert.ok(alwaysOn.db.prepare("SELECT 1 FROM events WHERE id = 'ev-pending'").get(), 'pending event must survive');
-  assert.ok(alwaysOn.db.prepare("SELECT 1 FROM events WHERE id = 'ev-launched'").get(), 'event referenced by remaining timer_check must survive');
-  assert.ok(alwaysOn.db.prepare("SELECT 1 FROM timer_checks WHERE occurrence = 'occ-launched'").get(), 'launched timer_check must survive');
+  assert.ok(alwaysOn.db.prepare("SELECT 1 FROM events WHERE id = 'ev-launched'").get(), 'event referenced by remaining unbound launched timer_check must survive');
+  assert.ok(alwaysOn.db.prepare("SELECT 1 FROM timer_checks WHERE occurrence = 'occ-launched'").get(), 'unbound launched timer_check must survive');
   assert.ok(alwaysOn.db.prepare("SELECT 1 FROM timer_checks WHERE occurrence = 'occ-fresh'").get(), 'fresh timer_check must survive');
 
   // UI wiring sanity for Handoff blackboard selector & Blackboard dispatch button
@@ -667,4 +689,61 @@ test('Docs Site bridge injection preserves docs containing literal </body> and $
   assert.equal(normPosix('docs/100%25', 'child.md'), 'docs/100%25/child.md');
   const scriptBody = scriptHtml.replace(/^<script>|<\/script>$/g, '');
   assert.doesNotThrow(() => new Function(scriptBody), 'generated bridge script must be syntactically valid JS');
+});
+
+test('Blackboard enforces srcdoc meta CSP, escapes non-Markdown HTML/fences, and blocks sensitive extensions and hidden/secret dirs', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'codeck-bb-sec-hardening-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const repo = path.join(root, 'repo');
+  await fs.mkdir(path.join(repo, 'docs'), { recursive: true });
+  await fs.mkdir(path.join(repo, '.docker'), { recursive: true });
+  await fs.mkdir(path.join(repo, '.config', 'gh'), { recursive: true });
+  await fs.mkdir(path.join(repo, 'secrets'), { recursive: true });
+  await fs.mkdir(path.join(repo, 'credentials'), { recursive: true });
+
+  // Normal docs + non-Markdown attack payloads (including legitimate engineering docs mentioning tokens)
+  await fs.writeFile(path.join(repo, 'docs', 'readme.md'), '# Safe Doc\n');
+  await fs.writeFile(path.join(repo, 'docs', 'design-tokens.md'), '# Design Tokens Spec\n');
+  await fs.writeFile(path.join(repo, 'docs', 'table.csv'), 'k,v\na,<img src=x onerror=alert(1)>\n');
+  await fs.writeFile(path.join(repo, 'docs', 'config.txt'), 'line1\n```\n<script>fetch("https://evil.test")</script>\n```\n');
+
+  // Sensitive files & dirs that MUST be blocked everywhere
+  await fs.writeFile(path.join(repo, 'docs', 'secrets.csv'), 'k,v\napi,leaked\n');
+  await fs.writeFile(path.join(repo, 'docs', 'secrets.md'), '# leaked secret\n');
+  await fs.writeFile(path.join(repo, 'docs', 'credentials.tsv'), 'u\tp\nroot\tpass\n');
+  await fs.writeFile(path.join(repo, '.docker', 'config.json'), '{"auths":{"x":"leaked"}}\n');
+  await fs.writeFile(path.join(repo, '.config', 'gh', 'hosts.yml'), 'oauth_token: leaked\n');
+  await fs.writeFile(path.join(repo, 'secrets', 'prod.yaml'), 'db: leaked\n');
+  await fs.writeFile(path.join(repo, 'credentials', 'gcp.json'), '{"type":"service_account"}\n');
+
+  const store = createBlackboardStore(path.join(root, 'blackboards.json'));
+  const bb = await store.create({ name: 'SecTest', rootPath: repo, docPaths: ['docs'] });
+
+  // 1. Rendered HTML includes strict <meta http-equiv="Content-Security-Policy"> with connect-src 'none'
+  const mdRendered = await store.readFile(bb.id, 'docs/readme.md');
+  assert.match(mdRendered.html, /<meta http-equiv="Content-Security-Policy" content="[^"]*connect-src &#39;none&#39;/);
+  assert.match(mdRendered.html, /default-src &#39;none&#39;/);
+
+  // 2. CSV & TXT cannot inject raw HTML or break out of code fences inside rendered article body
+  const articleOf = (html) => html.match(/<article class="md-article">([\s\S]*?)<\/article>/)?.[1] || '';
+  const csvRendered = await store.readFile(bb.id, 'docs/table.csv');
+  assert.doesNotMatch(articleOf(csvRendered.html), /<img src=x onerror=/);
+  const txtRendered = await store.readFile(bb.id, 'docs/config.txt');
+  assert.doesNotMatch(articleOf(txtRendered.html), /<script>fetch\("https:\/\/evil\.test"\)/);
+  assert.match(articleOf(txtRendered.html), /&lt;script&gt;fetch\(&quot;https:\/\/evil\.test&quot;\)/);
+
+  // 3. Sensitive extensions & hidden/sensitive directories are excluded from tree and rejected by readFile/watchFile,
+  //    while routine engineering markdown docs (e.g. docs/design-tokens.md) remain readable.
+  const tree = await store.tree(bb.id);
+  const allPaths = [...tree.constitution, ...tree.groups.flatMap((g) => g.files)].map((f) => f.path);
+  assert.deepEqual(allPaths.sort(), ['docs/config.txt', 'docs/design-tokens.md', 'docs/readme.md', 'docs/table.csv']);
+  const tokensDoc = await store.readFile(bb.id, 'docs/design-tokens.md');
+  assert.match(tokensDoc.html, /Design Tokens Spec/);
+  for (const blocked of [
+    'docs/secrets.csv', 'docs/secrets.md', 'docs/credentials.tsv',
+    '.docker/config.json', '.config/gh/hosts.yml', 'secrets/prod.yaml', 'credentials/gcp.json',
+  ]) {
+    await assert.rejects(() => store.readFile(bb.id, blocked), /安全策略|禁止/);
+    await assert.rejects(() => store.watchFile(bb.id, blocked), /安全策略|禁止/);
+  }
 });

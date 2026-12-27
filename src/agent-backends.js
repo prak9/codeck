@@ -35,6 +35,8 @@ const CODEX_RECENT_USER_TURN_LIMIT = 10;
 const CODEX_PROGRESSIVE_TURN_LIMIT = 20;
 const CODEX_HISTORY_POSITION_LIMIT = 1_024;
 const CODEX_INTERRUPTED_MESSAGE_CACHE_LIMIT = 128;
+const CODEX_USER_MESSAGE_THREAD_LIMIT = 64;
+const CODEX_USER_MESSAGE_TURN_LIMIT = 64;
 
 function codexUserItems(turn) {
   return (Array.isArray(turn?.items) ? turn.items : [])
@@ -478,11 +480,28 @@ export class CodexAgentBackend extends EventEmitter {
 
   #threadUserMessages(threadId) {
     let turns = this.userMessages.get(threadId);
-    if (!turns) {
-      turns = new Map();
+    if (turns) {
+      this.userMessages.delete(threadId);
       this.userMessages.set(threadId, turns);
+      return turns;
     }
+    while (this.userMessages.size >= CODEX_USER_MESSAGE_THREAD_LIMIT) {
+      const evictedId = this.userMessages.keys().next().value;
+      this.userMessages.delete(evictedId);
+      this.hydratedUserMessages.delete(evictedId);
+    }
+    turns = new Map();
+    this.userMessages.set(threadId, turns);
     return turns;
+  }
+
+  #pruneThreadTurns(turns) {
+    if (turns.size <= CODEX_USER_MESSAGE_TURN_LIMIT) return;
+    for (const [turnId, cached] of turns) {
+      if (turns.size <= CODEX_USER_MESSAGE_TURN_LIMIT) break;
+      if (cached?.items?.some((item) => item?.delivery)) continue;
+      turns.delete(turnId);
+    }
   }
 
   #reconcileUserDeliveries(threadId, turns, delivery = this.deliveryRecovery.snapshot(threadId)) {
@@ -515,7 +534,10 @@ export class CodexAgentBackend extends EventEmitter {
     const order = !item.delivery && item.id && !cached.order.includes(item.id)
       ? [...cached.order, item.id] : cached.order;
     if (item.type !== 'userMessage') {
-      if (order !== cached.order) turns.set(turnId, { ...cached, order });
+      if (order !== cached.order) {
+        turns.set(turnId, { ...cached, order });
+        this.#pruneThreadTurns(turns);
+      }
       return;
     }
     const users = [...cached.items];
@@ -530,6 +552,7 @@ export class CodexAgentBackend extends EventEmitter {
     if (index < 0) users.push(item);
     else users[index] = item;
     turns.set(turnId, { items: users, order });
+    this.#pruneThreadTurns(turns);
   }
 
   #cacheTurnUsers(threadId, turn, { replace = false } = {}) {
@@ -546,9 +569,11 @@ export class CodexAgentBackend extends EventEmitter {
     turns.set(turn.id, { ...cached, order });
     if (replace) {
       turns.set(turn.id, { order, items: mergeCodexUserItems(cached.items, incoming, turn.id) });
+      this.#pruneThreadTurns(turns);
       return;
     }
     for (const item of incoming) this.#cacheObservedItem(threadId, turn.id, item);
+    this.#pruneThreadTurns(turns);
   }
 
   #hydrateUserMessages(threadId, { force = false, limit = CODEX_RECENT_USER_TURN_LIMIT } = {}) {
@@ -564,9 +589,14 @@ export class CodexAgentBackend extends EventEmitter {
       sortDirection: 'desc',
       itemsView: 'full',
     }).then((page) => {
-      for (const turn of Array.isArray(page?.data) ? page.data : []) {
+      // Request uses sortDirection: 'desc' (newest first); reverse so older turns enter
+      // the LRU Map before newer turns and #pruneThreadTurns evicts oldest first.
+      const chronological = [...(Array.isArray(page?.data) ? page.data : [])].reverse();
+      for (const turn of chronological) {
         this.#cacheTurnUsers(threadId, turn, { replace: true });
       }
+      // Register even empty threads in the bounded LRU map so hydratedUserMessages stays bounded.
+      this.#threadUserMessages(threadId);
       this.hydratedUserMessages.add(threadId);
     }).catch(() => {
       // Full user-message hydration is an enhancement over the summary transcript.

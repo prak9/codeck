@@ -2382,3 +2382,22 @@ test('AgentHub still records and restores AGY receipts even when a client sends 
   assert.equal(timedOut.turns.at(-1).items[0].delivery.dismissible, true);
   socket.close();
 });
+
+test('AgentHub terminates slow /agent sockets exceeding maxBufferedBytes and cleans up subscriptions', () => {
+  const feed = new FakeSnapshotFeed();
+  const agy = new FakeBackend('agy');
+  const hub = new AgentHub(new AgentRegistry({ agy }), { sessionFeed: feed, maxBufferedBytes: 512 });
+  const socket = new FakeSocket();
+  let terminated = false;
+  socket.terminate = () => { terminated = true; socket.readyState = 3; };
+  hub.handleConnection(socket, { streamVersion: 1 });
+  assert.equal(hub.clients.size, 1);
+
+  socket.bufferedAmount = 1024;
+  feed.publish('sessions', {
+    kind: 'snapshot', epoch: 'test', sequence: 1,
+    snapshot: { sessions: [] },
+  });
+  assert.equal(terminated, true);
+  assert.equal(hub.clients.size, 0, 'stalled client must be removed from hub and feed subscriptions');
+});

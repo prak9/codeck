@@ -19,16 +19,21 @@ export function createWebSessionToken(secret, now = Date.now(), ttlSeconds = WEB
   return `web.${payload}.${signature(secret, payload)}`;
 }
 
-export function authenticateWebSession(secret, token, now = Date.now()) {
-  if (typeof token !== 'string') return false;
+export function verifyWebSession(secret, token, now = Date.now()) {
+  if (typeof token !== 'string') return 'invalid';
   const [prefix, payload, signed, extra] = token.split('.');
-  if (prefix !== 'web' || !payload || !signed || extra || !equal(signed, signature(secret, payload))) return false;
+  if (prefix !== 'web' || !payload || !signed || extra || !equal(signed, signature(secret, payload))) return 'invalid';
   try {
     const data = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
-    return Number.isSafeInteger(data.expiresAt) && data.expiresAt > now;
+    if (!Number.isSafeInteger(data.expiresAt)) return 'invalid';
+    return data.expiresAt > now ? 'valid' : 'expired';
   } catch {
-    return false;
+    return 'invalid';
   }
+}
+
+export function authenticateWebSession(secret, token, now = Date.now()) {
+  return verifyWebSession(secret, token, now) === 'valid';
 }
 
 export function readWebSessionCookie(header) {

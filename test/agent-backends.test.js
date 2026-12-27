@@ -789,3 +789,40 @@ test('a lock that never clears still reports the real error', async () => {
   const backend = new CodexAgentBackend(appServer, { wait: async () => {} });
   await assert.rejects(() => backend.openThread('t1', { readOnly: true }), /database is locked/);
 });
+
+test('CodexAgentBackend bounds userMessages and hydratedUserMessages via LRU eviction and retains newest turns', async () => {
+  const appServer = new FakeAppServer(async (method, params) => {
+    if (method === 'thread/turns/list') {
+      if (params.threadId.startsWith('empty-')) return { data: [] };
+      // thread/turns/list uses sortDirection: 'desc' so index 0 is the newest turn and 69 is the oldest
+      return {
+        data: Array.from({ length: 70 }, (_, idx) => ({
+          id: `turn-${idx}`,
+          items: [{ id: `u-${idx}`, type: 'userMessage', content: [{ type: 'text', text: `msg-${idx}` }] }],
+        })),
+      };
+    }
+    return { thread: { id: params.threadId, turns: [] } };
+  });
+  const backend = new CodexAgentBackend(appServer);
+  for (let i = 0; i < 80; i += 1) {
+    await backend.openThread(`thread-${i}`, { readOnly: true, progressive: false });
+  }
+  assert.ok(backend.userMessages.size <= 64, `expected <= 64 cached threads, got ${backend.userMessages.size}`);
+  assert.ok(backend.hydratedUserMessages.size <= 64, `expected <= 64 hydrated flags, got ${backend.hydratedUserMessages.size}`);
+  assert.equal(backend.userMessages.has('thread-0'), false, 'oldest thread must be evicted');
+  assert.equal(backend.hydratedUserMessages.has('thread-0'), false, 'evicted thread must also clear hydratedUserMessages');
+  const latestTurns = backend.userMessages.get('thread-79');
+  assert.equal(latestTurns.size, 64, `expected 64 turns per thread, got ${latestTurns.size}`);
+  assert.equal(latestTurns.has('turn-0'), true, 'newest turn from desc hydration must be retained');
+  assert.equal(latestTurns.has('turn-63'), true, '64th newest turn must be retained');
+  assert.equal(latestTurns.has('turn-69'), false, 'oldest turns beyond 64-turn limit must be evicted');
+
+  // Empty threads must also be bounded via userMessages LRU so hydratedUserMessages cannot grow unbounded
+  for (let i = 0; i < 80; i += 1) {
+    await backend.openThread(`empty-${i}`, { readOnly: true, progressive: false });
+  }
+  assert.ok(backend.userMessages.size <= 64, `expected <= 64 cached threads after empty hydration, got ${backend.userMessages.size}`);
+  assert.ok(backend.hydratedUserMessages.size <= 64, `expected <= 64 hydrated flags after empty hydration, got ${backend.hydratedUserMessages.size}`);
+  backend.close();
+});

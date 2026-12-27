@@ -17,13 +17,18 @@ function responseError(error) {
   return result;
 }
 
+const DEFAULT_INIT_TIMEOUT_MS = 15_000;
+const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
+
 export class CodexAppServer extends EventEmitter {
-  constructor({ spawnProcess, env } = {}) {
+  constructor({ spawnProcess, env, initTimeoutMs = DEFAULT_INIT_TIMEOUT_MS, requestTimeoutMs = DEFAULT_REQUEST_TIMEOUT_MS } = {}) {
     super();
     this.spawnProcess = spawnProcess || (() => spawn('codex', ['app-server'], {
       stdio: ['pipe', 'pipe', 'pipe'],
       env: codexAppServerEnvironment(env || process.env),
     }));
+    this.initTimeoutMs = Number.isFinite(initTimeoutMs) && initTimeoutMs > 0 ? initTimeoutMs : DEFAULT_INIT_TIMEOUT_MS;
+    this.requestTimeoutMs = Number.isFinite(requestTimeoutMs) && requestTimeoutMs > 0 ? requestTimeoutMs : DEFAULT_REQUEST_TIMEOUT_MS;
     this.process = null;
     this.ready = null;
     this.nextId = 1;
@@ -32,7 +37,7 @@ export class CodexAppServer extends EventEmitter {
     this.closed = false;
   }
 
-  async request(method, params = {}, { signal } = {}) {
+  async request(method, params = {}, { signal, timeoutMs } = {}) {
     if (this.closed) throw new Error('Codex app-server is closed');
     signal?.throwIfAborted();
     if (!signal) {
@@ -49,7 +54,10 @@ export class CodexAppServer extends EventEmitter {
       }
     }
     signal?.throwIfAborted();
-    return this.#sendRequest(method, params, signal);
+    const effectiveTimeoutMs = Number.isFinite(timeoutMs) && timeoutMs > 0
+      ? timeoutMs
+      : this.requestTimeoutMs;
+    return this.#sendRequest(method, params, { signal, timeoutMs: effectiveTimeoutMs, killOnTimeout: true });
   }
 
   async respond(id, result) {
@@ -112,7 +120,7 @@ export class CodexAppServer extends EventEmitter {
     this.ready = this.#sendRequest('initialize', {
       clientInfo: { name: 'codeck', title: 'Codeck', version: '0.1.0' },
       capabilities: { experimentalApi: true },
-    }).then((result) => {
+    }, { timeoutMs: this.initTimeoutMs, killOnTimeout: true }).then((result) => {
       this.#write({ method: 'initialized', params: {} });
       return result;
     }).catch((error) => {
@@ -122,25 +130,46 @@ export class CodexAppServer extends EventEmitter {
     return this.ready;
   }
 
-  #sendRequest(method, params, signal) {
+  #sendRequest(method, params, { signal = null, timeoutMs = 0, killOnTimeout = false } = {}) {
     const id = this.nextId;
     this.nextId += 1;
+    const key = String(id);
+    const processHandle = this.process;
     let abort;
     const result = new Promise((resolve, reject) => {
-      this.pending.set(String(id), { resolve, reject, method });
+      const entry = { resolve, reject, method, timer: null };
+      this.pending.set(key, entry);
       if (signal) {
         abort = () => {
-          this.pending.delete(String(id));
+          clearTimeout(entry.timer);
+          this.pending.delete(key);
           reject(signal.reason);
         };
         signal.addEventListener('abort', abort, { once: true });
       }
-    }).finally(() => { if (abort) signal.removeEventListener('abort', abort); });
+      if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
+        entry.timer = setTimeout(() => {
+          entry.timer = null;
+          if (!this.pending.has(key)) return;
+          const timeoutError = new Error(`Codex app-server ${method} timed out after ${timeoutMs}ms`);
+          timeoutError.code = 'ETIMEDOUT';
+          if (killOnTimeout && processHandle && this.process === processHandle) {
+            this.#handleExit(processHandle, timeoutError);
+          } else {
+            this.pending.delete(key);
+            reject(timeoutError);
+          }
+        }, timeoutMs);
+      }
+    }).finally(() => {
+      if (abort) signal.removeEventListener('abort', abort);
+    });
     try {
       this.#write({ id, method, params });
     } catch (error) {
-      const pending = this.pending.get(String(id));
-      this.pending.delete(String(id));
+      const pending = this.pending.get(key);
+      clearTimeout(pending?.timer);
+      this.pending.delete(key);
       pending?.reject(error);
     }
     return result;
@@ -174,6 +203,7 @@ export class CodexAppServer extends EventEmitter {
     if (message.id != null && !message.method) {
       const pending = this.pending.get(String(message.id));
       if (!pending) return;
+      clearTimeout(pending.timer);
       this.pending.delete(String(message.id));
       if (message.error) pending.reject(responseError(message.error));
       else pending.resolve(message.result);
@@ -199,7 +229,10 @@ export class CodexAppServer extends EventEmitter {
   }
 
   #rejectPending(error) {
-    for (const { reject } of this.pending.values()) reject(error);
+    for (const { reject, timer } of this.pending.values()) {
+      clearTimeout(timer);
+      reject(error);
+    }
     this.pending.clear();
   }
 }

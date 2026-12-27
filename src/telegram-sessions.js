@@ -22,9 +22,11 @@ export function splitTelegramText(text) {
   while (rest.length) {
     let n = Math.min(4000, rest.length);
     if (n < rest.length && /[\uD800-\uDBFF]/.test(rest[n - 1]) && /[\uDC00-\uDFFF]/.test(rest[n])) n--;
-    parts.push(rest.slice(0, n)); rest = rest.slice(n);
+    const chunk = rest.slice(0, n);
+    if (chunk.trim()) parts.push(chunk);
+    rest = rest.slice(n);
   }
-  return parts;
+  return parts.length ? parts : ['本轮无文本输出，请查看网页。'];
 }
 function output(turn) {
   const messages = (turn?.items || []).filter(i => i.type === 'agentMessage' && typeof i.text === 'string');
@@ -396,17 +398,55 @@ export class TelegramSessions {
     while (this.state.outbox.length) {
       this.requireCurrentBinding();
       const m = this.state.outbox[0];
+      const chunk = typeof m.chunks?.[m.index] === 'string' ? m.chunks[m.index] : '';
+      if (!chunk.trim()) {
+        await this.change(s => {
+          if (!s.outbox.length) return;
+          if (++s.outbox[0].index >= s.outbox[0].chunks.length) s.outbox.shift();
+        });
+        continue;
+      }
       const href = this.webUrl && m.target ? new URL(`/remote.html?session=${encodeURIComponent(m.target.tmuxSession)}`, this.webUrl).href : this.webUrl;
-      const result = await this.api('sendMessage', { chat_id: this.ownerId, text: m.chunks[m.index],
+      const basePayload = {
+        chat_id: this.ownerId,
+        text: chunk,
         ...(m.replyTo ? { reply_parameters: { message_id: m.replyTo, allow_sending_without_reply: true } } : {}),
         ...(m.index ? { disable_notification: true } : {}),
-        ...(this.binding()?.target && m.interaction?.actionable && m.index === m.chunks.length - 1 ? { reply_markup: { force_reply: true } } :
-          href && (!this.binding()?.target || m.interaction?.actionable === false) ? { reply_markup: { inline_keyboard: [[{ text: '打开会话', url: href }]] } } : {}),
-      });
+      };
+      const markup = this.binding()?.target && m.interaction?.actionable && m.index === m.chunks.length - 1
+        ? { reply_markup: { force_reply: true } }
+        : href && (!this.binding()?.target || m.interaction?.actionable === false)
+          ? { reply_markup: { inline_keyboard: [[{ text: '打开会话', url: href }]] } }
+          : {};
+      let result = null;
+      let dropped = false;
+      try {
+        result = await this.api('sendMessage', { ...basePayload, ...markup });
+      } catch (error) {
+        if (error?.code === 400 && markup.reply_markup) {
+          try {
+            result = await this.api('sendMessage', basePayload);
+          } catch (retryError) {
+            if (retryError?.code === 400) dropped = true;
+            else throw retryError;
+          }
+        } else if (error?.code === 400) {
+          dropped = true;
+        } else {
+          throw error;
+        }
+      }
+      if (dropped) {
+        console.warn(`Telegram outbox dropped rejected chunk (id=${m.id || m.key || 'unknown'}, index=${m.index})`);
+      }
       await this.change(s => {
-        if (Number.isSafeInteger(result.message_id)) s.bindings[result.message_id] = { target: m.target, interaction: m.interaction };
-        const ids = Object.keys(s.bindings); for (const id of ids.slice(0, Math.max(0, ids.length - 1000))) delete s.bindings[id];
-        if (++s.outbox[0].index === s.outbox[0].chunks.length) s.outbox.shift();
+        if (!s.outbox.length) return;
+        if (!dropped && Number.isSafeInteger(result?.message_id)) {
+          s.bindings[result.message_id] = { target: m.target, interaction: m.interaction };
+          const ids = Object.keys(s.bindings);
+          for (const id of ids.slice(0, Math.max(0, ids.length - 1000))) delete s.bindings[id];
+        }
+        if (++s.outbox[0].index >= s.outbox[0].chunks.length) s.outbox.shift();
       });
     }
   }

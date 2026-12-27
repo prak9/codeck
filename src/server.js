@@ -67,6 +67,7 @@ import {
   readWebSessionCookie,
   safeNextPath,
   serializeWebSessionCookie,
+  verifyWebSession,
 } from './web-session.js';
 import {
   resolveDownloadPath,
@@ -166,8 +167,37 @@ function requestHasWebSession(req) {
   return authenticateWebSession(accessToken, token);
 }
 
+function evaluateWebSession(req) {
+  const token = readWebSessionCookie(req.headers.cookie);
+  if (!token) return { status: 'missing', blocked: false, retryAfter: 0 };
+  const address = requestClientAddress(req);
+  const limit = authRateLimiter.status(address);
+  if (limit.blocked) return { status: 'blocked', blocked: true, retryAfter: limit.retryAfter };
+  const verdict = verifyWebSession(accessToken, token);
+  if (verdict === 'valid') {
+    authRateLimiter.reset(address);
+    return { status: 'valid', blocked: false, retryAfter: 0 };
+  }
+  if (verdict === 'invalid') {
+    authRateLimiter.recordFailure(address);
+    const after = authRateLimiter.status(address);
+    if (after.blocked) return { status: 'blocked', blocked: true, retryAfter: after.retryAfter };
+  }
+  return { status: verdict, blocked: false, retryAfter: 0 };
+}
+
+function clearStaleWebCookie(res, web) {
+  if (!web.blocked && (web.status === 'invalid' || web.status === 'expired')) {
+    res.setHeader('Set-Cookie', clearWebSessionCookie());
+  }
+}
+
 function requireWebSession(req, res, next) {
-  if (!webAuthEnabled || req.path.startsWith('/api/') || requestHasWebSession(req)) return next();
+  if (!webAuthEnabled || req.path.startsWith('/api/')) return next();
+  const web = evaluateWebSession(req);
+  if (web.blocked) return rejectRateLimited(res, web.retryAfter);
+  if (web.status === 'valid') return next();
+  clearStaleWebCookie(res, web);
   res.set('Cache-Control', 'no-store');
   const acceptsHtml = (req.headers.accept || '').includes('text/html');
   const navigation = req.method === 'GET' && (req.get('sec-fetch-mode') === 'navigate' || acceptsHtml);
@@ -190,7 +220,10 @@ function setLoginPageHeaders(res) {
 
 app.get('/login.html', (req, res) => {
   if (!webAuthEnabled) return res.redirect('/');
-  if (requestHasWebSession(req)) return res.redirect(safeNextPath(req.query.next));
+  const web = evaluateWebSession(req);
+  if (web.blocked) return rejectRateLimited(res, web.retryAfter);
+  if (web.status === 'valid') return res.redirect(safeNextPath(req.query.next));
+  clearStaleWebCookie(res, web);
   setLoginPageHeaders(res);
   return res.sendFile(path.join(publicDir, 'login.html'));
 });
@@ -262,7 +295,12 @@ function isHtmlPageNavigation(req) {
 
 const pageAuth = (req, res, next) => {
   if (req.headers.authorization) return authenticateApiRequest(req, res, () => ownerOnly(req, res, next));
-  if (webAuthEnabled && requestHasWebSession(req)) return next();
+  if (webAuthEnabled) {
+    const web = evaluateWebSession(req);
+    if (web.blocked) return rejectRateLimited(res, web.retryAfter);
+    if (web.status === 'valid') return next();
+    clearStaleWebCookie(res, web);
+  }
   res.set('Cache-Control', 'no-store');
   if (webAuthEnabled && isHtmlPageNavigation(req)) {
     return res.redirect(302, `/login.html?next=${encodeURIComponent(safeNextPath(req.originalUrl))}`);
@@ -857,9 +895,13 @@ const alwaysOnApprovals = createApprovalGate({
 let taskTimer;
 let alwaysOnTimer;
 let checkpointTimer;
+let dbPruneTimer;
+let wsHeartbeatTimer;
 let uploadCleanup;
 let nightlyReviewSchedule;
 let telegram;
+const WS_HEARTBEAT_INTERVAL_MS = 30_000;
+const SHUTDOWN_DRAIN_TIMEOUT_MS = 5_000;
 
 server.on('upgrade', (req, socket, head) => {
   socket.on('error', () => {});
@@ -914,6 +956,7 @@ server.on('upgrade', (req, socket, head) => {
   const terminalAccess = {
     ...terminalAccessForAuth(auth, { recovery: url.searchParams.get('recovery') === '1' }),
     canSwitchSession: auth.owner,
+    allowRawPtyWrite: auth.owner,
     outputProtocol,
     outputFlowControl,
     outputFlowId: outputFlowControl ? outputFlowId : null,
@@ -926,8 +969,19 @@ server.on('upgrade', (req, socket, head) => {
   });
 });
 
-wss.on('connection', (ws, session, viewport, terminalAccess) => handleTerminalConnection(ws, session, viewport, terminalAccess));
-agentWss.on('connection', (ws, options) => agentHub.handleConnection(ws, options));
+function attachWsLiveness(ws) {
+  ws._codeckAlive = true;
+  ws.on('pong', () => { ws._codeckAlive = true; });
+}
+
+wss.on('connection', (ws, session, viewport, terminalAccess) => {
+  attachWsLiveness(ws);
+  handleTerminalConnection(ws, session, viewport, terminalAccess);
+});
+agentWss.on('connection', (ws, options) => {
+  attachWsLiveness(ws);
+  agentHub.handleConnection(ws, options);
+});
 const nightlyReviewStore = createNightlyReviewStore({
   directory: path.join(dataDir, 'nightly-reviews'),
   proposedDir: path.join(os.homedir(), '.gemini', 'config', 'memory', 'proposed'),
@@ -963,20 +1017,85 @@ app.post('/api/nightly-reviews/:date/decisions', ownerOnly, async (req, res, nex
   } catch (error) { next(error); }
 });
 
-server.on('close', () => {
-  historySearch.close().catch(() => {});
-  alwaysOnRuntime.close();
-  alwaysOnStore.close();
+let resourcesClosed = false;
+let shutdownPromise = null;
+
+function stopBackgroundSchedulers() {
   clearInterval(taskTimer);
   clearInterval(alwaysOnTimer);
   clearInterval(checkpointTimer);
+  clearInterval(dbPruneTimer);
+  clearInterval(wsHeartbeatTimer);
   uploadCleanup?.stop();
   nightlyReviewSchedule?.stop();
   telegram?.stop();
   sessionFeed.close();
   threadFeed.close();
-  agentRegistry.close();
+  alwaysOnRuntime.close();
+}
+
+function finalizeResources() {
+  if (resourcesClosed) return;
+  resourcesClosed = true;
+  stopBackgroundSchedulers();
+  historySearch.close().catch(() => {});
+  try { agentRegistry.close(); } catch {}
+  try { alwaysOnStore.close(); } catch {}
+}
+
+server.on('close', () => {
+  if (!shutdownPromise) finalizeResources();
 });
+
+function gracefulShutdown(signal) {
+  if (shutdownPromise) return shutdownPromise;
+  shutdownPromise = (async () => {
+    const failsafe = setTimeout(() => {
+      finalizeResources();
+      process.exit(0);
+    }, SHUTDOWN_DRAIN_TIMEOUT_MS + 1_500);
+    failsafe.unref?.();
+
+    stopBackgroundSchedulers();
+    for (const client of [...wss.clients, ...agentWss.clients]) {
+      try {
+        if (client.readyState === 1) client.close(1001, 'Server shutting down');
+        else client.terminate?.();
+      } catch {}
+    }
+    const serverClosed = new Promise((resolve) => {
+      if (!server.listening) return resolve();
+      server.close(() => resolve());
+      server.closeIdleConnections?.();
+    });
+    let drainTimer;
+    const drainTimeout = new Promise((resolve) => {
+      drainTimer = setTimeout(resolve, SHUTDOWN_DRAIN_TIMEOUT_MS);
+    });
+    await Promise.race([
+      Promise.allSettled([
+        telegram?.done,
+        alwaysOnRuntime.drain(),
+        historySearch.close(),
+        serverClosed,
+      ]),
+      drainTimeout,
+    ]);
+    clearTimeout(drainTimer);
+    for (const client of [...wss.clients, ...agentWss.clients]) {
+      try { client.terminate?.(); } catch {}
+    }
+    server.closeAllConnections?.();
+    finalizeResources();
+    clearTimeout(failsafe);
+    console.log(`Codeck shutdown complete (${signal})`);
+    process.exit(0);
+  })();
+  return shutdownPromise;
+}
+
+process.once('SIGTERM', () => { void gracefulShutdown('SIGTERM'); });
+process.once('SIGINT', () => { void gracefulShutdown('SIGINT'); });
 
 const sessionActions = createTelegramSessionAdapter({
   connection: { url: `https://127.0.0.1:${port}`, token: accessToken, ca: String(tls.cert) },
@@ -1074,8 +1193,22 @@ server.listen(port, host, () => {
     }
   };
   runDbPrune();
-  const dbPruneTimer = setInterval(runDbPrune, 24 * 60 * 60 * 1000);
+  dbPruneTimer = setInterval(runDbPrune, 24 * 60 * 60 * 1000);
   dbPruneTimer.unref();
+  wsHeartbeatTimer = setInterval(() => {
+    for (const client of [...wss.clients, ...agentWss.clients]) {
+      if (client.readyState !== 1) continue;
+      if (client._codeckAlive === false) {
+        try { client.terminate(); } catch {}
+        continue;
+      }
+      client._codeckAlive = false;
+      try { client.ping(); } catch {
+        try { client.terminate(); } catch {}
+      }
+    }
+  }, WS_HEARTBEAT_INTERVAL_MS);
+  wsHeartbeatTimer.unref();
   taskTimer = setInterval(() => conditionalTasks.tick().catch(error => console.error('Conditional tasks:', error.message)), 30_000);
   taskTimer.unref();
   alwaysOnTimer = setInterval(() => {

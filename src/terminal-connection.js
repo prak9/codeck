@@ -63,6 +63,7 @@ const defaultDependencies = {
 };
 
 const TERMINAL_OUTPUT_HIGH_WATERMARK = 256 * 1024;
+const TERMINAL_NON_FLOW_MAX_BUFFERED_BYTES = 4 * 1024 * 1024;
 export const BINARY_OUTPUT_FRAME_TAG = 1;
 const BINARY_OUTPUT_HEADER_BYTES = 18;
 const MAX_UINT32 = 0xffff_ffff;
@@ -201,15 +202,17 @@ export async function handleTerminalConnection(ws, session, viewport, overrides 
     readOnly = false,
     detachOtherClients = true,
     canSwitchSession = false,
+    allowRawPtyWrite = true,
     outputFlowControl = false,
     outputFlowId = null,
     outputProtocol = 0,
     outputHighWaterMark = TERMINAL_OUTPUT_HIGH_WATERMARK,
     outputDrainTimeoutMs = 10_000,
+    maxBufferedBytes = TERMINAL_NON_FLOW_MAX_BUFFERED_BYTES,
     ...dependencyOverrides
   } = overrides;
   const dependencies = { ...defaultDependencies, ...dependencyOverrides };
-  const useDirectWriteFastPath = !('writeTerminalInput' in dependencyOverrides);
+  const useDirectWriteFastPath = allowRawPtyWrite && !('writeTerminalInput' in dependencyOverrides);
   const useCombinedAttach = !('getLinkedWindowSessions' in dependencyOverrides)
     && !('preferLatestClientSize' in dependencyOverrides)
     && !('getSessionSize' in dependencyOverrides);
@@ -300,7 +303,7 @@ export async function handleTerminalConnection(ws, session, viewport, overrides 
             : {}),
         });
       }
-      if (raw) {
+      if (raw && allowRawPtyWrite) {
         await dependencies.writeTerminalInput(targetSession, message.data, {
           isCurrent,
           skipCopyModeExit: inputMode === 'live',
@@ -393,6 +396,16 @@ export async function handleTerminalConnection(ws, session, viewport, overrides 
   };
   const sendOutput = (data, attached, reset = false) => {
     if (!data || terminal !== attached || !isOpen()) return false;
+    if (Number.isFinite(maxBufferedBytes) && maxBufferedBytes > 0
+      && (ws.bufferedAmount || 0) > maxBufferedBytes) {
+      terminalDiagnostics.record(activeSession, 'ws-backpressure-disconnect', { bufferedAmount: ws.bufferedAmount });
+      cleanup();
+      try {
+        if (typeof ws.terminate === 'function') ws.terminate();
+        else ws.close(1008, '终端输出缓冲溢出，连接已断开');
+      } catch {}
+      return false;
+    }
     outputSequence += data.length;
     ws.send(binaryOutput
       ? encodeBinaryOutputFrame({ flowId: activeFlowId, epoch: attachSequence, seq: outputSequence, data, reset })
@@ -547,6 +560,8 @@ export async function handleTerminalConnection(ws, session, viewport, overrides 
           if (!pointer) terminalOutput?.markInput?.();
           terminal.write(message.data);
           if (/[\r\n]/.test(message.data)) awaitingSessionActivity = true;
+        } else if (!allowRawPtyWrite) {
+          if (message.data && !protocolReply) queueTerminalOperation(message, false);
         } else if (isCursorKey(message) || pointer) queueTerminalOperation(message, true);
         else if (explicitInput || isNativePaste(message) || (message.data && !protocolReply && inputMode !== 'live')) queueTerminalOperation(message);
         else if (message.data && !protocolReply) queueTerminalOperation(message, true);
@@ -589,7 +604,8 @@ export async function handleTerminalConnection(ws, session, viewport, overrides 
       ? existingTerminal._pty
       : null;
     const canFastSwitch = Boolean(
-      resetScreen
+      allowRawPtyWrite
+      && resetScreen
       && !forceReattach
       && existingTerminal
       && existingTty
@@ -689,8 +705,9 @@ export async function handleTerminalConnection(ws, session, viewport, overrides 
 
     let attached;
     try {
+      const attachReadOnly = readOnly || !allowRawPtyWrite;
       attached = dependencies.createTerminal(nextSession, attachSize, {
-        readOnly,
+        readOnly: attachReadOnly,
         ...(detachOtherClients === false ? { detachOtherClients: false } : {}),
       });
     } catch (error) {

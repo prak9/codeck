@@ -51,12 +51,68 @@ function progressRecord(value) {
   }
   return result;
 }
-export async function createCheckpoints(file) {
+const MAX_ARCHIVES_PER_SESSION = 5;
+const MAX_INACTIVE_SESSIONS = 200;
+const INACTIVE_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+
+function trimArchives(list) {
+  if (!Array.isArray(list) || list.length <= MAX_ARCHIVES_PER_SESSION) return Array.isArray(list) ? list : [];
+  return list.slice(-MAX_ARCHIVES_PER_SESSION);
+}
+
+function recordTimestampMs(value) {
+  const iso = value?.updatedAt || value?.attention?.at || '';
+  const parsed = iso ? Date.parse(iso) : NaN;
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function isEmptyStub(value) {
+  return Boolean(value && !value.text && !value.updatedAt && !value.progress && !value.attention && !(value.archives?.length));
+}
+
+function pruneInactiveEntries(stateObj, activeNames, now) {
+  let changed = false;
+  const inactive = [];
+  for (const [name, value] of Object.entries(stateObj)) {
+    if (Array.isArray(value?.archives) && value.archives.length > MAX_ARCHIVES_PER_SESSION) {
+      value.archives = trimArchives(value.archives);
+      changed = true;
+    }
+    if (activeNames.has(name)) continue;
+    if (isEmptyStub(value)) {
+      delete stateObj[name];
+      changed = true;
+      continue;
+    }
+    const ts = recordTimestampMs(value);
+    if (ts > 0 && now - ts > INACTIVE_SESSION_TTL_MS && !value?.attention) {
+      delete stateObj[name];
+      changed = true;
+      continue;
+    }
+    inactive.push([name, ts]);
+  }
+  if (inactive.length > MAX_INACTIVE_SESSIONS) {
+    inactive.sort((a, b) => a[1] - b[1]);
+    const excess = inactive.length - MAX_INACTIVE_SESSIONS;
+    for (let i = 0; i < excess; i += 1) {
+      delete stateObj[inactive[i][0]];
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+export async function createCheckpoints(file, { now = Date.now } = {}) {
   let state = {};
   try { state = JSON.parse(await fs.readFile(file, 'utf8')); } catch (e) { if (e.code !== 'ENOENT') throw e; }
   let queue = Promise.resolve();
-  function change(update) {
+  let pendingChanges = 0;
+  function change(update, { shouldRun = null } = {}) {
+    if (shouldRun && pendingChanges === 0 && !shouldRun()) return Promise.resolve();
+    pendingChanges += 1;
     const pending = queue.catch(() => {}).then(async () => {
+      if (shouldRun && !shouldRun()) return;
       const next = structuredClone(state);
       update(next);
       if (JSON.stringify(next) === JSON.stringify(state)) return;
@@ -64,6 +120,8 @@ export async function createCheckpoints(file) {
       const temporary = `${file}.${crypto.randomUUID()}.tmp`;
       try { await fs.writeFile(temporary, JSON.stringify(next), { mode: 0o600 }); await fs.rename(temporary, file); state = next; }
       finally { await fs.rm(temporary, { force: true }); }
+    }).finally(() => {
+      pendingChanges -= 1;
     });
     queue = pending; return pending;
   }
@@ -71,16 +129,56 @@ export async function createCheckpoints(file) {
     const previous = next[session.name], id = identity(session);
     if (previous && !replace && sameSession(previous, session) && isPendingIdentity(previous.identity, session)) {
       previous.identity = id;
+      if (Array.isArray(previous.archives)) previous.archives = trimArchives(previous.archives);
       return previous;
     }
     if (!previous || !sameSession(previous, session) || replace) {
-      const archives = previous ? [...(previous.archives || []), Object.fromEntries(Object.entries(previous).filter(([key]) => key !== 'archives'))] : [];
+      const archives = trimArchives(previous
+        ? [...(previous.archives || []), Object.fromEntries(Object.entries(previous).filter(([key]) => key !== 'archives'))]
+        : []);
       Object.defineProperty(next, session.name, { enumerable: true, writable: true, configurable: true,
         value: { identity: id, text: '', updatedAt: null, attention: null, taskId: crypto.randomUUID(), archives, ...(previous?.identity === id && previous.failedTurn ? { failedTurn: previous.failedTurn } : {}) } });
+    } else if (Array.isArray(previous.archives) && previous.archives.length > MAX_ARCHIVES_PER_SESSION) {
+      previous.archives = trimArchives(previous.archives);
     }
     return next[session.name];
   }
   const notice = kind => ({ id: crypto.randomUUID(), kind, at: new Date().toISOString() });
+  function needsObserveUpdate(sessions) {
+    const currentNow = now();
+    const activeNames = new Set();
+    for (const session of sessions) {
+      activeNames.add(session.name);
+      const item = state[session.name];
+      if (!item || !sameSession(item, session)) return true;
+      if (isPendingIdentity(item.identity, session)) return true;
+      if (Array.isArray(item.archives) && item.archives.length > MAX_ARCHIVES_PER_SESSION) return true;
+      const status = sessionExecutionState(session);
+      const question = session.agent?.question?.id || session.pendingApprovalId;
+      const questionStr = question ? String(question) : null;
+      if (item.status !== status || item.question !== questionStr) return true;
+      if (!question) {
+        if (['working', 'background'].includes(status) && !item.progress?.needsUser && item.attention?.kind !== 'review') {
+          if (item.attention !== null) return true;
+        } else if (item.attention?.kind === 'question') {
+          return true;
+        }
+      }
+    }
+    if (activeNames.size > 0) {
+      let inactiveCount = 0;
+      for (const [name, value] of Object.entries(state)) {
+        if (Array.isArray(value?.archives) && value.archives.length > MAX_ARCHIVES_PER_SESSION) return true;
+        if (activeNames.has(name)) continue;
+        if (isEmptyStub(value)) return true;
+        const ts = recordTimestampMs(value);
+        if (ts > 0 && currentNow - ts > INACTIVE_SESSION_TTL_MS && !value?.attention) return true;
+        inactiveCount += 1;
+      }
+      if (inactiveCount > MAX_INACTIVE_SESSIONS) return true;
+    }
+    return false;
+  }
   return {
     get(session) {
       const value = state[session.name]; if (!value || !sameSession(value, session)) return null;
@@ -102,14 +200,23 @@ export async function createCheckpoints(file) {
         else if (item.attention?.kind === 'review') item.attention = null;
       });
     },
-    observeTurn(session, turn) { return change(next => {
-      if (!turn?.id) return;
-      const item = entry(next, session);
-      if (turn.error || ['failed', 'errored'].includes(turn.status)) {
-        if (item.failedTurn !== turn.id) item.attention = notice('failed');
-        item.failedTurn = turn.id;
-      }
-    }); },
+    observeTurn(session, turn) {
+      if (!turn?.id) return Promise.resolve();
+      const isFailure = Boolean(turn.error || ['failed', 'errored'].includes(turn.status));
+      const shouldRun = () => {
+        const existing = state[session.name];
+        if (!existing || !sameSession(existing, session) || isPendingIdentity(existing.identity, session)) return true;
+        if (Array.isArray(existing.archives) && existing.archives.length > MAX_ARCHIVES_PER_SESSION) return true;
+        return isFailure && existing.failedTurn !== turn.id;
+      };
+      return change(next => {
+        const item = entry(next, session);
+        if (isFailure) {
+          if (item.failedTurn !== turn.id) item.attention = notice('failed');
+          item.failedTurn = turn.id;
+        }
+      }, { shouldRun });
+    },
     ack(session, id) { return change(next => {
       const item = entry(next, session);
       if (item.attention?.id === id && item.attention.kind !== 'question') item.attention = null;
@@ -124,25 +231,31 @@ export async function createCheckpoints(file) {
           const existing = next[newName];
           if (existing && existing.identity !== moving.identity) {
             const archivedExisting = Object.fromEntries(Object.entries(existing).filter(([key]) => key !== 'archives'));
-            moving.archives = [...(moving.archives || []), ...(existing.archives || []), archivedExisting];
+            moving.archives = trimArchives([...(moving.archives || []), ...(existing.archives || []), archivedExisting]);
           }
         }
+        moving.archives = trimArchives(moving.archives);
         next[newName] = moving;
         delete next[oldName];
       });
     },
-    observe(sessions) { return change(next => {
-      for (const session of sessions) {
-        const item = entry(next, session), status = sessionExecutionState(session);
-        const question = session.agent?.question?.id || session.pendingApprovalId;
-        if (question) {
-          if (item.question !== String(question)) item.attention = notice('question');
-        } else if (['working', 'background'].includes(status) && !item.progress?.needsUser && item.attention?.kind !== 'review') item.attention = null;
+    observe(sessions) {
+      return change(next => {
+        const activeNames = new Set();
+        for (const session of sessions) {
+          activeNames.add(session.name);
+          const item = entry(next, session), status = sessionExecutionState(session);
+          const question = session.agent?.question?.id || session.pendingApprovalId;
+          if (question) {
+            if (item.question !== String(question)) item.attention = notice('question');
+          } else if (['working', 'background'].includes(status) && !item.progress?.needsUser && item.attention?.kind !== 'review') item.attention = null;
 
-        else if (item.attention?.kind === 'question') item.attention = null;
-        item.question = question ? String(question) : null;
-        item.status = status;
-      }
-    }); },
+          else if (item.attention?.kind === 'question') item.attention = null;
+          item.question = question ? String(question) : null;
+          item.status = status;
+        }
+        if (activeNames.size > 0) pruneInactiveEntries(next, activeNames, now());
+      }, { shouldRun: () => needsObserveUpdate(sessions) });
+    },
   };
 }

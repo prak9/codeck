@@ -97,10 +97,12 @@ export function renderMarkdownDocument({
   reportCss = '',
   revision = '',
   updatedAt = new Date().toISOString(),
+  html = true,
+  csp = '',
 } = {}) {
   const safeImages = normalizePageImages(images);
   const headings = [];
-  const md = new MarkdownIt({ html: true, linkify: true, typographer: false });
+  const md = new MarkdownIt({ html: Boolean(html), linkify: true, typographer: false });
 
   const defaultFence = md.renderer.rules.fence
     || ((tokens, idx, options, _env, self) => self.renderToken(tokens, idx, options));
@@ -187,5 +189,6 @@ export function renderMarkdownDocument({
   const stamp = String(updatedAt || '').slice(0, 19).replace('T', ' ');
   const colophon = `<footer class="colophon"><span>生成方式：Codeck Markdown → Agent-HTML</span><span>${revision ? `版本 ${escape(revision)} · ` : ''}${escape(stamp)}</span></footer>`;
 
-  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escape(title)}</title><script>(function(){try{if(window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches)document.documentElement.setAttribute('data-theme','dark');}catch(_){}})();</script><style>${reportCss}</style></head><body><main><div class="report-toolbar"><button id="copyMarkdown" class="btn btn-sm" type="button" aria-label="复制 Markdown 原文">复制 Markdown</button><button id="themeToggle" class="btn btn-sm" type="button" aria-label="切换明暗主题">明/暗</button></div><div class="md-layout">${toc}<article class="md-article">${body}${colophon}</article></div></main><script type="text/plain" id="markdownSource">${safeMarkdownPayload}</script><script>(function(){var b=document.getElementById('themeToggle');if(b){b.addEventListener('click',function(){var r=document.documentElement;var dark=r.getAttribute('data-theme')==='dark';if(dark)r.removeAttribute('data-theme');else r.setAttribute('data-theme','dark');});}var c=document.getElementById('copyMarkdown');var s=document.getElementById('markdownSource');if(c&&s){c.addEventListener('click',function(){var text=s.textContent||'';if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(text).then(function(){c.textContent='已复制';setTimeout(function(){c.textContent='复制 Markdown';},1600);}).catch(function(){c.textContent='复制失败';});}});}})();</script></body></html>`;
+  const cspMeta = csp ? `<meta http-equiv="Content-Security-Policy" content="${escape(csp)}">` : '';
+  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">${cspMeta}<title>${escape(title)}</title><script>(function(){try{if(window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches)document.documentElement.setAttribute('data-theme','dark');}catch(_){}})();</script><style>${reportCss}</style></head><body><main><div class="report-toolbar"><button id="copyMarkdown" class="btn btn-sm" type="button" aria-label="复制 Markdown 原文">复制 Markdown</button><button id="themeToggle" class="btn btn-sm" type="button" aria-label="切换明暗主题">明/暗</button></div><div class="md-layout">${toc}<article class="md-article">${body}${colophon}</article></div></main><script type="text/plain" id="markdownSource">${safeMarkdownPayload}</script><script>(function(){var b=document.getElementById('themeToggle');if(b){b.addEventListener('click',function(){var r=document.documentElement;var dark=r.getAttribute('data-theme')==='dark';if(dark)r.removeAttribute('data-theme');else r.setAttribute('data-theme','dark');});}var c=document.getElementById('copyMarkdown');var s=document.getElementById('markdownSource');if(c&&s){c.addEventListener('click',function(){var text=s.textContent||'';if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(text).then(function(){c.textContent='已复制';setTimeout(function(){c.textContent='复制 Markdown';},1600);}).catch(function(){c.textContent='复制失败';});}});}})();</script></body></html>`;
 }

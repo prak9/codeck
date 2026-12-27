@@ -1443,3 +1443,59 @@ test('TERMINAL_WEBSOCKET_OPTIONS bounds maxPayload and read-only /ws ignores que
   releaseFlood?.();
   await floodPromise;
 });
+
+test('share-token connection (allowRawPtyWrite=false) attaches read-only tmux client and routes all input via pane-scoped submitTerminalInput, never terminal.write', async () => {
+  const ws = new FakeSocket();
+  const createdOpts = [];
+  const terminal = fakeTerminal();
+  const submitted = [];
+  await handleTerminalConnection(ws, 'shared-sess', { width: 80, height: 24 }, {
+    readOnly: false,
+    detachOtherClients: false,
+    canSwitchSession: false,
+    allowRawPtyWrite: false,
+    getSessionSize: async () => ({ width: 80, height: 24 }),
+    getLinkedWindowSessions: async () => [],
+    preferLatestClientSize: async () => true,
+    clampViewport: (cols, rows) => [Math.max(20, cols), Math.max(6, rows)],
+    scrollSession: async () => {},
+    submitTerminalInput: async (session, data) => { submitted.push({ session, data }); },
+    createTerminal: (_session, _size, opts) => { createdOpts.push(opts); return terminal; },
+  });
+
+  assert.equal(createdOpts[0]?.readOnly, true, 'non-owner tmux attach MUST use read-only -r client');
+  // Send raw key, tmux prefix Ctrl-b, switch-client attempt, cursor key, and protocol reply
+  sendFrame(ws, { type: 'input', data: 'a' });
+  await nextTurn();
+  sendFrame(ws, { type: 'input', data: '\x02:run-shell id\r' });
+  await nextTurn();
+  sendFrame(ws, { type: 'input', data: '\x1b[A' });
+  await nextTurn();
+  sendFrame(ws, { type: 'input', data: '\x1b[?1;2c' }); // protocol reply dropped for non-owner
+  await nextTurn();
+
+  assert.deepEqual(terminal.writes, [], 'non-owner input must NEVER write raw bytes to tmux client PTY');
+  assert.deepEqual(submitted, [
+    { session: 'shared-sess', data: 'a' },
+    { session: 'shared-sess', data: '\x02:run-shell id\r' },
+    { session: 'shared-sess', data: '\x1b[A' },
+  ]);
+  ws.close();
+});
+
+test('non-flow-controlled /ws enforces bufferedAmount backpressure cap and disconnects stalled sockets', async () => {
+  const ws = new FakeSocket();
+  const terminal = fakeTerminal();
+  let terminated = false;
+  ws.terminate = () => { terminated = true; ws.readyState = 3; ws.emit('close'); };
+  await handleTerminalConnection(ws, 'logs', { width: 80, height: 24 }, dependencies({
+    outputFlowControl: false,
+    maxBufferedBytes: 1024,
+    createTerminal: () => terminal,
+  }));
+  ws.bufferedAmount = 2048;
+  terminal.dataCallback('overflow-burst');
+  await waitForTerminalOutput();
+  assert.equal(terminated, true);
+  assert.equal(terminal.killed, true);
+});

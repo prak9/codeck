@@ -213,3 +213,40 @@ test('CodexAppServer handles stdin EPIPE errors cleanly and decodes split multi-
   respawnApp.close();
   app.close();
 });
+
+test('CodexAppServer times out hung initialize and hung RPC requests, killing and respawning cleanly', async () => {
+  const procs = [];
+  const makeHungProc = () => {
+    const p = new FakeProcess();
+    const events = new EventEmitter();
+    p.stdin.on = events.on.bind(events);
+    p.stdin.emit = events.emit.bind(events);
+    procs.push(p);
+    return p;
+  };
+  const app = new CodexAppServer({
+    spawnProcess: makeHungProc,
+    initTimeoutMs: 40,
+    requestTimeoutMs: 40,
+  });
+
+  // 1. Hung initialize times out, kills child, and clears ready so next call respawns
+  await assert.rejects(app.request('thread/list', {}), (err) => err.code === 'ETIMEDOUT' && /initialize timed out/.test(err.message));
+  assert.equal(procs[0].killed, true);
+  assert.equal(app.ready, null);
+
+  // 2. Second spawn initializes OK, then hangs on thread/read -> times out, kills child, and third spawn succeeds
+  const p2Req = app.request('thread/read', { threadId: 't1' });
+  await waitFor(() => procs.length === 2 && procs[1].messages.length === 1);
+  procs[1].answer(procs[1].messages[0].id, {});
+  await assert.rejects(p2Req, (err) => err.code === 'ETIMEDOUT' && /thread\/read timed out/.test(err.message));
+  assert.equal(procs[1].killed, true);
+
+  const p3Req = app.request('thread/read', { threadId: 't2' });
+  await waitFor(() => procs.length === 3 && procs[2].messages.length === 1);
+  procs[2].answer(procs[2].messages[0].id, {});
+  await waitFor(() => procs[2].messages.length === 3);
+  procs[2].answer(procs[2].messages[2].id, { thread: { id: 't2' } });
+  assert.deepEqual(await p3Req, { thread: { id: 't2' } });
+  app.close();
+});

@@ -40,7 +40,8 @@ test('server.js hardening invariants: post-auth JSON limits, webAuthEnabled gate
 
   assert.ok(authIdx > 0 && apiJsonIdx > authIdx, 'tiered /api JSON parser must mount after authenticateApiRequest');
   assert.ok(controlPlaneIdx > 0 && errorHandlerIdx > controlPlaneIdx, 'Express error handler must mount after mountControlPlaneRoutes');
-  assert.match(src, /if \(webAuthEnabled && requestHasWebSession\(req\)\) return next\(\);/, 'pageAuth must honor webAuthEnabled');
+  assert.match(src, /const web = evaluateWebSession\(req\);/, 'pageAuth and web gates must honor webAuthEnabled via evaluateWebSession');
+  assert.match(src, /allowRawPtyWrite:\s*auth\.owner/, '/ws upgrade must restrict raw PTY writes to owner connections');
 });
 
 test('isolated HTTPS server resists malformed WS upgrade, honors webAuthEnabled on pageAuth, enforces post-auth JSON limits and preserves 4xx error statuses', { timeout: 20_000 }, async t => {
@@ -332,4 +333,44 @@ test('CODECK_WEB_AUTH=1: pageAuth redirects only GET HTML navigations and return
   assert.match(bbSiteSrc, /redirect:\s*'error'/, 'blackboard-site api() must pass redirect: error');
   assert.match(bbSiteSrc, /if \(!isJson \|\| data === null\) throw new Error/, 'blackboard-site api() must reject non-JSON 200 HTML');
   assert.match(collectorSrc, /redirect:\s*'error'/, 'collector submit fetch must pass redirect: error');
+
+  // 6. Expired validly-signed cookie clears stale cookie and does NOT trip authRateLimiter,
+  //    whereas forged cookies also clear stale browser cookies AND trigger 429 after 10 attempts.
+  const expiredCookie = `${WEB_SESSION_COOKIE}=${createWebSessionToken(ownerToken, Date.now() - 120_000, 60)}`;
+  for (let i = 0; i < 12; i += 1) {
+    const expRes = await httpsRequest(port, '/login.html', { headers: { Cookie: expiredCookie } });
+    assert.equal(expRes.status, 200, 'validly signed expired cookie must never increment rate-limiter');
+    if (i === 0) {
+      assert.ok(
+        (expRes.headers['set-cookie'] || []).some(v => v.startsWith(`${WEB_SESSION_COOKIE}=;`) && v.includes('Max-Age=0')),
+        'expired cookie on /login.html must emit Max-Age=0 clear cookie',
+      );
+    }
+  }
+  const forgedCookie = `${WEB_SESSION_COOKIE}=${createWebSessionToken('wrong-guess-token', Date.now(), 3600)}`;
+  const forgedPageRes = await httpsRequest(port, '/blackboards/demo/data/tree', {
+    headers: { Cookie: forgedCookie, Accept: '*/*', 'Sec-Fetch-Mode': 'cors' },
+  });
+  assert.equal(forgedPageRes.status, 401);
+  assert.ok(
+    (forgedPageRes.headers['set-cookie'] || []).some(v => v.startsWith(`${WEB_SESSION_COOKIE}=;`) && v.includes('Max-Age=0')),
+    'invalid cookie rejected by pageAuth must emit Max-Age=0 clear cookie to prevent browser self-lockout',
+  );
+  let got429 = false;
+  for (let i = 0; i < 12; i += 1) {
+    const forgedRes = await httpsRequest(port, '/login.html', { headers: { Cookie: forgedCookie } });
+    if (forgedRes.status === 429) {
+      got429 = true;
+      assert.ok(Number(forgedRes.headers['retry-after']) >= 1);
+      break;
+    }
+  }
+  assert.equal(got429, true, 'forged __Host-codeck-web cookies must hit 429 rate-limiter');
+
+  // 7. SIGTERM triggers graceful shutdown with exit code 0 and clean teardown log
+  const exitPromise = once(child, 'exit');
+  child.kill('SIGTERM');
+  const [exitCode, exitSignal] = await exitPromise;
+  assert.equal(exitCode, 0, `expected clean exit code 0 on SIGTERM, got code=${exitCode} signal=${exitSignal}`);
+  assert.match(output, /Codeck shutdown complete \(SIGTERM\)/);
 });

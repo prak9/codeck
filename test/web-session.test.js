@@ -9,6 +9,7 @@ import {
   readWebSessionCookie,
   safeNextPath,
   serializeWebSessionCookie,
+  verifyWebSession,
 } from '../src/web-session.js';
 
 test('web sessions are signed, expire after 30 days and fail closed when changed', () => {
@@ -20,6 +21,10 @@ test('web sessions are signed, expire after 30 days and fail closed when changed
   assert.equal(authenticateWebSession('owner-secret', token, now + WEB_SESSION_TTL_SECONDS * 1000), false);
   assert.equal(authenticateWebSession('different-secret', token, now), false);
   assert.equal(authenticateWebSession('owner-secret', `${token}x`, now), false);
+  assert.equal(verifyWebSession('owner-secret', token, now + WEB_SESSION_TTL_SECONDS * 1000 - 1), 'valid');
+  assert.equal(verifyWebSession('owner-secret', token, now + WEB_SESSION_TTL_SECONDS * 1000), 'expired');
+  assert.equal(verifyWebSession('different-secret', token, now), 'invalid');
+  assert.equal(verifyWebSession('owner-secret', `${token}x`, now), 'invalid');
 });
 
 test('web session cookies are host-only, persistent and unavailable to JavaScript', () => {

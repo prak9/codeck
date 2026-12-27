@@ -822,12 +822,31 @@ export class AlwaysOnStore {
     const safeKeep = Math.max(50, Number(keepLatest) || 1000);
     const cutoff = now - safeDays * 86_400_000;
     this.db.exec('BEGIN IMMEDIATE');
+    let deletedTimerChecks = 0;
+    let deletedEvents = 0;
     try {
       const checksRes = this.db.prepare(`
         DELETE FROM timer_checks
         WHERE checked_at < ?
           AND due_at < ?
-          AND dispatch_status IN ('skipped', 'done', 'failed', 'cancelled')
+          AND (
+            dispatch_status IN ('skipped', 'done', 'failed', 'cancelled', 'confirmed', 'submitted')
+            OR (dispatch_status = 'launched' AND task_id IS NOT NULL)
+            OR (
+              dispatch_status IS NULL
+              AND (
+                status IN ('skipped', 'deduped', 'check_error')
+                OR (
+                  event_id IS NOT NULL
+                  AND EXISTS (
+                    SELECT 1 FROM events e
+                    WHERE e.id = timer_checks.event_id
+                      AND e.status IN ('done', 'failed')
+                  )
+                )
+              )
+            )
+          )
           AND rowid NOT IN (
             SELECT rowid FROM timer_checks ORDER BY checked_at DESC LIMIT ?
           )
@@ -846,15 +865,20 @@ export class AlwaysOnStore {
       `).run(cutoff, safeKeep);
 
       this.db.exec('COMMIT');
-      return {
-        deletedTimerChecks: Number(checksRes?.changes || 0),
-        deletedEvents: Number(eventsRes?.changes || 0),
-        cutoff,
-      };
+      deletedTimerChecks = Number(checksRes?.changes || 0);
+      deletedEvents = Number(eventsRes?.changes || 0);
     } catch (error) {
       this.db.exec('ROLLBACK');
       throw error;
     }
+    if (deletedTimerChecks + deletedEvents > 0) {
+      try { this.db.exec('PRAGMA wal_checkpoint(PASSIVE)'); } catch {}
+    }
+    return {
+      deletedTimerChecks,
+      deletedEvents,
+      cutoff,
+    };
   }
 
   stats() {

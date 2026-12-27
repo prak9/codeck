@@ -313,3 +313,41 @@ test('TelegramSessions.dispatch propagates shutdown abort without marking entry 
   assert.ok(entry, 'inbox entry must remain persisted for recovery after restart');
   assert.notEqual(entry.status, 'done', 'aborted entry must NOT be falsely marked done');
 });
+
+test('splitTelegramText drops whitespace-only chunks and TelegramSessions.flush recovers from HTTP 400 poison outbox items', async t => {
+  const { splitTelegramText } = await import('../src/telegram-sessions.js');
+  assert.deepEqual(splitTelegramText(`${'x'.repeat(4000)}\n   `), ['x'.repeat(4000)]);
+  assert.deepEqual(splitTelegramText('   \n\t  '), ['本轮无文本输出，请查看网页。']);
+
+  const f = await fixture(t);
+  let calls = 0;
+  const api = async (method, args) => {
+    if (method !== 'sendMessage') return f.options.api(method, args);
+    calls += 1;
+    // Reject inline_keyboard markup with HTTP 400, succeed when retried without markup
+    if (args.reply_markup) {
+      const err = new Error('BUTTON_URL_INVALID');
+      err.code = 400;
+      throw err;
+    }
+    if (args.text === 'POISON_400') {
+      const err = new Error('Bad Request: message is invalid');
+      err.code = 400;
+      throw err;
+    }
+    f.sent.push(args);
+    return { message_id: 200 + calls };
+  };
+  const bot = new TelegramSessions({ ...f.options, webUrl: 'https://localhost/remote.html', api });
+  await bot.load();
+  await bot.change(s => {
+    s.outbox.push(
+      { id: 'ws', chunks: ['   \n  ', 'after-blank'], index: 0, target: { provider: 'codex', threadId: 't1', tmuxSession: 'a' } },
+      { id: 'poison', chunks: ['POISON_400'], index: 0, target: { provider: 'codex', threadId: 't1', tmuxSession: 'a' } },
+      { id: 'ok', chunks: ['healthy-next'], index: 0, target: { provider: 'codex', threadId: 't1', tmuxSession: 'a' } },
+    );
+  });
+  await bot.flush();
+  assert.equal(bot.state.outbox.length, 0, 'outbox must drain completely without head-of-line wedge');
+  assert.deepEqual(f.sent.map(m => m.text), ['after-blank', 'healthy-next']);
+});

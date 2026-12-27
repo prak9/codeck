@@ -28,6 +28,13 @@ const IGNORED_DIRS = new Set([
   'coverage', '.next', '.nuxt', '.cache', 'vendor', 'target', '.idea', '.vscode',
 ]);
 
+const SENSITIVE_DIR_NAMES = new Set([
+  'secrets', 'secret', 'credentials', 'credential',
+  '.ssh', '.aws', '.docker', '.kube', '.gnupg', '.config', '.codeck',
+]);
+
+const BLACKBOARD_META_CSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'";
+
 const CONSTITUTION_FILES = new Set([
   'AGENTS.md', 'CLAUDE.md', 'RESEARCH.md', 'ARCHITECTURE.md', 'README.md',
 ]);
@@ -82,13 +89,40 @@ const SENSITIVE_NAME_PATTERNS = [
   /^id_(?:rsa|ed25519|ecdsa|dsa)(?:\.pub)?$/iu,
   /^\.(?:npmrc|netrc|pypirc|htpasswd|pgpass)$/iu,
   /^(?:client|auth|credentials?|secrets?)\.json$/iu,
-  /(?:^|[._-])(?:secret|secrets|credential|credentials|private[_-]?key|api[_-]?key|token|tokens|password|passwd)(?=[._-]|$).*\.(?:json|ya?ml|toml|txt|env|ini|conf)$/iu,
+  /^(?:secrets?|credentials?|passwords?|passwd|tokens?|api[_-]?keys?|private[_-]?keys?)\.(?:md|markdown)$/iu,
+  /(?:^|[._-])(?:secret|secrets|credential|credentials|private[_-]?key|api[_-]?key|token|tokens|password|passwd)(?=[._-]|$).*\.(?:json|ya?ml|toml|txt|env|ini|conf|csv|tsv)$/iu,
 ];
 
+function isBlockedDirSegment(segment) {
+  if (!segment) return false;
+  const lower = segment.toLowerCase();
+  if (IGNORED_DIRS.has(segment) || IGNORED_DIRS.has(lower)) return true;
+  if (SENSITIVE_DIR_NAMES.has(lower)) return true;
+  if (segment.startsWith('.') && segment !== '.plan') return true;
+  return false;
+}
+
 export function isSensitiveFilePath(relOrName) {
-  const base = path.basename(String(relOrName || '')).trim();
+  const raw = String(relOrName || '').trim();
+  const base = path.basename(raw).trim();
   if (!base) return true;
-  return SENSITIVE_NAME_PATTERNS.some((re) => re.test(base));
+  if (SENSITIVE_NAME_PATTERNS.some((re) => re.test(base))) return true;
+  if (base.startsWith('.')) return true;
+  if (!path.isAbsolute(raw)) {
+    const segments = raw.replaceAll('\\', '/').split('/').filter(Boolean);
+    for (const seg of segments.slice(0, -1)) {
+      if (isBlockedDirSegment(seg)) return true;
+    }
+  }
+  return false;
+}
+
+function safeCodeFence(raw) {
+  let longest = 2;
+  for (const match of String(raw || '').matchAll(/`+/gu)) {
+    if (match[0].length > longest) longest = match[0].length;
+  }
+  return '`'.repeat(longest + 1);
 }
 
 export function parseFrontmatter(raw) {
@@ -374,6 +408,8 @@ function parseDelimitedRows(raw, delimiter) {
 
 function escapeMdCell(value) {
   return String(value ?? '')
+    .replace(/</gu, '&lt;')
+    .replace(/>/gu, '&gt;')
     .replace(/\|/gu, '\\|')
     .replace(/\r?\n/gu, ' ')
     .trim();
@@ -412,6 +448,8 @@ async function inlineLocalMarkdownImages(markdown, fileAbsPath, realRoot) {
       const candidate = path.resolve(fileDir, cleanRef);
       const realImg = await fs.realpath(candidate);
       if (!isContained(realRoot, realImg)) continue;
+      const imgRel = toPosixRel(path.relative(realRoot, realImg));
+      if (!imgRel || isSensitiveFilePath(imgRel)) continue;
       const stat = await fs.stat(realImg);
       if (!stat.isFile() || stat.size > MAX_IMAGE_BYTES) continue;
       const bytes = await fs.readFile(realImg);
@@ -736,8 +774,7 @@ export function createBlackboardStore(filePath, {
       entries.sort((a, b) => a.name.localeCompare(b.name));
       for (const entry of entries) {
         if (bucket.length >= MAX_RAW_PER_DIR) break;
-        if (IGNORED_DIRS.has(entry.name)) continue;
-        if (entry.name.startsWith('.') && entry.name !== '.plan') continue;
+        if (isBlockedDirSegment(entry.name)) continue;
         const child = path.join(dirReal, entry.name);
         let realChild;
         let stat;
@@ -908,7 +945,8 @@ export function createBlackboardStore(filePath, {
     if (!isContained(realRoot, realFile)) {
       throw bbError(403, '禁止访问黑板根目录以外的文件');
     }
-    if (isSensitiveFilePath(realFile)) {
+    const realRel = toPosixRel(path.relative(realRoot, realFile));
+    if (!realRel || isSensitiveFilePath(realRel)) {
       throw bbError(403, '安全策略禁止通过项目黑板读取敏感凭据或密钥文件');
     }
     if (!stat.isFile()) throw bbError(400, '目标路径不是文件');
@@ -927,7 +965,8 @@ export function createBlackboardStore(filePath, {
     let markdownForRender = raw;
     let images = {};
 
-    if (ext === '.md' || ext === '.markdown') {
+    const isMarkdown = ext === '.md' || ext === '.markdown';
+    if (isMarkdown) {
       const parsed = parseFrontmatter(raw);
       frontmatter = parsed.meta;
       markdownForRender = parsed.body;
@@ -938,7 +977,8 @@ export function createBlackboardStore(filePath, {
       markdownForRender = delimitedToMarkdown(raw, cleanRel, ext === '.tsv' ? '\t' : ',');
     } else {
       const lang = ext.slice(1) || 'text';
-      markdownForRender = `# ${title}\n\n> 路径：\`${cleanRel}\`\n\n\`\`\`${lang}\n${raw}\n\`\`\``;
+      const fence = safeCodeFence(raw);
+      markdownForRender = `# ${title}\n\n> 路径：\`${cleanRel}\`\n\n${fence}${lang}\n${raw}\n${fence}`;
     }
 
     let html = renderMarkdownDocument({
@@ -948,6 +988,8 @@ export function createBlackboardStore(filePath, {
       reportCss,
       revision: cleanRel,
       updatedAt,
+      html: isMarkdown,
+      csp: BLACKBOARD_META_CSP,
     });
     if (forSite) {
       const bridge = buildSiteFrameBridgeScript(cleanRel);
@@ -995,7 +1037,8 @@ export function createBlackboardStore(filePath, {
     const realRoot = await resolveRootDir(bb.rootPath);
     try {
       const realFile = await fs.realpath(path.resolve(realRoot, cleanRel));
-      if (!isContained(realRoot, realFile) || isSensitiveFilePath(realFile)) {
+      const realRel = toPosixRel(path.relative(realRoot, realFile));
+      if (!isContained(realRoot, realFile) || !realRel || isSensitiveFilePath(realRel)) {
         throw bbError(403, '禁止访问黑板根目录以外或受保护的文件');
       }
       const stat = await fs.stat(realFile);

@@ -119,3 +119,47 @@ test('checkpoint saved under pending agent.id === null is adopted as non-stale w
  const differentThread = { name: 'alpha', createdAt: 2000, agent: { kind: 'codex', id: 'thread-other' }, status: 'done' };
  assert.equal(reloaded.get(differentThread)?.stale, true);
 });
+
+test('checkpoints cap archives, prune stale inactive sessions/stubs, and skip cloning on unchanged observe()', async t => {
+ const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'checkpoint-bounds-'));
+ t.after(() => fs.rm(dir, { recursive: true, force: true }));
+ const file = path.join(dir, 'state.json');
+ let clock = Date.parse('2026-12-27T00:00:00Z');
+ const store = await createCheckpoints(file, { now: () => clock });
+
+ const active = { name: 'active', createdAt: 100, agent: { kind: 'agy', id: 'id-1' }, status: 'done' };
+ for (let i = 0; i < 10; i += 1) {
+  await store.set(active, { text: `task-${i}`, newTask: i > 0 });
+ }
+ const oldDead = { name: 'old-dead', createdAt: 101, agent: { kind: 'agy', id: 'id-old' }, status: 'done' };
+ await store.set(oldDead, { text: 'ancient' });
+ const stubDead = { name: 'stub-dead', createdAt: 102, agent: { kind: 'agy', id: 'id-stub' }, status: 'done' };
+ await store.observe([active, stubDead]);
+
+ // Advance 31 days and observe only active session: archives capped at 5, old-dead & stub-dead pruned
+ clock += 31 * 24 * 60 * 60 * 1000;
+ await store.observe([active]);
+ const persisted = JSON.parse(await fs.readFile(file, 'utf8'));
+ assert.equal(persisted.active.archives.length, 5);
+ assert.equal(Object.hasOwn(persisted, 'old-dead'), false);
+ assert.equal(Object.hasOwn(persisted, 'stub-dead'), false);
+
+ // Unchanged observe() must short-circuit without rewriting file
+ const mtimeBefore = (await fs.stat(file)).mtimeMs;
+ await new Promise(r => setTimeout(r, 15));
+ await store.observe([active]);
+ const mtimeAfter = (await fs.stat(file)).mtimeMs;
+ assert.equal(mtimeAfter, mtimeBefore);
+
+ // Concurrent observe([working]) + observe([done]) while initial disk state is 'done' must linearize
+ // and not skip the second transition against stale uncommitted state.
+ await store.set(active, { text: '并发状态转换', attention: true });
+ await store.observe([active]);
+ await Promise.all([
+  store.observe([{ ...active, status: 'working' }]),
+  store.observe([{ ...active, status: 'done' }]),
+ ]);
+ assert.equal(store.get(active)?.attention?.kind, 'review');
+ const finalPersisted = JSON.parse(await fs.readFile(file, 'utf8'));
+ assert.equal(finalPersisted.active.status, 'idle');
+});
