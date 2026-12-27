@@ -6,6 +6,7 @@ export function createOutboxDispatcher({
   now = Date.now,
 }) {
   let ticking = null;
+  let compiling = null;
 
   async function deliverItem(item, mergedItems = [item]) {
     const currentNow = now();
@@ -47,8 +48,10 @@ export function createOutboxDispatcher({
     if (ticking) return ticking;
     ticking = (async () => {
       const currentNow = now();
-      const pending = store.listOutbox({ status: 'pending', limit: 100 })
-        .filter(item => item.deliverAfter <= currentNow && item.priority !== 'digest');
+      const pending = typeof store.listDueOutboxDeliveries === 'function'
+        ? store.listDueOutboxDeliveries({ now: currentNow, limit: 100 })
+        : store.listOutbox({ status: 'pending', limit: 100 })
+          .filter(item => item.deliverAfter <= currentNow && item.priority !== 'digest');
 
       let delivered = 0;
       let failed = 0;
@@ -81,43 +84,47 @@ export function createOutboxDispatcher({
   }
 
   async function compileDigest({ title = '每日简报（Digest）' } = {}) {
-    const currentNow = now();
-    const pending = store.listOutbox({ status: 'pending', priority: 'digest', limit: 200 });
-    if (!pending.length) {
-      return { count: 0, title, digestMd: '', pageUrl: null };
-    }
-    const lines = [
-      `# ${title}`,
-      '',
-      `生成时间：${new Date(currentNow).toISOString()}`,
-      `汇总条目：${pending.length}`,
-      '',
-    ];
-    for (const item of pending) {
-      lines.push(`## ${item.title} (${item.scopeKey})`);
-      lines.push(item.contentMd || '（无正文）');
-      lines.push('');
-    }
-    const digestMd = lines.join('\n');
+    if (compiling) return compiling;
+    compiling = (async () => {
+      const currentNow = now();
+      const pending = store.listOutbox({ status: 'pending', priority: 'digest', limit: 200 });
+      if (!pending.length) {
+        return { count: 0, title, digestMd: '', pageUrl: null };
+      }
+      const lines = [
+        `# ${title}`,
+        '',
+        `生成时间：${new Date(currentNow).toISOString()}`,
+        `汇总条目：${pending.length}`,
+        '',
+      ];
+      for (const item of pending) {
+        lines.push(`## ${item.title} (${item.scopeKey})`);
+        lines.push(item.contentMd || '（无正文）');
+        lines.push('');
+      }
+      const digestMd = lines.join('\n');
 
-    let pageUrl = null;
-    if (publishDigestPage) {
-      const published = await publishDigestPage({ title, digestMd, items: pending, now: currentNow });
-      pageUrl = published?.url || null;
-    }
+      let pageUrl = null;
+      if (publishDigestPage) {
+        const published = await publishDigestPage({ title, digestMd, items: pending, now: currentNow });
+        pageUrl = published?.url || null;
+      }
 
-    for (const item of pending) {
-      store.updateOutboxStatus(item.id, { status: 'digested', error: null, incrementAttempts: true, now: currentNow });
-    }
-    if (memory) {
-      await memory.appendReported({
-        title,
-        summary: `汇总 ${pending.length} 条后台进展`,
-        ref: pageUrl || 'digest',
-        at: new Date(currentNow).toISOString(),
-      }).catch(() => {});
-    }
-    return { count: pending.length, title, digestMd, pageUrl };
+      for (const item of pending) {
+        store.updateOutboxStatus(item.id, { status: 'digested', error: null, incrementAttempts: true, now: currentNow });
+      }
+      if (memory) {
+        await memory.appendReported({
+          title,
+          summary: `汇总 ${pending.length} 条后台进展`,
+          ref: pageUrl || 'digest',
+          at: new Date(currentNow).toISOString(),
+        }).catch(() => {});
+      }
+      return { count: pending.length, title, digestMd, pageUrl };
+    })().finally(() => { compiling = null; });
+    return compiling;
   }
 
   return { tick, compileDigest };

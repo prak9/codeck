@@ -498,7 +498,7 @@ export class AlwaysOnStore {
     if (!VALID_ID.test(timerId)) throw new Error('无效的定时器 ID');
     if (!VALID_TIMER_KINDS.has(kind)) throw new Error('无效的定时器类型');
     if (!VALID_TIMER_STATUS.has(status)) throw new Error('无效的定时器状态');
-    if (typeof scopeKey !== 'string' || !scopeKey.trim()) throw new Error('无效的 scopeKey');
+    if (typeof scopeKey !== 'string' || !scopeKey.trim() || scopeKey.trim().length > 160) throw new Error('无效的 scopeKey');
     if (!Number.isFinite(dueAt) || dueAt <= 0) throw new Error('无效的到期时间');
     if (kind === 'schedule' && (!Number.isFinite(recurrenceMs) || recurrenceMs < 10_000)) {
       throw new Error('周期定时器 recurrenceMs 至少 10 秒');
@@ -622,6 +622,17 @@ export class AlwaysOnStore {
     return this.db.prepare(`
       SELECT * FROM outbox ${where} ORDER BY created_at DESC, rowid DESC LIMIT ?
     `).all(...params, Math.max(1, Math.min(200, limit))).map(hydrateOutbox);
+  }
+
+  listDueOutboxDeliveries({ now = Date.now(), limit = 100 } = {}) {
+    return this.db.prepare(`
+      SELECT * FROM outbox
+      WHERE status = 'pending'
+        AND priority IN ('urgent', 'notify')
+        AND deliver_after <= ?
+      ORDER BY created_at ASC, rowid ASC
+      LIMIT ?
+    `).all(Math.trunc(now), Math.max(1, Math.min(200, limit))).map(hydrateOutbox);
   }
 
   updateOutboxStatus(id, { status, error = null, incrementAttempts = false, now = Date.now() }) {

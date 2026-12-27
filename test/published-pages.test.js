@@ -451,3 +451,36 @@ test('sendComments records unknown on unconfirmed delivery, renameSession cascad
   assert.equal(delivery.status, 'unknown');
   assert.match(delivery.error, /未确认/);
 });
+
+test('renderMarkdownDocument inlines non-ASCII and spaced local images after markdown-it URL encoding', async t => {
+  const { renderMarkdownDocument } = await import('../src/page-markdown.js');
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'codeck-md-img-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const html = renderMarkdownDocument({
+    title: '中文图表报告',
+    markdown: '![净值](./charts/净值曲线.png)\n\n![空白](<./charts/my chart.png>)',
+    images: {
+      './charts/净值曲线.png': 'data:image/png;base64,AAAA',
+      './charts/my chart.png': 'data:image/png;base64,BBBB',
+    },
+  });
+  assert.match(html, /src="data:image\/png;base64,AAAA"/);
+  assert.match(html, /src="data:image\/png;base64,BBBB"/);
+  assert.doesNotMatch(html, /src="\.\/charts\//);
+
+  // Also verify CLI publish -> store.publish end-to-end with real local PNG files on disk
+  const chartsDir = path.join(dir, 'charts');
+  await fs.mkdir(chartsDir, { recursive: true });
+  const tinyPng = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
+  await fs.writeFile(path.join(chartsDir, '净值曲线.png'), tinyPng);
+  await fs.writeFile(path.join(chartsDir, 'my chart.png'), tinyPng);
+  const mdFile = path.join(dir, 'report.md');
+  await fs.writeFile(mdFile, '![净值](./charts/净值曲线.png)\n\n![空白](<./charts/my chart.png>)');
+  const store = createPageStore(path.join(dir, 'pages'));
+  const published = await runCodeck(['page', 'publish', mdFile, '--title', '实盘图表', '--source-key', 'md-img-test'], { url: 'https://127.0.0.1:4310' }, {
+    request: async (_c, _endpoint, _method, body) => store.publish(body),
+  });
+  const stored = await store.get(published.id);
+  const expectedDataUri = `data:image/png;base64,${tinyPng.toString('base64')}`;
+  assert.equal(stored.html.split(expectedDataUri).length - 1, 2, 'both non-ASCII and spaced local images must inline');
+});

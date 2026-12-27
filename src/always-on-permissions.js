@@ -124,9 +124,13 @@ export function createCredentialProxy({ secretsDir, services = {}, fetchImpl = g
   }
 
   async function loadSecret(secretFile) {
-    const resolved = path.resolve(secretsDir, secretFile);
-    const root = path.resolve(secretsDir);
-    if (resolved !== root && !resolved.startsWith(`${root}${path.sep}`)) {
+    const realRoot = await fs.realpath(secretsDir);
+    const candidate = path.resolve(realRoot, secretFile);
+    if (candidate !== realRoot && !candidate.startsWith(`${realRoot}${path.sep}`)) {
+      throw new Error('凭据路径越界');
+    }
+    const resolved = await fs.realpath(candidate);
+    if (resolved !== realRoot && !resolved.startsWith(`${realRoot}${path.sep}`)) {
       throw new Error('凭据路径越界');
     }
     const stat = await fs.stat(resolved);
@@ -145,15 +149,31 @@ export function createCredentialProxy({ secretsDir, services = {}, fetchImpl = g
     if (!spec.allowedMethods.has(upperMethod)) throw new Error(`服务 ${service} 不允许方法 ${upperMethod}`);
 
     const cleanPath = String(requestPath || '/');
-    if (!cleanPath.startsWith('/') || cleanPath.startsWith('//') || cleanPath.includes('..')) {
+    if (!cleanPath.startsWith('/') || cleanPath.startsWith('//') || cleanPath.includes('..') || /[\\\x00-\x1f\x7f]/.test(cleanPath)) {
       throw new Error('非法的代理请求路径');
     }
-    if (!cleanPath.startsWith(spec.allowedPathPrefix)) {
+    let parsedTarget;
+    try {
+      parsedTarget = new URL(cleanPath, spec.baseUrl);
+    } catch {
+      throw new Error('非法的代理请求路径');
+    }
+    const expectedOrigin = new URL(spec.baseUrl).origin;
+    if (parsedTarget.origin !== expectedOrigin) {
+      throw new Error('非法的代理请求路径');
+    }
+    const prefix = spec.allowedPathPrefix;
+    const prefixAllowed = prefix === '/'
+      ? parsedTarget.pathname.startsWith('/')
+      : (prefix.endsWith('/')
+        ? parsedTarget.pathname.startsWith(prefix)
+        : (parsedTarget.pathname === prefix || parsedTarget.pathname.startsWith(`${prefix}/`)));
+    if (!prefixAllowed) {
       throw new Error('请求路径不在允许前缀范围内');
     }
 
     const secret = await loadSecret(spec.secretFile);
-    const targetUrl = new URL(cleanPath, spec.baseUrl).href;
+    const targetUrl = parsedTarget.href;
 
     // Strip any caller-supplied auth headers to prevent spoofing/leakage.
     const outboundHeaders = {};
@@ -168,6 +188,7 @@ export function createCredentialProxy({ secretsDir, services = {}, fetchImpl = g
       const res = await fetchImpl(targetUrl, {
         method: upperMethod,
         headers: outboundHeaders,
+        redirect: 'error',
         ...(body !== undefined ? { body: typeof body === 'string' ? body : JSON.stringify(body) } : {}),
       });
       const text = await res.text();

@@ -2305,7 +2305,10 @@ export async function interruptSession({ provider, sessionName, threadId, expect
       || ((name) => paneScreenCache.delete(name));
     invalidatePaneSnapshot(sessionName);
     const execTmux = overrides.execTmux || ((args) => exec('tmux', args));
-    if (interruptForeground) await execTmux(['send-keys', '-t', paneId, provider === 'shell' ? 'C-c' : 'Escape']);
+    if (interruptForeground) {
+      await execTmux(exitPaneModeThen(paneId, ['send-keys', '-t', paneId, provider === 'shell' ? 'C-c' : 'Escape']));
+      sessionModeDirty.delete(sessionName);
+    }
     if (!waitForIdle) return;
     const waitForStop = overrides.waitForStop || (() => new Promise(resolve => setTimeout(resolve, 250)));
     let foregroundStopped = idle && !interruptForeground;
@@ -2453,7 +2456,10 @@ export async function createSession({ name, client = 'shell', cwd, mode = 'new' 
       await execCommand('tmux', ['send-keys', '-l', '-t', target, command]);
       await execCommand('tmux', ['send-keys', '-t', target, 'Enter']);
     } catch (error) {
-      throw new Error(`会话 ${name} 已创建，但 Agent 启动失败；请从会话列表连接后手动启动，勿重复新建。${error.message}`, { cause: error });
+      throw Object.assign(
+        new Error(`会话 ${name} 已创建，但 Agent 启动失败；请从会话列表连接后手动启动，勿重复新建。${error.message}`),
+        { cause: error, notStarted: false },
+      );
     }
   }
 }

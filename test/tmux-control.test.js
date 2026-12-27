@@ -97,3 +97,38 @@ test('TmuxControlChannel ignores child stderr so long sessions cannot stall on a
     channel.close();
   }
 });
+
+test('TmuxControlChannel absorbs late child and stream error events after teardown without crashing', async () => {
+  const { EventEmitter } = await import('node:events');
+  const { PassThrough } = await import('node:stream');
+  let spawnedProc = null;
+  const channel = createTmuxControlChannel({
+    getSession: () => 'work',
+    spawnProcess: () => {
+      const proc = new EventEmitter();
+      proc.exitCode = null;
+      proc.killed = false;
+      proc.stdin = new PassThrough();
+      proc.stdout = new PassThrough();
+      proc.stderr = new PassThrough();
+      proc.kill = () => { proc.killed = true; };
+      spawnedProc = proc;
+      return proc;
+    },
+    execFallback: async () => ({ stdout: 'fallback\n' }),
+  });
+
+  const pending = channel.exec(['display-message', '-p', '-t', '=work:', '#{session_name}']);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(spawnedProc);
+  channel.close();
+  // Late spawn/pipe errors emitted after teardown must be absorbed safely
+  assert.doesNotThrow(() => {
+    spawnedProc.emit('error', Object.assign(new Error('spawn tmux ENOENT'), { code: 'ENOENT' }));
+    spawnedProc.stdout.emit('error', new Error('late stdout error'));
+    spawnedProc.stderr.emit('error', new Error('late stderr error'));
+    spawnedProc.stdin.emit('error', new Error('late stdin EPIPE'));
+  });
+  const res = await pending;
+  assert.equal(res.stdout.trim(), 'fallback');
+});

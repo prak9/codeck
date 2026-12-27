@@ -15,6 +15,11 @@ export function mountAlwaysOnRoutes(app, {
   resolveSessionTarget,
   ownerOnly,
 }) {
+  app.use('/api/always-on', (_req, res, next) => {
+    res.set('Cache-Control', 'private, no-store');
+    next();
+  });
+
   app.get('/api/always-on/overview', ownerOnly, (_req, res) => {
     res.json({
       butlerEnabled: butler ? butler.isEnabled() : false,

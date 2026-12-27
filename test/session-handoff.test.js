@@ -308,3 +308,57 @@ test('cross-provider hot handoff preserves workfiles, tracks workstation tasks/b
     await fs.rm(dir, { recursive: true, force: true });
   }
 });
+
+test('in-place handoff validates cwd before killing source and preserves pending workfiles/checkpoints after thread id binds', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'codeck-handoff-hardening-'));
+  try {
+    const project = path.join(dir, 'repo');
+    await fs.mkdir(project, { recursive: true });
+    const doc = path.join(project, 'spec.md');
+    await fs.writeFile(doc, '# spec');
+
+    const workfiles = createWorkfiles(path.join(dir, 'workfiles'));
+    const checkpoints = await createCheckpoints(path.join(dir, 'checkpoints.json'));
+    const source = { name: 'beta', createdAt: 1000, agent: { kind: 'codex', id: 'thr-old', cwd: project } };
+    let sessions = [source];
+    await workfiles.put(source, { key: doc, kind: 'source', title: '设计文档', path: doc });
+    await checkpoints.set(source, { text: '正在验证', progress: { goal: '安全加固' } });
+
+    // 1. Invalid cwd on in-place handoff MUST fail with 400 WITHOUT killing the source session
+    const killed = [];
+    await assert.rejects(
+      handoffSession({ sourceName: 'beta', cwd: path.join(dir, 'nonexistent-dir') }, {
+        listSessions: async () => sessions,
+        killSession: async (name) => { killed.push(name); },
+        createSession: async () => { throw new Error('must not be called'); },
+        checkpoints,
+        workfiles,
+      }),
+      err => err.status === 400,
+    );
+    assert.deepEqual(killed, [], 'source session must NOT be killed when target cwd validation fails');
+
+    // 2. Handoff creating a session with agent.id === null adopts copied workfiles & checkpoint once real thread id appears
+    await handoffSession({ sourceName: 'beta', client: 'codex', cwd: project }, {
+      listSessions: async () => sessions,
+      killSession: async (name) => {
+        killed.push(name);
+        sessions = sessions.filter((s) => s.name !== name);
+      },
+      createSession: async (opts) => {
+        sessions.push({ name: opts.name, createdAt: 2000, agent: { kind: opts.client, id: null, cwd: opts.cwd } });
+      },
+      checkpoints,
+      workfiles,
+    });
+    const boundLive = { name: 'beta', createdAt: 2000, agent: { kind: 'codex', id: 'thr-bound-live', cwd: project } };
+    const inherited = await workfiles.list(boundLive);
+    assert.equal(inherited.length, 1);
+    assert.equal(inherited[0].title, '设计文档');
+    const cp = checkpoints.get(boundLive);
+    assert.equal(cp?.stale, false);
+    assert.equal(cp?.progress?.goal, '安全加固');
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});

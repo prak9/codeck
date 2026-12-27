@@ -140,14 +140,26 @@ export function createAlwaysOnRuntime({
       let errors = 0;
       for (const timer of due) {
         if (closed) break;
-        const result = await checkAutomationTimer(store, timer, { now, precheck });
-        if (result.inserted) {
-          fired++;
-          wake(timer.scopeKey).catch(() => {});
-        } else if (result.status === 'check_error') {
+        try {
+          const result = await checkAutomationTimer(store, timer, { now, precheck });
+          if (result.inserted) {
+            fired++;
+            wake(timer.scopeKey).catch(() => {});
+          } else if (result.status === 'check_error') {
+            errors++;
+          } else {
+            skipped++;
+          }
+        } catch (error) {
           errors++;
-        } else {
-          skipped++;
+          logger.warn?.(`AlwaysOn timer [${timer.id}]: ${error?.message || error}`);
+          try {
+            store.updateTimerState(timer.id, {
+              lastStatus: 'check_error',
+              lastError: String(error?.message || error).slice(0, 1000),
+              now: now(),
+            });
+          } catch {}
         }
       }
       // Also wake any recovered pending scopes.

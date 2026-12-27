@@ -232,3 +232,69 @@ test('AlwaysOn HTTP routes enforce ownerOnly and support CLI timer commands', as
     await new Promise(resolve => server.close(resolve));
   }
 });
+
+test('putTimer rejects oversized scopeKey and tickTimers isolates poisoned timers from later due timers and pendingScopes', async () => {
+  const store = new AlwaysOnStore(':memory:');
+  const handled = [];
+  let clock = 50_000;
+  const runtime = createAlwaysOnRuntime({
+    store,
+    now: () => clock,
+    logger: { warn: () => {} },
+    handleScope: async (scopeKey, batch) => {
+      handled.push({ scopeKey, count: batch.length });
+    },
+  });
+  try {
+    assert.throws(
+      () => store.putTimer({
+        id: 'too-long',
+        kind: 'follow_up',
+        scopeKey: 'x'.repeat(161),
+        dueAt: 51_000,
+        reason: 'oversized scope',
+        now: clock,
+      }),
+      /scopeKey/,
+    );
+
+    // Seed a pre-existing poisoned timer (invalid calendar timeZone) that throws inside checkAutomationTimer
+    store.putTimer({
+      id: 'poisoned-timer',
+      kind: 'schedule',
+      scopeKey: 'butler',
+      dueAt: 40_000,
+      recurrenceMs: 60_000,
+      reason: 'bad calendar',
+      payload: { version: 1, calendar: { time: '09:00', timeZone: 'Invalid/Nonexistent_Zone' } },
+      now: 10_000,
+    });
+    // Seed a valid due timer scheduled after the poisoned one
+    store.putTimer({
+      id: 'healthy-timer',
+      kind: 'follow_up',
+      scopeKey: 'session:healthy',
+      dueAt: 45_000,
+      reason: 'normal wakeup',
+      sessionName: 'healthy',
+      now: 10_000,
+    });
+    // Seed an already-pending event on another scope to verify pendingScopes() still wakes
+    store.enqueueEvent({ scopeKey: 'session:recovered', source: 'web', payload: { text: 'pending' }, now: 10_000 });
+
+    const tickRes = await runtime.tickTimers();
+    assert.equal(tickRes.errors, 1);
+    assert.equal(tickRes.fired, 1);
+    assert.equal(store.getTimer('poisoned-timer').lastStatus, 'check_error');
+    assert.equal(store.getTimer('healthy-timer').status, 'done');
+
+    await Promise.all([
+      runtime.drainScope('session:healthy'),
+      runtime.drainScope('session:recovered'),
+    ]);
+    assert.deepEqual(handled.map(h => h.scopeKey).sort(), ['session:healthy', 'session:recovered']);
+  } finally {
+    runtime.close();
+    store.close();
+  }
+});

@@ -1,0 +1,183 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import net from 'node:net';
+import tls from 'node:tls';
+import https from 'node:https';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { createShareToken } from '../src/auth.js';
+import { createWebSessionToken, WEB_SESSION_COOKIE } from '../src/web-session.js';
+
+function httpsRequest(port, reqPath, { method = 'GET', headers = {}, body = null } = {}) {
+  return new Promise((resolve, reject) => {
+    const req = https.request({
+      host: '127.0.0.1',
+      port,
+      path: reqPath,
+      method,
+      headers,
+      rejectUnauthorized: false,
+    }, res => {
+      let data = '';
+      res.on('data', chunk => { data += chunk; });
+      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: data }));
+    });
+    req.on('error', reject);
+    if (body !== null) req.write(body);
+    req.end();
+  });
+}
+
+test('server.js hardening invariants: post-auth JSON limits, webAuthEnabled gate, final error handler', () => {
+  const src = fs.readFileSync(new URL('../src/server.js', import.meta.url), 'utf8');
+  const authIdx = src.indexOf("app.use('/api', authenticateApiRequest)");
+  const apiJsonIdx = src.indexOf('if (req.auth?.owner)');
+  const controlPlaneIdx = src.indexOf('mountControlPlaneRoutes(');
+  const errorHandlerIdx = src.indexOf('if (res.headersSent) return next(error);');
+
+  assert.ok(authIdx > 0 && apiJsonIdx > authIdx, 'tiered /api JSON parser must mount after authenticateApiRequest');
+  assert.ok(controlPlaneIdx > 0 && errorHandlerIdx > controlPlaneIdx, 'Express error handler must mount after mountControlPlaneRoutes');
+  assert.match(src, /if \(webAuthEnabled && requestHasWebSession\(req\)\) return next\(\);/, 'pageAuth must honor webAuthEnabled');
+});
+
+test('isolated HTTPS server resists malformed WS upgrade, honors webAuthEnabled on pageAuth, enforces post-auth JSON limits and preserves 4xx error statuses', { timeout: 20_000 }, async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'codeck-server-hardening-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const reservation = net.createServer().listen(0, '127.0.0.1');
+  await once(reservation, 'listening');
+  const port = reservation.address().port;
+  await new Promise(resolve => reservation.close(resolve));
+
+  const ownerToken = 'hardening-owner-token-12345';
+  const child = spawn(process.execPath, ['src/server.js'], {
+    cwd: new URL('..', import.meta.url),
+    env: {
+      ...process.env,
+      HOST: '127.0.0.1',
+      PORT: String(port),
+      CODECK_TOKEN: ownerToken,
+      CODECK_WEB_AUTH: '0',
+      CODECK_DATA_DIR: dir,
+      CODECK_TLS_CERT: '',
+      CODECK_TLS_KEY: '',
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  t.after(async () => {
+    if (child.exitCode === null && child.signalCode === null) {
+      const exited = once(child, 'exit');
+      child.kill();
+      await exited;
+    }
+  });
+
+  let output = '';
+  await new Promise((resolve, reject) => {
+    child.stdout.on('data', chunk => { output += chunk; if (output.includes('Codeck is running')) resolve(); });
+    child.stderr.on('data', chunk => { output += chunk; });
+    child.once('error', reject);
+    child.once('exit', code => reject(new Error(`Server exited ${code}: ${output}`)));
+  });
+
+  // 1. Malformed WebSocket upgrade URL returns 400 Bad Request without crashing server
+  const rawUpgradeResponse = await new Promise((resolve, reject) => {
+    const sock = tls.connect({ host: '127.0.0.1', port, rejectUnauthorized: false }, () => {
+      sock.write(
+        'GET //bad:port/ws HTTP/1.1\r\n'
+        + 'Host: 127.0.0.1\r\n'
+        + 'Upgrade: websocket\r\n'
+        + 'Connection: Upgrade\r\n'
+        + 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n'
+        + 'Sec-WebSocket-Version: 13\r\n\r\n',
+      );
+    });
+    let buf = '';
+    sock.on('data', chunk => { buf += chunk.toString('utf8'); });
+    sock.on('end', () => resolve(buf));
+    sock.on('close', () => resolve(buf));
+    sock.on('error', reject);
+  });
+  assert.match(rawUpgradeResponse, /^HTTP\/1\.1 400 Bad Request\r\n/);
+
+  // Confirm server is still alive and healthy after malformed upgrade
+  const health = await httpsRequest(port, '/api/health', {
+    headers: { Authorization: `Bearer ${ownerToken}` },
+  });
+  assert.equal(health.status, 200);
+
+  // 2. pageAuth rejects signed web-session cookie when CODECK_WEB_AUTH=0
+  const validCookie = `${WEB_SESSION_COOKIE}=${createWebSessionToken(ownerToken)}`;
+  const pagesWithCookie = await httpsRequest(port, '/pages', {
+    headers: { Cookie: validCookie },
+  });
+  assert.equal(pagesWithCookie.status, 401);
+
+  // 3. Unauthenticated malformed JSON & oversized (>512KB) payloads to /api/pages, /pages/*, /blackboards/*
+  //    MUST be rejected with 401 BEFORE any body parser runs (pre-auth parsing would fail with 400 or 413).
+  const malformedJson = '{"broken":';
+  const oversizedPayload = JSON.stringify({ title: 'x', html: 'A'.repeat(600_000) });
+  for (const endpoint of ['/api/pages', '/pages/demo/comments', '/blackboards/demo/notes']) {
+    const badRes = await httpsRequest(port, endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Content-Length': String(Buffer.byteLength(malformedJson)) },
+      body: malformedJson,
+    });
+    assert.equal(badRes.status, 401, `unauthenticated malformed JSON to ${endpoint} must return 401, not 400`);
+
+    const bigRes = await httpsRequest(port, endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Content-Length': String(Buffer.byteLength(oversizedPayload)) },
+      body: oversizedPayload,
+    });
+    assert.equal(bigRes.status, 401, `unauthenticated oversized payload to ${endpoint} must return 401, not 413`);
+  }
+
+  const largePayload = JSON.stringify({ title: 'x', html: 'A'.repeat(40_000) });
+
+  // Share token cannot use owner-only 20 MiB parser on /api/pages (capped at 16kb -> 413)
+  const shareToken = createShareToken(ownerToken, 'research');
+  const shareLarge = await httpsRequest(port, '/api/pages', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${shareToken}`,
+      'Content-Type': 'application/json',
+      'Content-Length': String(Buffer.byteLength(largePayload)),
+    },
+    body: largePayload,
+  });
+  assert.equal(shareLarge.status, 413);
+
+  // Authenticated owner CAN publish a >16kb page via /api/pages
+  const ownerLarge = await httpsRequest(port, '/api/pages', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${ownerToken}`,
+      'Content-Type': 'application/json',
+      'Content-Length': String(Buffer.byteLength(largePayload)),
+    },
+    body: largePayload,
+  });
+  assert.equal(ownerLarge.status, 201);
+
+  // 4. Error handler mounted after mountControlPlaneRoutes preserves JSON 4xx statuses
+  const badJson = await httpsRequest(port, '/api/workstation/bots', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${ownerToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: '{"broken":',
+  });
+  assert.equal(badJson.status, 400);
+  assert.match(badJson.headers['content-type'] || '', /application\/json/);
+
+  const missingBot = await httpsRequest(port, '/api/workstation/bots/nonexistent-bot-id/org', {
+    headers: { Authorization: `Bearer ${ownerToken}` },
+  });
+  assert.equal(missingBot.status, 404);
+  assert.match(missingBot.headers['content-type'] || '', /application\/json/);
+});

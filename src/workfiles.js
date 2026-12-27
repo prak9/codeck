@@ -59,13 +59,18 @@ export function createWorkfiles(directory, { uploadRoot } = {}) {
   const fileFor = session => path.join(directory, `${workfileIdentity(session)}.json`);
   const sessionInfo = session => ({ name: session.name, createdAt: session.createdAt,
     agent: session.agent ? { kind: session.agent.kind, id: session.agent.id } : null });
+  const withScopeLock = (scopeKey, fn) => {
+    const op = (queues.get(scopeKey) || Promise.resolve()).catch(() => {}).then(fn);
+    queues.set(scopeKey, op);
+    return op.finally(() => { if (queues.get(scopeKey) === op) queues.delete(scopeKey); });
+  };
   async function save(session, records) {
     await fs.mkdir(directory, { recursive: true, mode: 0o700 });
     const temporary = `${fileFor(session)}.${crypto.randomUUID()}.tmp`;
     try { await fs.writeFile(temporary, JSON.stringify({ session: sessionInfo(session), items: records }), { mode: 0o600 }); await fs.rename(temporary, fileFor(session)); }
     finally { await fs.rm(temporary, { force: true }); }
   }
-  async function list(session) {
+  async function readItemsUnlocked(session) {
     try {
       const items = JSON.parse(await fs.readFile(fileFor(session), 'utf8')).items;
       return items.map(item => ({
@@ -74,9 +79,41 @@ export function createWorkfiles(directory, { uploadRoot } = {}) {
       }));
     } catch (error) { if (error.code === 'ENOENT') return []; throw error; }
   }
-  function put(session, value) {
+  async function adoptPending(session) {
+    if (!session?.name || session.createdAt == null || !session.agent?.kind || !session.agent?.id) return false;
+    const pendingSession = { name: session.name, createdAt: session.createdAt, agent: { kind: session.agent.kind, id: null } };
+    const pendingFile = fileFor(pendingSession);
+    try { await fs.access(pendingFile); }
+    catch (error) { if (error.code === 'ENOENT') return false; throw error; }
+    const pendingScope = workfileIdentity(pendingSession);
+    const liveScope = workfileIdentity(session);
+    if (pendingScope === liveScope) return false;
+    const [first, second] = pendingScope < liveScope ? [pendingScope, liveScope] : [liveScope, pendingScope];
+    return withScopeLock(first, () => withScopeLock(second, async () => {
+      let pendingData;
+      try { pendingData = JSON.parse(await fs.readFile(pendingFile, 'utf8')); }
+      catch (error) { if (error.code === 'ENOENT') return false; throw error; }
+      const pendingItems = Array.isArray(pendingData?.items) ? pendingData.items : [];
+      if (!pendingItems.length) {
+        await fs.rm(pendingFile, { force: true }).catch(() => {});
+        return false;
+      }
+      const existingLive = await readItemsUnlocked(session);
+      const existingIds = new Set(existingLive.map(item => item.id));
+      const merged = [...existingLive, ...pendingItems.filter(item => !existingIds.has(item.id))];
+      await save(session, merged);
+      await fs.rm(pendingFile, { force: true }).catch(() => {});
+      return true;
+    }));
+  }
+  async function list(session, { adopt = true } = {}) {
+    if (adopt) await adoptPending(session);
+    return readItemsUnlocked(session);
+  }
+  async function put(session, value) {
+    await adoptPending(session);
     const scope = workfileIdentity(session);
-    const operation = (queues.get(scope) || Promise.resolve()).catch(() => {}).then(async () => {
+    return withScopeLock(scope, async () => {
       const key = text(value.key, '标识', 1000), title = text(value.title, '标题');
       if (!['source', 'result'].includes(value.kind)) throw fail('请选择资料或成果');
       if (Boolean(value.url) === Boolean(value.path)) throw fail('请提供一个链接或文件路径');
@@ -84,7 +121,7 @@ export function createWorkfiles(directory, { uploadRoot } = {}) {
       const revision = value.revision ? text(value.revision, '版本') : '';
       const date = value.date ? text(value.date, '资料日期', 64) : '';
       const version = { id: crypto.randomUUID(), at: new Date().toISOString(), revision, date };
-      const records = await list(session), id = hash(`${value.kind}:${key}`).slice(0, 32);
+      const records = await readItemsUnlocked(session), id = hash(`${value.kind}:${key}`).slice(0, 32);
       const prior = records.find(item => item.id === id);
       let blob;
       try {
@@ -127,8 +164,6 @@ export function createWorkfiles(directory, { uploadRoot } = {}) {
         return record;
       } catch (error) { if (blob) await fs.rm(blob, { force: true }); throw error; }
     });
-    queues.set(scope, operation);
-    return operation.finally(() => { if (queues.get(scope) === operation) queues.delete(scope); });
   }
   return { list, put, async sourceState(version) {
     if (!version.sourcePath || !version.sourceStat) return 'unknown';
@@ -151,31 +186,29 @@ export function createWorkfiles(directory, { uploadRoot } = {}) {
       if (value.session.name === name) entries.push({ identity: file.slice(0, -5), at: value.items[0]?.updatedAt, session: value.session });
     }
     return entries.sort((a, b) => (b.at || '').localeCompare(a.at || ''));
-  }, edit(session, id, value) {
+  }, async edit(session, id, value) {
+    await adoptPending(session);
     const scope = workfileIdentity(session);
-    const operation = (queues.get(scope) || Promise.resolve()).catch(() => {}).then(async () => {
-      const records = await list(session), record = records.find(item => item.id === id);
+    return withScopeLock(scope, async () => {
+      const records = await readItemsUnlocked(session), record = records.find(item => item.id === id);
       if (!record) throw fail('记录不存在', 404);
       record.title = text(value.title, '标题'); record.group = text(value.group, '工作主题');
       await save(session, records);
       return record;
     });
-    queues.set(scope, operation);
-    return operation.finally(() => { if (queues.get(scope) === operation) queues.delete(scope); });
   }, async copy(fromSession, toSession) {
     const sourceItems = await list(fromSession);
     if (!sourceItems.length) return 0;
+    await adoptPending(toSession);
     const scope = workfileIdentity(toSession);
-    const operation = (queues.get(scope) || Promise.resolve()).catch(() => {}).then(async () => {
-      const existing = await list(toSession);
+    return withScopeLock(scope, async () => {
+      const existing = await readItemsUnlocked(toSession);
       const existingIds = new Set(existing.map(item => item.id));
       const additions = sourceItems.filter(item => !existingIds.has(item.id)).map(item => structuredClone(item));
       if (!additions.length) return 0;
       await save(toSession, [...additions, ...existing]);
       return additions.length;
     });
-    queues.set(scope, operation);
-    return operation.finally(() => { if (queues.get(scope) === operation) queues.delete(scope); });
   }, async renameSession(oldSession, newName) {
     if (!oldSession?.name || !newName || oldSession.name === newName) return { moved: 0, identityMap: {} };
     const oldName = oldSession.name;
@@ -198,12 +231,6 @@ export function createWorkfiles(directory, { uploadRoot } = {}) {
       candidates.push({ fullPath, oldScope, newScope });
     }
 
-    const withScopeLock = (scopeKey, fn) => {
-      const op = (queues.get(scopeKey) || Promise.resolve()).catch(() => {}).then(fn);
-      queues.set(scopeKey, op);
-      return op.finally(() => { if (queues.get(scopeKey) === op) queues.delete(scopeKey); });
-    };
-
     let moved = 0;
     const identityMap = {};
     for (const { fullPath, oldScope, newScope } of candidates) {
@@ -214,7 +241,7 @@ export function createWorkfiles(directory, { uploadRoot } = {}) {
         if (oldSession.createdAt != null && fresh.session.createdAt != null && fresh.session.createdAt !== oldSession.createdAt) return;
         const nextSession = { ...fresh.session, name: newName };
         if (workfileIdentity(nextSession) !== newScope) return;
-        const existingTarget = await list(nextSession);
+        const existingTarget = await readItemsUnlocked(nextSession);
         const merged = existingTarget.length
           ? [...(fresh.items || []), ...existingTarget.filter((item) => !(fresh.items || []).some((x) => x.id === item.id))]
           : (fresh.items || []);
@@ -236,7 +263,7 @@ export function createWorkfiles(directory, { uploadRoot } = {}) {
     }
     return { moved, identityMap };
   }, async file(session, id, versionId) {
-    const record = (await list(session)).find(item => item.id === id);
+    const record = (await list(session, { adopt: false })).find(item => item.id === id);
     const version = record?.versions.find(item => item.id === versionId);
     if (!version?.fileName || !/^[a-f\d-]{36}$/u.test(version.id)) throw fail('文件版本不存在', 404);
     return path.join(directory, 'files', version.id);
@@ -261,7 +288,7 @@ export function mountWorkfiles(app, { store, pages, sessions, ownerOnly }) {
   app.get(route, ownerOnly, async (req, res, next) => {
     try {
       const session = await resolve(req);
-      const items = await store.list(session);
+      const items = await store.list(session, { adopt: !req.query.archive });
       const states = new Map();
       for (const item of items) for (const version of item.versions) if (version.sourcePath) {
         const key = JSON.stringify([version.sourcePath, version.sourceStat]);
@@ -300,7 +327,7 @@ export function mountWorkfiles(app, { store, pages, sessions, ownerOnly }) {
       if (!req.query.identity) throw fail('缺少会话身份', 409);
       // Version links retain their explicit old identity after session recreation.
       const session = await store.archived(req.params.name, req.query.identity);
-      const record = (await store.list(session)).find(item => item.id === req.params.id);
+      const record = (await store.list(session, { adopt: false })).find(item => item.id === req.params.id);
       const version = record?.versions.find(item => item.id === req.params.version);
       const file = await store.file(session, req.params.id, req.params.version);
       res.set('Cache-Control', 'private, no-store');

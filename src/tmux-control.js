@@ -104,7 +104,12 @@ export function createTmuxControlChannel({
     if (proc) {
       proc.stdout?.removeAllListeners();
       proc.stderr?.removeAllListeners();
+      proc.stdin?.removeAllListeners();
       proc.removeAllListeners();
+      proc.on('error', () => {});
+      proc.stdout?.on('error', () => {});
+      proc.stderr?.on('error', () => {});
+      proc.stdin?.on('error', () => {});
       try { proc.stdin?.end(); } catch {}
       try { proc.kill(); } catch {}
     }

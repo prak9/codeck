@@ -82,10 +82,14 @@ test('All /api/always-on/* routes enforce strict ownerOnly isolation and work en
         ...(method === 'POST' ? { body: JSON.stringify({ enabled: false }) } : {}),
       });
       assert.equal(res.status, 403, `${method} ${url} must reject non-owner`);
+      assert.equal(res.headers.get('cache-control'), 'private, no-store', `${method} ${url} must set Cache-Control: private, no-store`);
     }
 
     // 2. Owner flow: toggle Butler, create & resolve deferred approval, read/write memory, run Dreaming
     const ownerHeaders = { 'x-owner': '1', 'content-type': 'application/json' };
+    const overviewResp = await fetch(`${baseUrl}/api/always-on/overview`, { headers: ownerHeaders });
+    assert.equal(overviewResp.status, 200);
+    assert.equal(overviewResp.headers.get('cache-control'), 'private, no-store');
     const toggled = await (await fetch(`${baseUrl}/api/always-on/butler/toggle`, { method: 'POST', headers: ownerHeaders, body: JSON.stringify({ enabled: false }) })).json();
     assert.equal(toggled.enabled, false);
     await fetch(`${baseUrl}/api/always-on/butler/toggle`, { method: 'POST', headers: ownerHeaders, body: JSON.stringify({ enabled: true }) });

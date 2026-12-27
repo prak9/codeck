@@ -10,6 +10,12 @@ const ACTIVE = new Set(['planning', 'running', 'exiting']);
 const TERMINAL = new Set(['completed', 'error', 'off', 'ended']);
 const UUID = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/u;
 const needsPoll = run => (['planning', 'running'].includes(run.status) || (run.status === 'exiting' && run.cleanupPending)) && run.observation && run.paneId;
+const clearCleanupState = (run) => {
+  delete run.cleanupPending;
+  delete run.cleanupFile;
+  delete run.cleanupNonce;
+  delete run.cleanupRequestedAt;
+};
 const textField = (value, max = 4000) => typeof value === 'string' && value.trim() && value.length <= max ? value.trim() : null;
 function targetIsValid(target) {
   return ['codex', 'claude', 'qodercli'].includes(target?.provider)
@@ -31,7 +37,7 @@ export class AutonomyController extends EventEmitter {
       for (const old of saved.runs) {
         if (!targetIsValid(old.target) || old.mode !== 'observed' || ![...ACTIVE, ...TERMINAL].includes(old.status)) continue;
         const run = { ...old, generation: 0 };
-        if (run.status === 'exiting') { run.status = 'error'; run.exitFailed = true; run.reason = '服务重启，中断结果未确认；请按 A 重试退出。'; }
+        if (run.status === 'exiting') { delete run.cleanupPending; run.status = 'error'; run.exitFailed = true; run.reason = '服务重启，中断结果未确认；请按 A 重试退出。'; }
         this.runs.set(autonomyKey(run.target), run);
       }
       this.persist();
@@ -83,7 +89,7 @@ export class AutonomyController extends EventEmitter {
     this.runs.set(key, run); this.changed(run);
     try {
       const session = await this.readSession(target);
-      if (this.runs.get(key) !== run || this.closed) throw new Error('规划请求已失效');
+      if (this.runs.get(key) !== run || run.status !== 'planning' || this.closed) throw new Error('规划请求已失效');
       if (!this.sameSession(run, session, false)) throw new Error('会话身份已变化');
       run.paneId = session.agent.paneId;
       run.planningText = `${AUTONOMY_PLANNING_PROMPT}\n\n<codeck-autonomy-context>\n${observedStatusInstructions(observation.startFile, observation.endFile, observation.planFile)}\n</codeck-autonomy-context>`;
@@ -196,6 +202,7 @@ export class AutonomyController extends EventEmitter {
     if (!run.paneId && !run.planningText) return this.end(target, 'off', '未启动任务，规划资源已回收');
     const planning = run.exitPlanning ?? (run.status === 'planning');
     const onlyIfIdle = Boolean(run.cleanupVerified);
+    clearCleanupState(run);
     run.exitPlanning = planning;
     run.status = 'exiting'; run.generation++; this.changed(run);
     const current = () => !this.closed && this.runs.get(autonomyKey(target)) === run && run.status === 'exiting';
@@ -256,7 +263,8 @@ export class AutonomyController extends EventEmitter {
       delete run.planningText;
     }
     run.generation++; run.status = status; run.reason = reason;
-    if (status === 'off') { delete run.exitFailed; delete run.exitPlanning; delete run.cleanupPending; }
+    if (status === 'off') { delete run.exitFailed; delete run.exitPlanning; clearCleanupState(run); }
+    else if (status !== 'exiting') { delete run.cleanupPending; }
     this.changed(run); return this.snapshot(target);
   }
   fail(target, reason) {

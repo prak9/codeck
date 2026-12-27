@@ -294,3 +294,22 @@ test('Telegram treats inputReceived=true from AGY as confirmed attempt rather th
   f.input('发一下日报'); await bot.tick();
   assert.match(f.sent.at(-1).text, /已尝试发送/);
 });
+
+test('TelegramSessions.dispatch propagates shutdown abort without marking entry done or sending a spurious failure reply', async t => {
+  const f = await fixture(t);
+  const controller = new AbortController();
+  const bot = new TelegramSessions({ ...f.options, signal: controller.signal });
+  await bot.load();
+  bot.understand = async () => {
+    controller.abort();
+    const err = new Error('This operation was aborted');
+    err.name = 'AbortError';
+    throw err;
+  };
+  f.input('路由一条普通消息');
+  await assert.rejects(() => bot.tick(), err => err.name === 'AbortError');
+  assert.equal(f.sent.length, 0, 'abort during shutdown must not queue a user-facing error message');
+  const entry = bot.state.inbox.find(item => item.text === '路由一条普通消息');
+  assert.ok(entry, 'inbox entry must remain persisted for recovery after restart');
+  assert.notEqual(entry.status, 'done', 'aborted entry must NOT be falsely marked done');
+});

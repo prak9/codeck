@@ -116,16 +116,6 @@ app.use(setSecurityHeaders);
 const parseJson = express.json({ limit: '16kb' });
 const parseClipboardJson = express.json({ limit: '512kb' });
 const parsePageJson = express.json({ limit: '20mb' });
-app.use((req, res, next) => {
-  if (req.method === 'POST' && ['/api/uploads/images', '/api/uploads/files'].includes(req.path)) return next();
-  if (req.path === '/api/clipboards' || req.path.startsWith('/api/clipboards/')
-    || req.path === '/api/blackboards' || req.path.startsWith('/api/blackboards/') || req.path.startsWith('/blackboards/')
-    || (req.path.startsWith('/api/workstation/bots/') && req.path.endsWith('/soul'))) {
-    return parseClipboardJson(req, res, next);
-  }
-  if (req.path === '/api/pages' || req.path.startsWith('/api/pages/') || req.path.startsWith('/pages/')) return parsePageJson(req, res, next);
-  return parseJson(req, res, next);
-});
 
 function setSecurityHeaders(_req, res, next) {
   res.set({
@@ -205,7 +195,7 @@ app.get('/login.html', (req, res) => {
   return res.sendFile(path.join(publicDir, 'login.html'));
 });
 
-app.post('/api/web-login', (req, res) => {
+app.post('/api/web-login', parseJson, (req, res) => {
   if (!webAuthEnabled) return res.status(404).json({ error: '持久登录未启用' });
   const address = requestClientAddress(req);
   const limit = authRateLimiter.status(address);
@@ -235,6 +225,18 @@ app.post('/api/web-logout', (_req, res) => {
 });
 
 app.use('/api', authenticateApiRequest);
+app.use('/api', (req, res, next) => {
+  if (req.method === 'POST' && ['/uploads/images', '/uploads/files'].includes(req.path)) return next();
+  if (req.auth?.owner) {
+    if (req.path === '/clipboards' || req.path.startsWith('/clipboards/')
+      || req.path === '/blackboards' || req.path.startsWith('/blackboards/')
+      || (req.path.startsWith('/workstation/bots/') && req.path.endsWith('/soul'))) {
+      return parseClipboardJson(req, res, next);
+    }
+    if (req.path === '/pages' || req.path.startsWith('/pages/')) return parsePageJson(req, res, next);
+  }
+  return parseJson(req, res, next);
+});
 const historySearch = createHistorySearch({ directory: path.join(process.env.CODECK_DATA_DIR || path.join(os.homedir(), '.codeck'), 'history-search') });
 mountHistoryRoutes(app, { history: historySearch, ownerOnly });
 const contextHub = createContextHub({
@@ -250,11 +252,18 @@ mountContextRoutes(app, { contextHub, ownerOnly });
 mountWorkfiles(app, { store: workfiles, pages: pageStore, sessions: () => sessionSnapshots.get(), ownerOnly });
 const pageAuth = (req, res, next) => {
   if (req.headers.authorization) return authenticateApiRequest(req, res, () => ownerOnly(req, res, next));
-  if (requestHasWebSession(req)) return next();
+  if (webAuthEnabled && requestHasWebSession(req)) return next();
   res.set('Cache-Control', 'no-store');
   return webAuthEnabled ? res.redirect(`/login.html?next=${encodeURIComponent(req.originalUrl)}`)
     : res.status(401).json({ error: '请使用主 Token 访问；浏览器登录需启用 CODECK_WEB_AUTH' });
 };
+const parseBrowserActionJson = (req, res, next) => (
+  req.method === 'GET' || req.method === 'HEAD'
+    ? next()
+    : pageAuth(req, res, () => parseClipboardJson(req, res, next))
+);
+app.use('/pages', parseBrowserActionJson);
+app.use('/blackboards', parseBrowserActionJson);
 mountClipboardRoutes(app, { store: clipboardStore, ownerOnly });
 mountBlackboardRoutes(app, {
   store: blackboardStore,
@@ -648,15 +657,6 @@ app.get('/remote', (req, res) => {
   res.redirect(302, `/remote.html${suffix}`);
 });
 app.use(express.static(publicDir));
-app.use((error, _req, res, _next) => {
-  const status = error.type === 'entity.too.large' || error.status === 413
-    ? 413
-    : /无效|只能|未知|格式|为空|非法|上传/.test(error.message)
-      ? 400
-      : 500;
-  if (status === 413) res.set('Connection', 'close');
-  res.status(status).json({ error: error.message || '服务器操作失败' });
-});
 
 const tls = loadTlsOptions();
 const server = https.createServer({ cert: tls.cert, key: tls.key }, app);
@@ -846,6 +846,7 @@ let nightlyReviewSchedule;
 let telegram;
 
 server.on('upgrade', (req, socket, head) => {
+  socket.on('error', () => {});
   const address = requestClientAddress(req);
   const limit = authRateLimiter.status(address);
   if (limit.blocked) {
@@ -853,7 +854,14 @@ server.on('upgrade', (req, socket, head) => {
     socket.destroy();
     return;
   }
-  const url = new URL(req.url, 'http://localhost');
+  let url;
+  try {
+    url = new URL(req.url, 'http://localhost');
+  } catch {
+    socket.write('HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
+    socket.destroy();
+    return;
+  }
   const protocols = (req.headers['sec-websocket-protocol'] || '').split(',').map((value) => value.trim());
   const encodedToken = protocols.find((value) => value.startsWith('codeck.'))?.slice(7);
   const credential = encodedToken ? Buffer.from(encodedToken, 'base64url').toString('utf8') : '';
@@ -1011,6 +1019,22 @@ const controlPlane = createControlPlane({
   missionLoop,
 });
 mountControlPlaneRoutes(app, { ownerOnly, controlPlane, base: '/api/workstation' });
+
+app.use((error, _req, res, next) => {
+  if (res.headersSent) return next(error);
+  const explicitStatus = Number.isInteger(error?.status) && error.status >= 400 && error.status <= 599
+    ? error.status
+    : null;
+  const status = error?.type === 'entity.too.large' || explicitStatus === 413
+    ? 413
+    : explicitStatus !== null
+      ? explicitStatus
+      : /无效|只能|未知|格式|为空|非法|上传/.test(error?.message || '')
+        ? 400
+        : 500;
+  if (status === 413) res.set('Connection', 'close');
+  res.status(status).json({ error: error?.message || '服务器操作失败' });
+});
 
 function startConfiguredTelegram() {
   if (process.env.CODECK_TELEGRAM_CONFIG) {

@@ -4,6 +4,10 @@ import crypto from 'node:crypto';
 import { sessionExecutionState } from '../public/execution-status.js';
 
 const identity = s => JSON.stringify([s.createdAt, s.agent?.kind, s.agent?.id]);
+const isPendingIdentity = (recordIdentity, session) => Boolean(
+  session?.agent?.kind && session?.agent?.id
+  && recordIdentity === JSON.stringify([session.createdAt, session.agent.kind, null]),
+);
 const sameSession = (value, session) => {
   try { const [created, provider] = JSON.parse(value.identity); return created === (session.createdAt ?? null) && provider === (session.agent?.kind ?? null); }
   catch { return false; }
@@ -65,6 +69,10 @@ export async function createCheckpoints(file) {
   }
   function entry(next, session, replace = false) {
     const previous = next[session.name], id = identity(session);
+    if (previous && !replace && sameSession(previous, session) && isPendingIdentity(previous.identity, session)) {
+      previous.identity = id;
+      return previous;
+    }
     if (!previous || !sameSession(previous, session) || replace) {
       const archives = previous ? [...(previous.archives || []), Object.fromEntries(Object.entries(previous).filter(([key]) => key !== 'archives'))] : [];
       Object.defineProperty(next, session.name, { enumerable: true, writable: true, configurable: true,
@@ -77,15 +85,17 @@ export async function createCheckpoints(file) {
     get(session) {
       const value = state[session.name]; if (!value || !sameSession(value, session)) return null;
       const { archives, ...record } = structuredClone(value);
-      const stale = record.identity !== identity(session);
-      return { ...record, stale, ...(stale ? { attention: null } : {}) };
+      const adopted = isPendingIdentity(record.identity, session);
+      const stale = !adopted && record.identity !== identity(session);
+      return { ...record, ...(adopted ? { identity: identity(session) } : {}), stale, ...(stale ? { attention: null } : {}) };
     },
     set(session, value) {
       if (typeof value?.text !== 'string' || value.text.length > 1000) throw new TypeError('进度需要不超过1000字的文本');
       const progress = value.progress == null ? undefined : progressRecord(value.progress);
       return change(next => {
         const prior = next[session.name];
-        const item = entry(next, session, value.newTask === true || (prior && prior.identity !== identity(session)));
+        const pendingAdopt = prior && isPendingIdentity(prior.identity, session);
+        const item = entry(next, session, value.newTask === true || (prior && !pendingAdopt && prior.identity !== identity(session)));
         if (progress) item.progress = progress;
         item.text = value.text.trim(); item.updatedAt = new Date().toISOString();
         if (value.attention === true || item.progress?.needsUser) item.attention = notice('review');

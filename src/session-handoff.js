@@ -1,4 +1,4 @@
-import { validateClient, validateSessionName } from './tmux.js';
+import { resolveSessionDirectory, validateClient, validateSessionName } from './tmux.js';
 import { isProviderPromptReady } from './provider-registry.js';
 import { runWithExplicitFailover } from './provider-failover.js';
 
@@ -141,6 +141,7 @@ export async function handoffSession({
   invalidateSessions,
   capturePane,
   submitBrief,
+  resolveDir = resolveSessionDirectory,
   readyTimeoutMs = 20_000,
   readyPollMs = 500,
 } = {}) {
@@ -169,9 +170,16 @@ export async function handoffSession({
     throw Object.assign(new Error('当前环境不支持原地重置会话'), { status: 500 });
   }
 
-  const resolvedCwd = (typeof cwd === 'string' && cwd.trim())
+  let resolvedCwd = (typeof cwd === 'string' && cwd.trim())
     ? cwd.trim()
     : (source.agent?.cwd || source.cwd || undefined);
+  if (resolvedCwd && typeof resolveDir === 'function') {
+    try {
+      resolvedCwd = await resolveDir(resolvedCwd);
+    } catch (error) {
+      throw Object.assign(new Error(`工作目录无效，请确认目录存在且可进入：${resolvedCwd}`), { status: 400, cause: error });
+    }
+  }
 
   const sourceCheckpoint = checkpoints?.get ? checkpoints.get(source) : null;
   const sourceWorkfiles = workfiles?.list ? await workfiles.list(source) : [];

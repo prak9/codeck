@@ -1450,7 +1450,7 @@ test('allows only the server-derived pending thread id before an Agent exposes i
     },
     { type: 'wait' },
     { type: 'exec', args: ['copy-mode', '-q', '-t', '%7', ';', 'send-keys', '-t', '%7', 'Enter'] },
-    { type: 'exec', args: ['send-keys', '-t', '%7', 'Escape'] },
+    { type: 'exec', args: ['copy-mode', '-q', '-t', '%7', ';', 'send-keys', '-t', '%7', 'Escape'] },
   ]);
 });
 
@@ -1494,7 +1494,7 @@ test('interrupts the exact verified Agent pane with Escape', async () => {
     invalidatePaneSnapshot: (sessionName) => calls.push(['invalidate', sessionName]),
   });
   assert.deepEqual(listOptions, { refreshAgentIdentities: true, refreshPaneSession: 'work' });
-  assert.deepEqual(calls, [['invalidate', 'work'], ['send-keys', '-t', '%42', 'Escape']]);
+  assert.deepEqual(calls, [['invalidate', 'work'], ['copy-mode', '-q', '-t', '%42', ';', 'send-keys', '-t', '%42', 'Escape']]);
 });
 
 test('goal switching interrupts once and verifies the exact Agent pane has stopped', async () => {
@@ -1509,7 +1509,7 @@ test('goal switching interrupts once and verifies the exact Agent pane has stopp
       capturePane: async () => `• Working (1s • esc to interrupt)\n${EMPTY_CODEX_COMPOSER}`,
       waitForStop: async () => { waits++; busy = false; },
     });
-    assert.deepEqual(commands, [['send-keys', '-t', '%7', 'Escape']], provider);
+    assert.deepEqual(commands, [['copy-mode', '-q', '-t', '%7', ';', 'send-keys', '-t', '%7', 'Escape']], provider);
     assert.equal(waits, 1, provider);
   }
 });
@@ -1525,7 +1525,7 @@ test('explicit foreground stop verifies foreground idle while preserving backgro
       execTmux: async args => commands.push(args), waitForStop: async () => { busy = false; },
       capturePane: async () => `• Working (1s • esc to interrupt)\n${EMPTY_CODEX_COMPOSER}`,
     });
-    assert.deepEqual(commands, [['send-keys', '-t', '%7', 'Escape']]);
+    assert.deepEqual(commands, [['copy-mode', '-q', '-t', '%7', ';', 'send-keys', '-t', '%7', 'Escape']]);
   }
 });
 
@@ -1536,7 +1536,7 @@ test('Qoder stop tolerates the six-second activity repaint window without repeat
       agent: { kind: 'qodercli', id: 'thread-1', paneId: '%7' } }],
     execTmux: async args => commands.push(args), waitForStop: async () => { waits++; },
   });
-  assert.equal(waits, 25); assert.deepEqual(commands, [['send-keys', '-t', '%7', 'Escape']]);
+  assert.equal(waits, 25); assert.deepEqual(commands, [['copy-mode', '-q', '-t', '%7', ';', 'send-keys', '-t', '%7', 'Escape']]);
 });
 
 test('goal switching preserves unrelated background tasks and rejects stale cancellation without keys', async () => {
@@ -1569,7 +1569,7 @@ test('goal switching fails closed on timeout, replacement, background work or pa
       execTmux: async args => commands.push(args), waitForStop: async () => { waits++; },
       capturePane: async () => `• Working (1s • esc to interrupt)\n${EMPTY_CODEX_COMPOSER}`,
     }), /停止|后台|变化|暂停/);
-    assert.deepEqual(commands, [['send-keys', '-t', '%7', 'Escape']], scenario);
+    assert.deepEqual(commands, [['copy-mode', '-q', '-t', '%7', ';', 'send-keys', '-t', '%7', 'Escape']], scenario);
     assert.ok(waits <= 40, 'stop confirmation has a finite timeout');
   }
 });
@@ -1759,7 +1759,7 @@ test('sends shell input and Ctrl-C only to the exact verified shell pane', async
     },
     { type: 'wait' },
     { type: 'exec', args: ['copy-mode', '-q', '-t', '%9', ';', 'send-keys', '-t', '%9', 'Enter'] },
-    { type: 'exec', args: ['send-keys', '-t', '%9', 'C-c'] },
+    { type: 'exec', args: ['copy-mode', '-q', '-t', '%9', ';', 'send-keys', '-t', '%9', 'C-c'] },
   ]);
 });
 
@@ -1918,7 +1918,7 @@ test('keeps a created session recoverable and explains a partial Agent launch fa
         throw new Error('injected tmux failure');
       }
       return { stdout: '' };
-    }), /recover.*已创建.*手动/);
+    }), err => /recover.*已创建.*手动/.test(err.message) && err.notStarted === false);
     assert.equal(calls.some((args) => args[0] === 'kill-session'), false, 'a partial launch never deletes the user session');
     if (failure === 'pane') assert.equal(calls.length, 1, 'an invalid returned pane is never used as a target');
   }

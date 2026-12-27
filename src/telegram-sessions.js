@@ -288,8 +288,11 @@ export class TelegramSessions {
         } else await this.notice(entry, fixed ? '这次操作未能确认。可以用 /status 查看当前情况。' : `[${target.tmuxSession}] 操作结果未确认，请检查原会话；不会自动重发。`, target);
       }
     } catch (error) {
-      // Read/validation failures cannot have injected a mutation.
-      if (this.state.inbox.find(e => e.id === entry.id)?.status === 'dispatching') throw error;
+      // Shutdown aborts must not mark un-dispatched messages done or send false error replies.
+      if (this.signal?.aborted) throw error;
+      const currentStatus = this.state.inbox.find(e => e.id === entry.id)?.status;
+      // Read/validation failures cannot have injected a mutation; already-expanded route parents must rethrow.
+      if (currentStatus === 'dispatching' || currentStatus === 'done') throw error;
       await this.notice(entry, error.message || '操作失败。');
     }
   }

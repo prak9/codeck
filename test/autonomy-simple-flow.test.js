@@ -165,3 +165,53 @@ test('restart during exit requires stop verification again, without automaticall
   assert.equal(f.state().status, 'off');
   assert.equal(f.stops[0].stopGoal, true);
 });
+
+test('retrying exit after timeout does not self-abort on stale cleanupPending/cleanupRequestedAt when tick fires during stop', async t => {
+  const f = fixture(); f.autoCleanup = false; t.after(() => f.manager.close());
+  await f.manager.preparePlanning(f.target);
+  await f.manager.resetObserved(f.target);
+  // First exit times out -> status becomes 'error', cleanupRequestedAt is >30s old
+  f.now += 31_000;
+  await f.manager.tick();
+  assert.equal(f.state().status, 'error');
+  assert.equal(f.state().exitFailed, true);
+
+  // Retry exit: while the initial stop() is in flight, tick() fires concurrently; must NOT re-trigger timeout error
+  const realStop = f.manager.stop;
+  let tickedDuringStop = false;
+  f.manager.stop = async (target, guard, scope) => {
+    if (!tickedDuringStop) {
+      tickedDuringStop = true;
+      await f.manager.tick();
+    }
+    return realStop(target, guard, scope);
+  };
+  f.autoCleanup = true;
+  await f.manager.resetObserved(f.target);
+  assert.equal(tickedDuringStop, true);
+  assert.equal(f.state().status, 'off');
+  assert.equal(f.state().exitFailed, undefined);
+});
+
+test('concurrent resetObserved during preparePlanning readSession does not mutate cancelled run', async t => {
+  const f = fixture(); t.after(() => f.manager.close());
+  let releaseRead;
+  const origRead = f.manager.readSession;
+  const readStarted = new Promise(resolve => {
+    f.manager.readSession = async (target) => {
+      f.manager.readSession = origRead;
+      resolve();
+      await new Promise(done => { releaseRead = done; });
+      return origRead(target);
+    };
+  });
+  const preparing = f.manager.preparePlanning(f.target);
+  await readStarted;
+  await f.manager.resetObserved(f.target);
+  assert.equal(f.state().status, 'off');
+  releaseRead();
+  await assert.rejects(() => preparing, /失效/);
+  assert.equal(f.state().status, 'off');
+  assert.equal(f.run().planningText, undefined);
+  assert.equal(f.run().paneId, undefined);
+});

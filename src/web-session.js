@@ -53,10 +53,13 @@ export function clearWebSessionCookie() {
 }
 
 export function safeNextPath(value) {
-  if (typeof value !== 'string' || !value.startsWith('/') || value.startsWith('//')) return '/';
+  if (typeof value !== 'string' || !value.startsWith('/') || value.startsWith('//') || value.includes('\\')) return '/';
   try {
     const target = new URL(value, 'https://codeck.local');
-    if (target.origin !== 'https://codeck.local' || target.pathname === '/login.html') return '/';
+    if (target.origin !== 'https://codeck.local'
+      || !target.pathname.startsWith('/')
+      || target.pathname.startsWith('//')
+      || target.pathname === '/login.html') return '/';
     return `${target.pathname}${target.search}`;
   } catch {
     return '/';

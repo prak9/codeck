@@ -46,6 +46,11 @@ test('post-login navigation stays on this Codeck origin', () => {
   assert.equal(safeNextPath('/'), '/');
   assert.equal(safeNextPath('https://example.com/steal'), '/');
   assert.equal(safeNextPath('//example.com/steal'), '/');
+  assert.equal(safeNextPath('/..//evil.com/phish'), '/');
+  assert.equal(safeNextPath('/a/..//evil.com/phish'), '/');
+  assert.equal(safeNextPath('/.//evil.com/phish'), '/');
+  assert.equal(safeNextPath('/\\evil.com/phish'), '/');
+  assert.equal(safeNextPath('/a\\evil.com'), '/');
   assert.equal(safeNextPath('/login.html?next=%2Fremote.html'), '/');
   assert.equal(safeNextPath('not-a-path'), '/');
 });

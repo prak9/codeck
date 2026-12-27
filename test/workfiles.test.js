@@ -171,3 +171,40 @@ test('concurrent cross-renames serialize shared scope locks deterministically wi
   ].map(i => i.key).sort();
   assert.deepEqual(allItems, ['a-doc', 'b-doc'], 'both workfiles must survive concurrent swap intact');
 });
+
+test('workfiles saved under pending agent.id === null are automatically adopted when the session exposes its first real thread id', async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'codeck-wf-adopt-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const store = createWorkfiles(dir);
+  const pending = { name: 'alpha', createdAt: 2000, agent: { kind: 'codex', id: null } };
+  await store.put(pending, { kind: 'source', key: 'spec', title: '架构文档', url: 'https://example.com/spec' });
+
+  // Once the agent exposes its real thread id, list/edit/put adopt the pending workfiles cleanly
+  const live = { name: 'alpha', createdAt: 2000, agent: { kind: 'codex', id: 'thread-real-1' } };
+  const adopted = await store.list(live);
+  assert.equal(adopted.length, 1);
+  assert.equal(adopted[0].title, '架构文档');
+
+  // Pending bucket is drained after adoption; a different real thread id must NOT inherit it
+  const other = { name: 'alpha', createdAt: 2000, agent: { kind: 'codex', id: 'thread-other-2' } };
+  assert.deepEqual(await store.list(other), []);
+  // Existing live thread still retains adopted workfiles and accepts edits
+  await store.edit(live, adopted[0].id, { title: '架构文档 v2', group: '核心架构' });
+  assert.equal((await store.list(live))[0].title, '架构文档 v2');
+
+  // Historical archive reads (adopt: false) and store.file() must NOT steal pending workfiles from a newer thread
+  const newerPending = { name: 'alpha', createdAt: 2000, agent: { kind: 'codex', id: null } };
+  await store.put(newerPending, { kind: 'source', key: 'fresh-spec', title: '新会话资料', url: 'https://example.com/fresh' });
+  const archiveRead = await store.list(live, { adopt: false });
+  assert.equal(archiveRead.length, 1);
+  assert.equal(archiveRead[0].title, '架构文档 v2');
+  // Pending item is still untouched and ready for the new thread
+  const newerLive = { name: 'alpha', createdAt: 2000, agent: { kind: 'codex', id: 'thread-newer-3' } };
+  await store.put(newerLive, { kind: 'source', key: 'fresh-spec', title: '直播版本', url: 'https://example.com/live' });
+  // On ID collision during adoption, existingLive must be preserved over pending
+  await store.put(newerPending, { kind: 'source', key: 'fresh-spec', title: '待认领旧版', url: 'https://example.com/pending' });
+  await store.put(newerPending, { kind: 'source', key: 'extra-doc', title: '额外资料', url: 'https://example.com/extra' });
+  const merged = await store.list(newerLive);
+  assert.equal(merged.find(i => i.key === 'fresh-spec')?.title, '直播版本', 'adoption must preserve existingLive on ID collision');
+  assert.equal(merged.find(i => i.key === 'extra-doc')?.title, '额外资料', 'non-colliding pending items must still be adopted');
+});

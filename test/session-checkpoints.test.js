@@ -95,3 +95,27 @@ test('rename preserves checkpoint even when target name has a stale dead entry',
  const persisted = JSON.parse(await fs.readFile(file, 'utf8'));
  assert.ok(persisted.joelead.archives.some((a) => a.progress?.goal === '旧目标1'), 'existing archives on overwritten name must be preserved');
 });
+
+test('checkpoint saved under pending agent.id === null is adopted as non-stale when the session exposes its real thread id', async t => {
+ const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'checkpoint-adopt-'));
+ t.after(() => fs.rm(dir, { recursive: true, force: true }));
+ const file = path.join(dir, 'state.json');
+ const store = await createCheckpoints(file);
+ const pending = { name: 'alpha', createdAt: 2000, agent: { kind: 'codex', id: null }, status: 'working' };
+ await store.set(pending, { text: '交接初始化', attention: true, progress: { goal: '推进核心重构' } });
+
+ const live = { name: 'alpha', createdAt: 2000, agent: { kind: 'codex', id: 'thread-real' }, status: 'working' };
+ assert.equal(store.get(live)?.text, '交接初始化');
+ assert.equal(store.get(live)?.stale, false);
+ assert.equal(store.get(live)?.progress?.goal, '推进核心重构');
+
+ await store.observe([{ ...live, status: 'done' }]);
+ assert.equal(store.get(live)?.attention?.kind, 'review');
+
+ await store.set(live, { text: '交接后进展' });
+ const reloaded = await createCheckpoints(file);
+ assert.equal(reloaded.get(live)?.stale, false);
+ assert.equal(reloaded.get(live)?.text, '交接后进展');
+ const differentThread = { name: 'alpha', createdAt: 2000, agent: { kind: 'codex', id: 'thread-other' }, status: 'done' };
+ assert.equal(reloaded.get(differentThread)?.stale, true);
+});

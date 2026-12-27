@@ -188,8 +188,99 @@ test('Deferred ApprovalGate suspends non-blockingly and resumes via Inbox event;
     // Path traversal & disallowed prefix rejected
     await assert.rejects(() => proxy.forward({ service: 'sample-echo', method: 'GET', requestPath: '/admin' }), /不在允许前缀/);
     await assert.rejects(() => proxy.forward({ service: 'sample-echo', method: 'POST', requestPath: '/v1/ping' }), /不允许方法/);
+
+    // Hardened SSRF / backslash / control-char / prefix-sibling / redirect / symlink containment checks
+    proxy.registerService('no-slash-prefix', {
+      baseUrl: 'https://api.example.test',
+      secretFile: 'sample.token',
+      allowedPathPrefix: '/v1',
+      allowedMethods: ['GET'],
+    });
+    await assert.rejects(() => proxy.forward({ service: 'sample-echo', method: 'GET', requestPath: '/\\evil.example/v1/ping' }), /非法/);
+    await assert.rejects(() => proxy.forward({ service: 'sample-echo', method: 'GET', requestPath: '/v1/.\t./admin' }), /非法/);
+    await assert.rejects(() => proxy.forward({ service: 'no-slash-prefix', method: 'GET', requestPath: '/v1-admin/ping' }), /不在允许前缀/);
+    assert.equal((await proxy.forward({ service: 'no-slash-prefix', method: 'GET', requestPath: '/v1' })).status, 200);
+    assert.equal((await proxy.forward({ service: 'no-slash-prefix', method: 'GET', requestPath: '/v1/items' })).status, 200);
+
+    // Symlink escaping secretsDir must be rejected via fs.realpath
+    const outsideDir = await fs.mkdtemp(path.join(os.tmpdir(), 'codeck-outside-secret-'));
+    try {
+      const outsideFile = path.join(outsideDir, 'stolen.token');
+      await fs.writeFile(outsideFile, 'outside-secret', { mode: 0o600 });
+      await fs.symlink(outsideFile, path.join(dir, 'link.token'));
+      proxy.registerService('symlink-svc', {
+        baseUrl: 'https://api.example.test',
+        secretFile: 'link.token',
+        allowedPathPrefix: '/v1/',
+        allowedMethods: ['GET'],
+      });
+      await assert.rejects(() => proxy.forward({ service: 'symlink-svc', method: 'GET', requestPath: '/v1/ping' }), /越界/);
+    } finally {
+      await fs.rm(outsideDir, { recursive: true, force: true });
+    }
+
+    // Redirects must be disabled with redirect: 'error'
+    const redirectInits = [];
+    const redirectProxy = createCredentialProxy({
+      secretsDir: dir,
+      fetchImpl: async (_url, init) => {
+        redirectInits.push(init);
+        return { ok: true, status: 200, text: async () => 'ok' };
+      },
+    });
+    redirectProxy.registerService('sample-echo', {
+      baseUrl: 'https://api.example.test',
+      secretFile: 'sample.token',
+      allowedPathPrefix: '/v1/',
+      allowedMethods: ['GET'],
+    });
+    await redirectProxy.forward({ service: 'sample-echo', method: 'GET', requestPath: '/v1/ping' });
+    assert.equal(redirectInits[0].redirect, 'error');
   } finally {
     runtime.close();
+    store.close();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('OutboxDispatcher delivers urgent/notify FIFO despite >=100 digest backlog and serializes concurrent compileDigest', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'codeck-outbox-fifo-'));
+  const store = new AlwaysOnStore(':memory:');
+  try {
+    const memory = createMemoryStore({ directory: dir });
+    const sent = [];
+    let publishCalls = 0;
+    const dispatcher = createOutboxDispatcher({
+      store,
+      memory,
+      deliverTelegram: async msg => { sent.push(msg); },
+      publishDigestPage: async ({ title, items }) => {
+        publishCalls += 1;
+        await new Promise(resolve => setTimeout(resolve, 25));
+        return { url: `/pages/digest-${publishCalls}-${items.length}-${title.length}` };
+      },
+      now: () => 500_000,
+    });
+
+    // Enqueue older urgent items BEFORE 120 newer digest rows
+    store.enqueueOutbox({ scopeKey: 'butler', priority: 'urgent', channel: 'telegram', title: '紧急1', contentMd: 'A', deliverAfter: 1000, now: 1000 });
+    store.enqueueOutbox({ scopeKey: 'butler', priority: 'urgent', channel: 'telegram', title: '紧急2', contentMd: 'B', deliverAfter: 2000, now: 2000 });
+    for (let i = 0; i < 120; i++) {
+      store.enqueueOutbox({ scopeKey: 'butler', priority: 'digest', channel: 'web', title: `进展${i}`, contentMd: `body ${i}`, deliverAfter: 3000 + i, now: 3000 + i });
+    }
+
+    const res = await dispatcher.tick();
+    assert.equal(res.delivered, 2);
+    assert.deepEqual(sent.map(s => s.title), ['紧急1', '紧急2'], 'urgent items must be delivered FIFO without starvation by newer digest rows');
+
+    const [d1, d2] = await Promise.all([
+      dispatcher.compileDigest({ title: '并发日报' }),
+      dispatcher.compileDigest({ title: '并发日报' }),
+    ]);
+    assert.equal(publishCalls, 1, 'concurrent compileDigest calls must run single-flight');
+    assert.equal(d1.count, 120);
+    assert.equal(d2.pageUrl, d1.pageUrl);
+  } finally {
     store.close();
     await fs.rm(dir, { recursive: true, force: true });
   }

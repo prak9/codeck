@@ -125,9 +125,19 @@ export function renderMarkdownDocument({
   md.renderer.rules.image = (tokens, idx, options, env, self) => {
     const token = tokens[idx];
     const src = token.attrGet('src') || '';
-    if (Object.hasOwn(safeImages, src)) {
-      token.attrSet('src', safeImages[src]);
+    let matched = Object.hasOwn(safeImages, src) ? safeImages[src] : null;
+    if (!matched) {
+      for (const decoder of [decodeURI, decodeURIComponent]) {
+        try {
+          const decoded = decoder(src);
+          if (decoded !== src && Object.hasOwn(safeImages, decoded)) {
+            matched = safeImages[decoded];
+            break;
+          }
+        } catch {}
+      }
     }
+    if (matched) token.attrSet('src', matched);
     return defaultImage(tokens, idx, options, env, self);
   };
 
