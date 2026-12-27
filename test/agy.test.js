@@ -464,3 +464,87 @@ test('AGY history extracts field-3 user prompt items and computes accurate turn 
     await fs.rm(root, { recursive: true, force: true });
   }
 });
+
+test('AgyAgentBackend reuses SQLite handle & PRAGMA data_version cache, invalidates on WAL write/inode replace, and evicts LRU/on close', async () => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const { AgyAgentBackend } = await import('../src/agy-agent-backend.js');
+  const { AgentRegistry } = await import('../src/agent-connection.js');
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'codeck-agy-cache-'));
+  const idA = 'aaaaaaaa-1111-4111-8111-111111111111';
+  const idB = 'bbbbbbbb-2222-4222-8222-222222222222';
+  const idC = 'cccccccc-3333-4333-8333-333333333333';
+  const varint = (n) => {
+    const out = [];
+    let v = n;
+    do { let b = v & 0x7f; v = Math.floor(v / 128); if (v > 0) b |= 0x80; out.push(b); } while (v > 0);
+    return Buffer.from(out);
+  };
+  const lenDelim = (field, buf) => Buffer.concat([varint((field << 3) | 2), varint(buf.length), buf]);
+  const userStep = (text) => lenDelim(19, lenDelim(2, Buffer.from(text, 'utf8')));
+  const replyStep = (text) => lenDelim(20, lenDelim(1, Buffer.from(text, 'utf8')));
+  const createDb = (file, rows) => {
+    const db = new DatabaseSync(file);
+    try {
+      db.exec('PRAGMA journal_mode=WAL; CREATE TABLE steps(idx INTEGER PRIMARY KEY,step_type INTEGER,step_format INTEGER,step_payload BLOB)');
+      const stmt = db.prepare('INSERT INTO steps VALUES(?,?,0,?)');
+      for (const [idx, type, payload] of rows) stmt.run(idx, type, payload);
+    } finally { db.close(); }
+  };
+
+  const backend = new AgyAgentBackend(root, { maxHandles: 2, idleTtlMs: 60_000 });
+  let decorateCalls = 0;
+  const registry = new AgentRegistry({ agy: backend }, {
+    decorateTranscript: (value) => { decorateCalls += 1; return { ...value, decorated: true }; },
+  });
+  try {
+    const fileA = path.join(root, `${idA}.db`);
+    createDb(fileA, [[0, 14, userStep('hello')], [1, 15, replyStep('world')]]);
+
+    // 1. Repeated unchanged openThread hits both backend cache and AgentRegistry WeakMap memoization
+    const first = await registry.openThread('agy', idA, { turnLimit: 10 });
+    const second = await registry.openThread('agy', idA, { turnLimit: 10 });
+    assert.equal(first, second, 'unchanged AGY thread must hit cached response & skip re-decorating');
+    assert.equal(decorateCalls, 1);
+    assert.equal(backend.handles.size, 1);
+
+    // 2. External live (uncheckpointed) WAL write invalidates PRAGMA data_version cache immediately
+    const writer = new DatabaseSync(fileA);
+    try {
+      writer.prepare('INSERT INTO steps VALUES(?,?,0,?)').run(2, 14, userStep('second turn'));
+      writer.prepare('INSERT INTO steps VALUES(?,?,0,?)').run(3, 15, replyStep('second reply'));
+      const liveWal = await registry.openThread('agy', idA, { turnLimit: 10 });
+      assert.equal(liveWal.thread.turns.length, 2);
+      assert.equal(liveWal.thread.turns[1].items[1].text, 'second reply');
+      assert.equal(decorateCalls, 2);
+      // Subsequent read without new WAL writes hits cache again
+      const liveWalCached = await registry.openThread('agy', idA, { turnLimit: 10 });
+      assert.equal(liveWalCached, liveWal);
+      assert.equal(decorateCalls, 2);
+    } finally { writer.close(); }
+
+    // 3. Replacing DB file atomically (new inode, removing stale WAL/SHM sidecars) reopens handle and serves fresh content
+    const replacement = path.join(root, `${idA}.new.db`);
+    createDb(replacement, [[0, 14, userStep('replaced')], [1, 15, replyStep('fresh')]]);
+    await fs.rm(`${fileA}-wal`, { force: true });
+    await fs.rm(`${fileA}-shm`, { force: true });
+    await fs.rename(replacement, fileA);
+    const fourth = await registry.openThread('agy', idA, { turnLimit: 10 });
+    assert.equal(fourth.thread.turns.length, 1);
+    assert.equal(fourth.thread.turns[0].items[0].content[0].text, 'replaced');
+
+    // 4. LRU handle cap (maxHandles=2) evicts oldest DB handle cleanly
+    createDb(path.join(root, `${idB}.db`), [[0, 14, userStep('b')]]);
+    createDb(path.join(root, `${idC}.db`), [[0, 14, userStep('c')]]);
+    backend.openThread(idB);
+    backend.openThread(idC);
+    assert.equal(backend.handles.size, 2);
+    assert.equal(backend.handles.has(idA), false);
+
+    // 5. close() releases all cached SQLite handles
+    backend.close();
+    assert.equal(backend.handles.size, 0);
+  } finally {
+    backend.close();
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});

@@ -307,6 +307,7 @@ export class AgentRegistry extends EventEmitter {
     this.dismissTmuxCommand = dismissTmuxCommand;
     this.interruptTmuxSession = interruptTmuxSession;
     this.decorateTranscript = decorateTranscript;
+    this.decoratedOpenThreads = new WeakMap();
     for (const [provider, backend] of this.backends) {
       backend.on('notification', (message) => this.emit('notification', { provider, ...this.decorateTranscript(message) }));
       backend.on('serverRequest', (message) => this.emit('serverRequest', { provider, ...message }));
@@ -343,7 +344,15 @@ export class AgentRegistry extends EventEmitter {
     return { ...(result || {}), data: tmuxThreads(provider, sessions, result?.data) };
   }
   async openThread(provider, threadId, options) {
-    return this.decorateTranscript(await this.backend(provider).openThread(threadId, options));
+    const result = await this.backend(provider).openThread(threadId, options);
+    if (result && typeof result === 'object') {
+      const cached = this.decoratedOpenThreads.get(result);
+      if (cached) return cached;
+      const decorated = this.decorateTranscript(result);
+      this.decoratedOpenThreads.set(result, decorated);
+      return decorated;
+    }
+    return this.decorateTranscript(result);
   }
   async readLatestAgentOutput(provider, threadId) {
     const backend = this.backend(provider);

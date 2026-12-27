@@ -957,34 +957,73 @@ function codexRolloutIsSubagent(file, id) {
   }
 }
 
-function agyPresenceId(pid, procRoot, home) {
+function resolveAgyPresenceRoot(home) {
+  try { return fs.realpathSync.native(path.join(home, '.gemini/antigravity-cli/presence')); }
+  catch { return null; }
+}
+
+function agyPresenceObservation(pid, procRoot, home, { locksRoot = undefined, cachedHint = null } = {}) {
+  const locks = locksRoot !== undefined ? locksRoot : resolveAgyPresenceRoot(home);
+  if (!locks) return { id: null, fdHint: null };
   const directory = path.join(procRoot, String(pid), 'fd');
-  let locks, entries;
-  try {
-    locks = fs.realpathSync.native(path.join(home, '.gemini/antigravity-cli/presence'));
-    entries = fs.readdirSync(directory);
-  } catch { return null; }
-  const ids = new Set();
+  if (cachedHint?.kind === 'agy' && cachedHint.fd && cachedHint.id) {
+    try {
+      const target = fs.readlinkSync(path.join(directory, cachedHint.fd));
+      if (path.dirname(target) === locks) {
+        const match = path.basename(target).match(new RegExp(`^(${UUID})\\.lock$`, 'i'));
+        if (match && match[1] === cachedHint.id) return { id: match[1], fdHint: cachedHint };
+      }
+    } catch { /* Cached presence FD was closed or replaced; fall back to full scan. */ }
+  }
+  let entries;
+  try { entries = fs.readdirSync(directory); }
+  catch { return { id: null, fdHint: null }; }
+  const ids = new Map();
   for (const entry of entries) {
     let target;
     try { target = fs.readlinkSync(path.join(directory, entry)); } catch { continue; }
     if (path.dirname(target) !== locks) continue;
     const match = path.basename(target).match(new RegExp(`^(${UUID})\\.lock$`, 'i'));
-    if (match) ids.add(match[1]);
+    if (match && !ids.has(match[1])) ids.set(match[1], entry);
   }
-  return ids.size === 1 ? [...ids][0] : null;
+  if (ids.size !== 1) return { id: null, fdHint: null };
+  const [[id, fd]] = ids;
+  return { id, fdHint: { kind: 'agy', fd, id } };
 }
 
-export function findCodexOpenSessionId(processes, codexHome, { procRoot = '/proc' } = {}) {
-  if (!processes?.length || !codexHome) return null;
-  let locksRoot;
-  let sessionsRoot;
+function resolveCodexOpenSessionRoots(codexHome) {
+  if (!codexHome) return null;
   try {
-    locksRoot = fs.realpathSync.native(path.join(codexHome, 'thread-writer-locks'));
-    sessionsRoot = fs.realpathSync.native(path.join(codexHome, 'sessions'));
+    return {
+      locksRoot: fs.realpathSync.native(path.join(codexHome, 'thread-writer-locks')),
+      sessionsRoot: fs.realpathSync.native(path.join(codexHome, 'sessions')),
+    };
   } catch { return null; }
+}
 
-  const lockIds = new Set();
+function codexOpenSessionObservation(processes, codexHome, { procRoot = '/proc', roots = undefined, cachedHint = null } = {}) {
+  if (!processes?.length || !codexHome) return { id: null, fdHint: null };
+  const resolvedRoots = roots !== undefined ? roots : resolveCodexOpenSessionRoots(codexHome);
+  if (!resolvedRoots) return { id: null, fdHint: null };
+  const { locksRoot, sessionsRoot } = resolvedRoots;
+
+  if (cachedHint?.kind === 'codex') {
+    const lockProc = processes.find((p) => p.pid === cachedHint.lockPid && p.startTicks === cachedHint.lockStartTicks);
+    const rolloutProc = processes.find((p) => p.pid === cachedHint.rolloutPid && p.startTicks === cachedHint.rolloutStartTicks);
+    if (lockProc && rolloutProc) {
+      try {
+        const lockLink = fs.readlinkSync(path.join(procRoot, String(lockProc.pid), 'fd', cachedHint.lockFd));
+        const rolloutLink = fs.readlinkSync(path.join(procRoot, String(rolloutProc.pid), 'fd', cachedHint.rolloutFd));
+        if (lockLink === cachedHint.lockLink
+          && rolloutLink === cachedHint.rolloutLink
+          && !codexRolloutIsSubagent(cachedHint.rolloutTarget, cachedHint.id)) {
+          return { id: cachedHint.id, fdHint: cachedHint };
+        }
+      } catch { /* Cached FD closed or reassigned; fall back to full scan. */ }
+    }
+  }
+
+  const lockIds = new Map();
   const rollouts = new Map();
   for (const process of processes) {
     const fdRoot = path.join(procRoot, String(process.pid), 'fd');
@@ -992,9 +1031,10 @@ export function findCodexOpenSessionId(processes, codexHome, { procRoot = '/proc
     try { descriptors = fs.readdirSync(fdRoot); }
     catch { continue; }
     for (const descriptor of descriptors) {
+      let link;
       let target;
       try {
-        const link = fs.readlinkSync(path.join(fdRoot, descriptor));
+        link = fs.readlinkSync(path.join(fdRoot, descriptor));
         if (/^(?:pipe|socket):\[|^anon_inode:/.test(link)) continue;
         target = fs.realpathSync.native(path.isAbsolute(link) ? link : path.resolve(fdRoot, link));
       } catch { continue; }
@@ -1003,11 +1043,15 @@ export function findCodexOpenSessionId(processes, codexHome, { procRoot = '/proc
       const lockMatch = lockParts?.length === 1
         ? lockParts[0].match(new RegExp(`^(${UUID})\\.lock$`, 'i'))
         : null;
-      if (lockMatch) lockIds.add(lockMatch[1]);
+      if (lockMatch && !lockIds.has(lockMatch[1])) {
+        lockIds.set(lockMatch[1], { pid: process.pid, startTicks: process.startTicks, fd: descriptor, link });
+      }
 
       if (!pathPartsWithin(sessionsRoot, target)) continue;
       const rollout = parseRolloutFilename(target);
-      if (rollout) rollouts.set(rollout.id, target);
+      if (rollout) {
+        rollouts.set(rollout.id, { target, pid: process.pid, startTicks: process.startTicks, fd: descriptor, link });
+      }
     }
   }
 
@@ -1016,10 +1060,33 @@ export function findCodexOpenSessionId(processes, codexHome, { procRoot = '/proc
   // while the original `codex resume <id>` argument necessarily stays unchanged.
   // Parallel subagents share the CLI process and own their own pairs. Only exclude
   // roles confirmed by metadata; unknown headers and multiple roots stay ambiguous.
-  const ids = [...lockIds].filter((id) => (
-    rollouts.has(id) && !codexRolloutIsSubagent(rollouts.get(id), id)
+  const ids = [...lockIds.keys()].filter((id) => (
+    rollouts.has(id) && !codexRolloutIsSubagent(rollouts.get(id).target, id)
   ));
-  return ids.length === 1 ? ids[0] : null;
+  if (ids.length !== 1) return { id: null, fdHint: null };
+  const id = ids[0];
+  const lockInfo = lockIds.get(id);
+  const rolloutInfo = rollouts.get(id);
+  return {
+    id,
+    fdHint: {
+      kind: 'codex',
+      id,
+      lockPid: lockInfo.pid,
+      lockStartTicks: lockInfo.startTicks,
+      lockFd: lockInfo.fd,
+      lockLink: lockInfo.link,
+      rolloutPid: rolloutInfo.pid,
+      rolloutStartTicks: rolloutInfo.startTicks,
+      rolloutFd: rolloutInfo.fd,
+      rolloutLink: rolloutInfo.link,
+      rolloutTarget: rolloutInfo.target,
+    },
+  };
+}
+
+export function findCodexOpenSessionId(processes, codexHome, { procRoot = '/proc' } = {}) {
+  return codexOpenSessionObservation(processes, codexHome, { procRoot }).id;
 }
 
 function qoderTranscriptMatches(file, id, cwd) {
@@ -1049,24 +1116,45 @@ function qoderTranscriptMatches(file, id, cwd) {
   finally { if (descriptor !== undefined) fs.closeSync(descriptor); }
 }
 
-export function findQoderOpenSessionId(processes, qoderHome, cwd, { procRoot = '/proc' } = {}) {
-  if (!processes?.length || !qoderHome || !cwd) return null;
+function resolveQoderOpenSessionRoots(qoderHome) {
+  if (!qoderHome) return null;
   let projectsRoot;
   let sessionLogsRoot = null;
   try { projectsRoot = fs.realpathSync(path.join(qoderHome, 'projects')); }
   catch { return null; }
   try { sessionLogsRoot = fs.realpathSync(path.join(qoderHome, 'logs', 'sessions')); }
   catch { /* Older Qoder versions may open the project transcript directly. */ }
-  const ids = new Set();
+  return { projectsRoot, sessionLogsRoot };
+}
+
+function qoderOpenSessionObservation(processes, qoderHome, cwd, { procRoot = '/proc', roots = undefined, cachedHint = null } = {}) {
+  if (!processes?.length || !qoderHome || !cwd) return { id: null, fdHint: null };
+  const resolvedRoots = roots !== undefined ? roots : resolveQoderOpenSessionRoots(qoderHome);
+  if (!resolvedRoots) return { id: null, fdHint: null };
+  const { projectsRoot, sessionLogsRoot } = resolvedRoots;
+
+  if (cachedHint?.kind === 'qodercli' && cachedHint.cwd === cwd) {
+    const proc = processes.find((p) => p.pid === cachedHint.pid && p.startTicks === cachedHint.startTicks);
+    if (proc) {
+      try {
+        const link = fs.readlinkSync(path.join(procRoot, String(proc.pid), 'fd', cachedHint.fd));
+        if (link === cachedHint.link) return { id: cachedHint.id, fdHint: cachedHint };
+      } catch { /* Cached FD closed or replaced; fall back to full scan. */ }
+    }
+  }
+
+  const ids = new Map();
   for (const process of processes) {
     const fdRoot = path.join(procRoot, String(process.pid), 'fd');
     let descriptors;
     try { descriptors = fs.readdirSync(fdRoot); }
     catch { continue; }
     for (const descriptor of descriptors) {
+      let link;
       let target;
       try {
-        const link = fs.readlinkSync(path.join(fdRoot, descriptor));
+        link = fs.readlinkSync(path.join(fdRoot, descriptor));
+        if (/^(?:pipe|socket):\[|^anon_inode:/.test(link)) continue;
         target = fs.realpathSync(path.isAbsolute(link) ? link : path.resolve(fdRoot, link));
       } catch { continue; }
       const projectParts = pathPartsWithin(projectsRoot, target);
@@ -1094,10 +1182,16 @@ export function findQoderOpenSessionId(processes, qoderHome, cwd, { procRoot = '
       }
 
       if (!qoderTranscriptMatches(transcript, id, cwd)) continue;
-      ids.add(id);
+      if (!ids.has(id)) ids.set(id, { pid: process.pid, startTicks: process.startTicks, fd: descriptor, link });
     }
   }
-  return ids.size === 1 ? [...ids][0] : null;
+  if (ids.size !== 1) return { id: null, fdHint: null };
+  const [[id, info]] = ids;
+  return { id, fdHint: { kind: 'qodercli', id, cwd, ...info } };
+}
+
+export function findQoderOpenSessionId(processes, qoderHome, cwd, { procRoot = '/proc' } = {}) {
+  return qoderOpenSessionObservation(processes, qoderHome, cwd, { procRoot }).id;
 }
 
 function readRuntimeSession(processes, configHome) {
@@ -1162,6 +1256,10 @@ export async function detectPaneAgents(panes, env = process.env, options = {}) {
     }
   }
 
+  let agyPresenceRoot;
+  let codexOpenRoots;
+  let qoderOpenRoots;
+
   for (const pane of panes) {
     const tree = trees.get(pane.session) || [];
     const agentProcess = tree.find((item) => agentKindFromCommand(item.command));
@@ -1177,12 +1275,38 @@ export async function detectPaneAgents(panes, env = process.env, options = {}) {
     const explicitId = kind === 'claude' || kind === 'qodercli'
       ? parseResumedSessionId(agentProcess.command)
       : null;
-    const openSessionId = kind === 'agy' ? agyPresenceId(agentProcess.pid, procRoot, env.HOME || os.homedir())
-      : kind === 'codex'
-      ? findCodexOpenSessionId(tree, codexHome, { procRoot })
-      : kind === 'qodercli' && !registered?.id && !explicitId
-        ? findQoderOpenSessionId(tree, qoderHome, registered?.cwd || cwd, { procRoot })
-        : null;
+    const cached = identityCache?.get(pane.session);
+    const canUseFdHint = !options.refreshIdentityCache
+      && Boolean(cached && cached.expiresAt > now && cached.pid === agentProcess.pid && cached.startTicks === agentProcess.startTicks);
+    let openSessionId = null;
+    let fdHint = null;
+    if (kind === 'agy') {
+      if (agyPresenceRoot === undefined) agyPresenceRoot = resolveAgyPresenceRoot(env.HOME || os.homedir());
+      const obs = agyPresenceObservation(agentProcess.pid, procRoot, env.HOME || os.homedir(), {
+        locksRoot: agyPresenceRoot,
+        cachedHint: canUseFdHint && cached.fdHint?.kind === 'agy' ? cached.fdHint : null,
+      });
+      openSessionId = obs.id;
+      fdHint = obs.fdHint;
+    } else if (kind === 'codex') {
+      if (codexOpenRoots === undefined) codexOpenRoots = resolveCodexOpenSessionRoots(codexHome);
+      const obs = codexOpenSessionObservation(tree, codexHome, {
+        procRoot,
+        roots: codexOpenRoots,
+        cachedHint: canUseFdHint && cached.fdHint?.kind === 'codex' ? cached.fdHint : null,
+      });
+      openSessionId = obs.id;
+      fdHint = obs.fdHint;
+    } else if (kind === 'qodercli' && !registered?.id && !explicitId) {
+      if (qoderOpenRoots === undefined) qoderOpenRoots = resolveQoderOpenSessionRoots(qoderHome);
+      const obs = qoderOpenSessionObservation(tree, qoderHome, registered?.cwd || cwd, {
+        procRoot,
+        roots: qoderOpenRoots,
+        cachedHint: canUseFdHint && cached.fdHint?.kind === 'qodercli' ? cached.fdHint : null,
+      });
+      openSessionId = obs.id;
+      fdHint = obs.fdHint;
+    }
     const providerIdentity = registered
       ? ['registry', registered.pid, registered.id, registered.cwd]
       : explicitId
@@ -1191,20 +1315,20 @@ export async function detectPaneAgents(panes, env = process.env, options = {}) {
     const fingerprint = agentIdentityFingerprint(
       pane, agentProcess, cwd, configSignature, providerIdentity,
     );
-    const cached = identityCache?.get(pane.session);
     const visiblePrompt = kind === 'codex' ? latestCodexPrompt(paneOutputs?.get(pane.session)) : null;
     const promptChanged = Boolean(cached && visiblePrompt && visiblePrompt !== cached.prompt);
     if (!options.refreshIdentityCache
       && !promptChanged
       && cached?.fingerprint === fingerprint
       && cached.expiresAt > now) {
+      if (fdHint) cached.fdHint = fdHint;
       agents.set(pane.session, { ...cached.agent });
       continue;
     }
     identityCache?.delete(pane.session);
     detections.set(pane.session, {
       pane, tree, process: agentProcess, kind, cwd, fingerprint, visiblePrompt, promptChanged,
-      registered, explicitId, openSessionId,
+      registered, explicitId, openSessionId, fdHint,
       identityAuditDelay: cached ? identityCacheTtlMs : null,
     });
   }
@@ -1239,7 +1363,7 @@ export async function detectPaneAgents(panes, env = process.env, options = {}) {
   for (const agent of agents.values()) if (agent?.kind === 'codex' && agent.id) claimedCodexIds.add(agent.id);
   for (const {
     pane, process, kind, cwd, fingerprint, visiblePrompt, promptChanged,
-    registered, explicitId: providerExplicitId, openSessionId, identityAuditDelay,
+    registered, explicitId: providerExplicitId, openSessionId, fdHint, identityAuditDelay,
   } of detections.values()) {
     const runtime = {
       startedAt: registered?.startedAt || process.startedAt,
@@ -1347,6 +1471,9 @@ export async function detectPaneAgents(panes, env = process.env, options = {}) {
     if (identityCache && identityCacheTtlMs > 0 && agent.id && cacheable) {
       identityCache.set(pane.session, {
         fingerprint,
+        pid: process.pid,
+        startTicks: process.startTicks,
+        fdHint,
         expiresAt: now + identityAuditDelay,
         agent: { ...agent },
         prompt: cachePrompt,

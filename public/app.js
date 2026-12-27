@@ -148,6 +148,8 @@ const state = {
   sessionFeedSocket: null,
   sessionFeedGeneration: 0,
   sessionFeedReconnectTimer: null,
+  sessionFeedReconnectDelay: 2_000,
+  sessionFeedRateLimitedUntil: 0,
   sessionFeedReady: false,
   sessionFeedRequests: new Map(),
   nextSessionFeedRequestId: 1,
@@ -1046,6 +1048,7 @@ function applySessionSnapshot(data, previousActiveSession = state.sessionByName.
   );
   state.canManage = data.capabilities?.canManage !== false;
   workstationOwnerToken = state.canManage ? state.token : '';
+  state.sessionFeedRateLimitedUntil = 0;
   state.canWrite = data.capabilities?.canWrite ?? state.canManage;
   state.canSwitchSession = data.capabilities?.canSwitchSession === true;
   state.terminalSubmitSupported = data.capabilities?.terminalSubmit === true;
@@ -1062,25 +1065,89 @@ function applySessionSnapshot(data, previousActiveSession = state.sessionByName.
   return activeGridChanged;
 }
 
-function scheduleSessionFeedReconnect() {
+function rateLimitRetryDelayMs(response, fallbackMs = 60_000) {
+  const raw = Number(response?.headers?.get?.('retry-after'));
+  const seconds = Number.isFinite(raw) && raw > 0 ? raw : fallbackMs / 1_000;
+  return Math.max(5_000, Math.min(300_000, Math.ceil(seconds * 1_000)));
+}
+
+function invalidateAuthToken(message = '访问令牌已失效，请重新输入访问令牌') {
+  const failedToken = state.token;
+  try {
+    sessionStorage.removeItem('codeck-share-token');
+    if (!state.openedShareLink || localStorage.getItem('codeck-token') === failedToken) {
+      localStorage.removeItem('codeck-token');
+    }
+  } catch {}
+  state.token = '';
+  workstationOwnerToken = '';
+  state.openedShareLink = false;
+  state.connectionId += 1;
+  state.cancelTerminalRecovery?.();
+  state.cancelTerminalRecovery = null;
+  const terminalSocket = state.socket;
+  state.socket = null;
+  terminalSocket?.close();
+  state.terminalInputReady = false;
+  state.sessionFeedGeneration += 1;
+  state.cancelSessionFeedHeartbeat?.();
+  state.cancelSessionFeedHeartbeat = null;
+  clearTimeout(state.sessionFeedReconnectTimer);
+  state.sessionFeedReconnectTimer = null;
+  const feedSocket = state.sessionFeedSocket;
+  state.sessionFeedSocket = null;
+  state.sessionFeedReady = false;
+  state.sessionStreamHealthy = false;
+  state.sessionFeedReconnectDelay = 2_000;
+  state.sessionFeedRateLimitedUntil = 0;
+  feedSocket?.close();
+  rejectSessionFeedRequests(message);
+  syncAgentOutputCopyButtons();
+  syncTerminalProgressButton();
+  syncTerminalAccess();
+  showTerminalDisconnect(message);
+  $('#tokenError').textContent = message;
+  if (!$('#tokenDialog').open) $('#tokenDialog').showModal();
+}
+
+function scheduleSessionFeedReconnect(delayOverride = null) {
   if (!state.token || !state.canManage || state.sessionFeedReconnectTimer || document.hidden) return;
+  const remainingRateLimit = Math.max(0, (state.sessionFeedRateLimitedUntil || 0) - Date.now());
+  const delay = delayOverride != null
+    ? Math.max(delayOverride, remainingRateLimit)
+    : Math.max(state.sessionFeedReconnectDelay || 2_000, remainingRateLimit);
+  if (delayOverride == null && remainingRateLimit === 0) {
+    state.sessionFeedReconnectDelay = Math.min(30_000, Math.round(delay * 1.8));
+  }
   state.sessionFeedReconnectTimer = setTimeout(() => {
     state.sessionFeedReconnectTimer = null;
     connectSessionFeed();
-  }, 2_000);
+  }, delay);
 }
 
 function connectSessionFeed() {
   if (!state.token || !state.canManage || state.sessionFeedSocket?.readyState <= WebSocket.OPEN) return;
+  if (Date.now() < (state.sessionFeedRateLimitedUntil || 0)) {
+    scheduleSessionFeedReconnect(state.sessionFeedRateLimitedUntil - Date.now());
+    return;
+  }
   state.cancelSessionFeedHeartbeat?.();
   clearTimeout(state.sessionFeedReconnectTimer);
   state.sessionFeedReconnectTimer = null;
   const generation = ++state.sessionFeedGeneration;
+  const probedToken = state.token;
+  let opened = false;
   const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
   const socket = new WebSocket(`${protocol}//${location.host}/agent?streamVersion=2`, `codeck.${websocketProtocolToken(state.token)}`);
   state.sessionFeedSocket = socket;
   state.sessionFeedReady = false;
   syncTerminalProgressButton();
+  socket.addEventListener('open', () => {
+    if (generation !== state.sessionFeedGeneration) return;
+    opened = true;
+    state.sessionFeedReconnectDelay = 2_000;
+    state.sessionFeedRateLimitedUntil = 0;
+  });
   state.cancelSessionFeedHeartbeat = bindTerminalHeartbeat(socket, () => {
     if (generation !== state.sessionFeedGeneration || state.sessionFeedSocket !== socket) return;
     state.sessionFeedSocket = null;
@@ -1178,6 +1245,34 @@ function connectSessionFeed() {
     rejectSessionFeedRequests('Agent 连接已断开');
     syncAgentOutputCopyButtons();
     syncTerminalProgressButton();
+    if (!opened && state.token && state.token === probedToken) {
+      void (async () => {
+        try {
+          const probe = await fetch('/api/health', {
+            headers: { Authorization: `Bearer ${probedToken}` },
+            cache: 'no-store',
+          });
+          if (generation !== state.sessionFeedGeneration || state.token !== probedToken) return;
+          if (probe.status === 401 || probe.status === 403) {
+            invalidateAuthToken('访问令牌已失效，请重新输入访问令牌');
+            return;
+          }
+          if (probe.status === 429) {
+            const delayMs = rateLimitRetryDelayMs(probe);
+            state.sessionFeedRateLimitedUntil = Date.now() + delayMs;
+            showTerminalDisconnect('认证失败次数过多，请稍后再试');
+            scheduleSessionFeedReconnect(delayMs);
+            return;
+          }
+        } catch {
+          // Transient network/offline failure — continue with backed-off retry.
+        }
+        if (generation === state.sessionFeedGeneration && state.token === probedToken) {
+          scheduleSessionFeedReconnect();
+        }
+      })();
+      return;
+    }
     scheduleSessionFeedReconnect();
   });
   socket.addEventListener('error', () => {
@@ -1711,12 +1806,16 @@ async function connect(session, { recovery = false, recoveryAttempt = 0 } = {}) 
         });
         if (state.connectionId !== connectionId || state.socket !== socket || state.active !== session) return;
         if (probe.status === 401 || probe.status === 403) {
-          showTerminalDisconnect('访问令牌已失效，请重新输入访问令牌');
-          if (!$('#tokenDialog').open) $('#tokenDialog').showModal();
+          invalidateAuthToken('访问令牌已失效，请重新输入访问令牌');
           return;
         }
         if (probe.status === 429) {
+          const delayMs = rateLimitRetryDelayMs(probe);
+          state.sessionFeedRateLimitedUntil = Date.now() + delayMs;
+          clearTimeout(state.sessionFeedReconnectTimer);
+          state.sessionFeedReconnectTimer = null;
           showTerminalDisconnect('认证失败次数过多，请稍后再试');
+          scheduleSessionFeedReconnect(delayMs);
           return;
         }
       } catch {
@@ -2030,10 +2129,14 @@ $('#reconnectTerminalButton').addEventListener('click', () => {
   // Reconnect only on an explicit click: tmux attach can detach another client.
   // Never automatically replay a draft or take over again after a normal detach.
   $('#reconnectTerminalButton').disabled = true;
+  state.sessionFeedRateLimitedUntil = 0;
+  clearTimeout(state.sessionFeedReconnectTimer);
+  state.sessionFeedReconnectTimer = null;
   const socket = state.socket;
   state.socket = null;
   socket?.close();
   void connect(session);
+  if (state.canManage && state.token) connectSessionFeed();
 });
 
 $('#terminalProgressButton').addEventListener('click', askTerminalProgress);
@@ -2343,14 +2446,26 @@ $('#killButton').addEventListener('click', async () => {
 
 $('#tokenForm').addEventListener('submit', async (event) => {
   event.preventDefault();
-  state.token = $('#tokenInput').value.trim();
+  const candidate = $('#tokenInput').value.trim();
+  const previousToken = state.token;
+  state.token = candidate;
+  state.sessionFeedRateLimitedUntil = 0;
+  state.sessionFeedReconnectDelay = 2_000;
+  $('#tokenError').textContent = '';
   try {
     await refreshSessions();
     sessionStorage.removeItem('codeck-share-token');
     localStorage.setItem('codeck-token', state.token);
     state.openedShareLink = false;
     $('#tokenDialog').close();
-  } catch (error) { $('#tokenError').textContent = error.message === 'UNAUTHORIZED' ? '令牌不正确，请检查服务启动日志。' : error.message; }
+    if (state.active && state.sessionByName.has(state.active) && !state.socket) {
+      void connect(state.active);
+    }
+  } catch (error) {
+    if (error.message === 'UNAUTHORIZED') state.token = '';
+    else state.token = previousToken;
+    $('#tokenError').textContent = error.message === 'UNAUTHORIZED' ? '令牌不正确，请检查服务启动日志。' : error.message;
+  }
 });
 
 document.addEventListener('keydown', (event) => {
@@ -2793,12 +2908,22 @@ if (state.token) refreshSessions().then(() => {
   // A persisted token that the server no longer accepts has to go, or every reload
   // retries it and lands back on this dialog. Other failures — the server being down,
   // say — leave it alone so a working token isn't discarded over a blip.
-  if (error.message === 'UNAUTHORIZED') localStorage.removeItem('codeck-token');
+  if (error.message === 'UNAUTHORIZED') {
+    if (!state.openedShareLink || localStorage.getItem('codeck-token') === state.token) localStorage.removeItem('codeck-token');
+    sessionStorage.removeItem('codeck-share-token');
+    state.token = '';
+    workstationOwnerToken = '';
+    syncTerminalAccess();
+  }
   $('#tokenDialog').showModal();
 });
 else $('#tokenDialog').showModal();
 setInterval(() => {
-  if (state.token && (!state.canManage || !state.sessionStreamHealthy)) refreshSessions().catch(() => {});
+  if (state.token && Date.now() >= (state.sessionFeedRateLimitedUntil || 0) && (!state.canManage || !state.sessionStreamHealthy)) {
+    refreshSessions().catch((error) => {
+      if (error?.message === 'UNAUTHORIZED') invalidateAuthToken('访问令牌已失效，请重新输入访问令牌');
+    });
+  }
 }, SESSION_LIST_FALLBACK_MS);
 function terminalFontsChanged() {
   state.fontRevision += 1;
@@ -2820,7 +2945,7 @@ document.addEventListener('click', event => {
 
 bindHistorySearch({ token: () => state.token });
 
-workfilesPanel = bindWorkfiles({ button: document.getElementById('workfilesButton'), token: () => state.token, enabled: () => state.canManage, getTarget: () => state.sessions.find(item => item.name === state.active) });
+workfilesPanel = bindWorkfiles({ button: document.getElementById('workfilesButton'), token: () => state.token, enabled: () => Boolean(state.token) && state.canManage, getTarget: () => state.sessions.find(item => item.name === state.active) });
 workfilesPanel.sync();
 alwaysOnPanel = bindAlwaysOnPanel({
   button: document.getElementById('legacyStationButton'),

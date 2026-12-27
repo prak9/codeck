@@ -227,3 +227,109 @@ test('isolated HTTPS server resists malformed WS upgrade, honors webAuthEnabled 
   assert.equal(submitOk.status, 201);
   assert.equal(JSON.parse(submitOk.body).ok, true);
 });
+
+test('CODECK_WEB_AUTH=1: pageAuth redirects only GET HTML navigations and returns 401 JSON for fetches and mutations', { timeout: 20_000 }, async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'codeck-web-auth-e2e-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const reservation = net.createServer().listen(0, '127.0.0.1');
+  await once(reservation, 'listening');
+  const port = reservation.address().port;
+  await new Promise(resolve => reservation.close(resolve));
+
+  const ownerToken = 'web-auth-owner-token-67890';
+  const child = spawn(process.execPath, ['src/server.js'], {
+    cwd: new URL('..', import.meta.url),
+    env: {
+      ...process.env,
+      HOST: '127.0.0.1',
+      PORT: String(port),
+      CODECK_TOKEN: ownerToken,
+      CODECK_WEB_AUTH: '1',
+      CODECK_DATA_DIR: dir,
+      CODECK_TLS_CERT: '',
+      CODECK_TLS_KEY: '',
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  t.after(async () => {
+    if (child.exitCode === null && child.signalCode === null) {
+      const exited = once(child, 'exit');
+      child.kill();
+      await exited;
+    }
+  });
+
+  let output = '';
+  await new Promise((resolve, reject) => {
+    child.stdout.on('data', chunk => { output += chunk; if (output.includes('Codeck is running')) resolve(); });
+    child.stderr.on('data', chunk => { output += chunk; });
+    child.once('error', reject);
+    child.once('exit', code => reject(new Error(`Server exited ${code}: ${output}`)));
+  });
+
+  // 1. Browser HTML navigations (including /blackboards/:id/doc/* paths containing /data/ or .json) redirect to /login.html?next=...
+  for (const navPath of ['/blackboards', '/blackboards/demo/doc/docs/data/metrics.md', '/blackboards/demo/doc/docs/config.json']) {
+    const htmlNav = await httpsRequest(port, navPath, {
+      headers: { Accept: 'text/html,application/xhtml+xml', 'Sec-Fetch-Mode': 'navigate' },
+    });
+    assert.equal(htmlNav.status, 302, `${navPath} navigation must redirect to /login.html`);
+    assert.equal(htmlNav.headers.location, `/login.html?next=${encodeURIComponent(navPath)}`);
+  }
+
+  // 2. Non-navigation JSON data endpoints return 401 JSON (never 302 login HTML)
+  for (const dataPath of ['/blackboards/demo/data/tree', '/blackboards/demo/data/list', '/blackboards/demo/data/sessions', '/pages/demo/comments']) {
+    const res = await httpsRequest(port, dataPath, {
+      headers: { Accept: '*/*', 'Sec-Fetch-Mode': 'cors' },
+    });
+    assert.equal(res.status, 401, `${dataPath} must return 401 JSON without cookie`);
+    assert.match(res.headers['content-type'] || '', /application\/json/);
+    assert.ok(JSON.parse(res.body).error);
+  }
+
+  // 3. Mutating endpoints (notes, dispatch, review, collector submit, page feedback) return 401 JSON even if Accept includes text/html
+  const body = JSON.stringify({ text: 'draft note' });
+  for (const [method, endpoint] of [
+    ['POST', '/blackboards/demo/notes'],
+    ['DELETE', '/blackboards/demo/notes/n1'],
+    ['POST', '/blackboards/demo/dispatch'],
+    ['POST', '/blackboards/demo/review'],
+    ['POST', '/collectors/smoke/submit'],
+    ['POST', '/pages/demo/feedback'],
+  ]) {
+    const res = await httpsRequest(port, endpoint, {
+      method,
+      headers: {
+        Accept: 'text/html,application/json',
+        'Content-Type': 'application/json',
+        ...(method === 'POST' ? { 'Content-Length': String(Buffer.byteLength(body)) } : {}),
+      },
+      body: method === 'POST' ? body : null,
+    });
+    assert.equal(res.status, 401, `${method} ${endpoint} must return 401 JSON, never 302`);
+    assert.match(res.headers['content-type'] || '', /application\/json/);
+  }
+
+  // 4. Web login sets signed cookie that unlocks /blackboards
+  const loginBody = JSON.stringify({ token: ownerToken, next: '/blackboards' });
+  const login = await httpsRequest(port, '/api/web-login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Content-Length': String(Buffer.byteLength(loginBody)) },
+    body: loginBody,
+  });
+  assert.equal(login.status, 200);
+  const setCookie = (login.headers['set-cookie'] || []).find(v => v.startsWith(`${WEB_SESSION_COOKIE}=`));
+  assert.ok(setCookie, 'web-login must set signed web-session cookie');
+  const cookieHeader = setCookie.split(';')[0];
+  const authedBb = await httpsRequest(port, '/blackboards', {
+    headers: { Cookie: cookieHeader, Accept: 'text/html', 'Sec-Fetch-Mode': 'navigate' },
+  });
+  assert.equal(authedBb.status, 200);
+
+  // 5. Client-side fetch helpers reject redirects and non-JSON 200 responses
+  const bbSiteSrc = fs.readFileSync(new URL('../src/blackboard-site.js', import.meta.url), 'utf8');
+  const collectorSrc = fs.readFileSync(new URL('../src/always-on-feedback.js', import.meta.url), 'utf8');
+  assert.match(bbSiteSrc, /redirect:\s*'error'/, 'blackboard-site api() must pass redirect: error');
+  assert.match(bbSiteSrc, /if \(!isJson \|\| data === null\) throw new Error/, 'blackboard-site api() must reject non-JSON 200 HTML');
+  assert.match(collectorSrc, /redirect:\s*'error'/, 'collector submit fetch must pass redirect: error');
+});

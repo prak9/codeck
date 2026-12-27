@@ -304,10 +304,21 @@ function applyTheme(mode) {
 
 async function api(url, opts = {}) {
   const headers = { ...(opts.body ? { 'Content-Type': 'application/json' } : {}), ...(opts.method && opts.method !== 'GET' ? ACTION_HEADER : {}), ...(opts.headers || {}) };
-  const res = await fetch(url, { ...opts, headers, credentials: 'same-origin' });
+  let res;
+  try {
+    res = await fetch(url, { ...opts, headers, credentials: 'same-origin', redirect: 'error' });
+  } catch {
+    throw new Error('登录状态可能已失效或网络异常，请刷新页面重试');
+  }
   if (res.status === 204) return {};
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+  const contentType = res.headers.get('content-type') || '';
+  const isJson = contentType.toLowerCase().includes('application/json');
+  const data = isJson ? await res.json().catch(() => null) : null;
+  if (!res.ok) {
+    if (res.status === 401) throw new Error((data && data.error) || '登录已过期，请刷新页面重新登录');
+    throw new Error((data && data.error) || ('HTTP ' + res.status));
+  }
+  if (!isJson || data === null) throw new Error('登录状态可能已失效，请刷新页面重试');
   return data;
 }
 

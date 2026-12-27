@@ -1814,3 +1814,73 @@ test('readCodexPaneOutput targets exact tmux session (=prefix) and findClaudeSlu
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('AGY presence FD hint avoids rescanning /proc/pid/fd on warm hits, invalidates immediately on switch, and re-audits after TTL', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'codeck-agy-fd-hint-'));
+  const locks = path.join(root, '.gemini/antigravity-cli/presence');
+  const fdDir = path.join(root, '11', 'fd');
+  const firstId = '11111111-2222-4333-8444-555555555555';
+  const secondId = '22222222-3333-4444-8555-666666666666';
+  const identityCache = new Map();
+  const processTreeCache = new Map();
+  const originalReaddirSync = fs.readdirSync;
+  let fdDirReads = 0;
+  try {
+    fs.mkdirSync(locks, { recursive: true });
+    fs.mkdirSync(fdDir, { recursive: true });
+    writeProcProcess(root, { pid: 10, ppid: 1, command: '/bin/bash', children: [11], cwd: root });
+    writeProcProcess(root, { pid: 11, ppid: 10, command: '/home/x/.local/bin/agy --dangerously-skip-permissions', startTicks: 100, cwd: root });
+    fs.symlinkSync(path.join(locks, `${firstId}.lock`), path.join(fdDir, '7'));
+    fs.symlinkSync('/dev/null', path.join(fdDir, '8'));
+    fs.symlinkSync('/dev/null', path.join(fdDir, '9'));
+
+    fs.readdirSync = function countedReaddir(dir, ...args) {
+      if (String(dir) === fdDir) fdDirReads += 1;
+      return originalReaddirSync.call(this, dir, ...args);
+    };
+    const detect = (now, extra = {}) => detectPaneAgents(
+      [{ session: 'agy-work', pid: 10, paneId: '%7', currentCommand: 'agy' }],
+      { HOME: root },
+      {
+        procRoot: root, clockTicks: 100, now, uptimeMs: 100_000,
+        identityCache, identityCacheTtlMs: 5_000, processTreeCache,
+        ...extra,
+      },
+    );
+
+    // 1. Cold scan reads /proc/11/fd once and populates fdHint
+    assert.equal((await detect(1_000_000)).get('agy-work')?.id, firstId);
+    assert.equal(fdDirReads, 1);
+
+    // 2. Warm hit within TTL validates fd/7 via O(1) readlink without readdirSync on /proc/11/fd
+    fdDirReads = 0;
+    assert.equal((await detect(1_000_500)).get('agy-work')?.id, firstId);
+    assert.equal(fdDirReads, 0, 'warm hit must not re-enumerate /proc/pid/fd');
+
+    // 3. Switching conversation (closing fd/7 and opening fd/12) immediately falls back and detects secondId
+    fs.rmSync(path.join(fdDir, '7'));
+    fs.symlinkSync(path.join(locks, `${secondId}.lock`), path.join(fdDir, '12'));
+    assert.equal((await detect(1_001_000)).get('agy-work')?.id, secondId);
+    assert.equal(fdDirReads, 1, 'FD close/switch must immediately trigger full FD scan');
+
+    // 4. Reusing the exact cached FD number (fd/12) for a different UUID while a second lock exists MUST fall back to full scan (ambiguous -> null)
+    const thirdId = '33333333-4444-4555-8666-777777777777';
+    fs.rmSync(path.join(fdDir, '12'));
+    fs.symlinkSync(path.join(locks, `${thirdId}.lock`), path.join(fdDir, '12'));
+    fs.symlinkSync(path.join(locks, `${firstId}.lock`), path.join(fdDir, '13'));
+    fdDirReads = 0;
+    assert.equal((await detect(1_001_500)).get('agy-work')?.id, null);
+    assert.equal(fdDirReads, 1, 'reused FD pointing to a different UUID must verify ids.size === 1 via full scan');
+
+    // 5. After cleaning ambiguity and re-caching, TTL expiry still re-audits all FDs
+    fs.rmSync(path.join(fdDir, '13'));
+    assert.equal((await detect(1_002_000)).get('agy-work')?.id, thirdId);
+    fs.symlinkSync(path.join(locks, `${firstId}.lock`), path.join(fdDir, '14'));
+    fdDirReads = 0;
+    assert.equal((await detect(1_008_000)).get('agy-work')?.id, null);
+    assert.equal(fdDirReads, 1, 'expired TTL must re-audit all FDs');
+  } finally {
+    fs.readdirSync = originalReaddirSync;
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

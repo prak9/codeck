@@ -250,12 +250,28 @@ const contextHub = createContextHub({
 });
 mountContextRoutes(app, { contextHub, ownerOnly });
 mountWorkfiles(app, { store: workfiles, pages: pageStore, sessions: () => sessionSnapshots.get(), ownerOnly });
+function isHtmlPageNavigation(req) {
+  if (req.method !== 'GET') return false;
+  const pathname = String(req.originalUrl || req.path || '').split('?')[0];
+  if (/^\/blackboards\/[^/]+\/data(?:\/|$)/u.test(pathname) || /^\/pages\/[^/]+\/comments\/?$/u.test(pathname)) return false;
+  const secFetchMode = req.get('sec-fetch-mode');
+  if (secFetchMode) return secFetchMode === 'navigate' || secFetchMode === 'nested-navigate';
+  const accept = req.headers.accept || '';
+  return accept.includes('text/html') && !accept.includes('application/json');
+}
+
 const pageAuth = (req, res, next) => {
   if (req.headers.authorization) return authenticateApiRequest(req, res, () => ownerOnly(req, res, next));
   if (webAuthEnabled && requestHasWebSession(req)) return next();
   res.set('Cache-Control', 'no-store');
-  return webAuthEnabled ? res.redirect(`/login.html?next=${encodeURIComponent(req.originalUrl)}`)
-    : res.status(401).json({ error: '请使用主 Token 访问；浏览器登录需启用 CODECK_WEB_AUTH' });
+  if (webAuthEnabled && isHtmlPageNavigation(req)) {
+    return res.redirect(302, `/login.html?next=${encodeURIComponent(safeNextPath(req.originalUrl))}`);
+  }
+  return res.status(401).json({
+    error: webAuthEnabled
+      ? '登录已过期，请刷新页面重新登录'
+      : '请使用主 Token 访问；浏览器登录需启用 CODECK_WEB_AUTH',
+  });
 };
 const parseBrowserActionJson = (req, res, next) => (
   req.method === 'GET' || req.method === 'HEAD'

@@ -158,6 +158,7 @@ const state = {
   socketGeneration: 0,
   reconnectTimer: null,
   reconnectDelay: 1_000,
+  authRateLimitedUntil: 0,
   requests: new Map(),
   nextRequestId: 1,
   connected: false,
@@ -681,11 +682,53 @@ function resyncThreadStream(target) {
   }));
 }
 
+function rateLimitRetryDelayMs(response, fallbackMs = 60_000) {
+  const raw = Number(response?.headers?.get?.('retry-after'));
+  const seconds = Number.isFinite(raw) && raw > 0 ? raw : fallbackMs / 1_000;
+  return Math.max(5_000, Math.min(300_000, Math.ceil(seconds * 1_000)));
+}
+
+function invalidateAuthToken(message = '访问令牌已失效，请重新输入访问令牌') {
+  try { localStorage.removeItem('codeck-token'); } catch {}
+  state.token = '';
+  workstationOwnerToken = '';
+  state.sessionSnapshot = null;
+  state.connected = false;
+  state.sessionStreamResyncing = false;
+  state.threadStreamResyncing = false;
+  state.sessionStreamHealthy = false;
+  state.threadStreamHealthy = false;
+  state.socketGeneration += 1;
+  state.cancelHeartbeat?.();
+  state.cancelHeartbeat = null;
+  clearTimeout(state.reconnectTimer);
+  state.reconnectTimer = null;
+  state.reconnectDelay = 1_000;
+  state.authRateLimitedUntil = 0;
+  const socket = state.socket;
+  state.socket = null;
+  socket?.close();
+  rejectPendingRequests(message || '已退出当前访问令牌');
+  workstation?.sync();
+  alwaysOnPanel?.sync();
+  workfilesPanel?.sync();
+  if (message) setConnectionStatus('problem', message);
+  $('#tokenError').textContent = message;
+  if (!$('#tokenDialog').open) $('#tokenDialog').showModal();
+}
+
 function connectSocket() {
+  if (!state.token) return;
+  if (Date.now() < (state.authRateLimitedUntil || 0)) {
+    scheduleReconnect(state.authRateLimitedUntil - Date.now());
+    return;
+  }
   state.cancelHeartbeat?.();
   clearTimeout(state.reconnectTimer);
   state.reconnectTimer = null;
   const generation = ++state.socketGeneration;
+  const probedToken = state.token;
+  let opened = false;
   state.socket?.close();
   rejectPendingRequests('连接已重置');
   setConnectionStatus('busy', '正在连接');
@@ -698,6 +741,12 @@ function connectSocket() {
     connectSocket();
   }, { textFrames: true });
 
+  socket.addEventListener('open', () => {
+    if (generation !== state.socketGeneration) return;
+    opened = true;
+    state.reconnectDelay = 1_000;
+    state.authRateLimitedUntil = 0;
+  });
   socket.addEventListener('message', (event) => {
     if (generation !== state.socketGeneration) return;
     let message;
@@ -715,6 +764,34 @@ function connectSocket() {
     state.threadStreamHealthy = false;
     rejectPendingRequests('Agent 连接已断开');
     setConnectionStatus('problem', '连接已断开');
+    if (!opened && state.token && state.token === probedToken) {
+      void (async () => {
+        try {
+          const probe = await fetch('/api/health', {
+            headers: { Authorization: `Bearer ${probedToken}` },
+            cache: 'no-store',
+          });
+          if (generation !== state.socketGeneration || state.token !== probedToken) return;
+          if (probe.status === 401 || probe.status === 403) {
+            invalidateAuthToken('访问令牌已失效，请重新输入访问令牌');
+            return;
+          }
+          if (probe.status === 429) {
+            const delayMs = rateLimitRetryDelayMs(probe);
+            state.authRateLimitedUntil = Date.now() + delayMs;
+            setConnectionStatus('problem', '认证失败次数过多，请稍后再试');
+            scheduleReconnect(delayMs);
+            return;
+          }
+        } catch {
+          // Transient network/offline failure — fall through to backed-off reconnect.
+        }
+        if (generation === state.socketGeneration && state.token === probedToken) {
+          scheduleReconnect();
+        }
+      })();
+      return;
+    }
     scheduleReconnect();
   });
   socket.addEventListener('error', () => {
@@ -722,11 +799,19 @@ function connectSocket() {
   });
 }
 
-function scheduleReconnect() {
+function scheduleReconnect(delayOverride = null) {
   if (!state.token || state.reconnectTimer || document.visibilityState === 'hidden') return;
-  const delay = state.reconnectDelay;
-  state.reconnectDelay = Math.min(15_000, state.reconnectDelay * 1.8);
-  state.reconnectTimer = setTimeout(connectSocket, delay);
+  const remainingRateLimit = Math.max(0, (state.authRateLimitedUntil || 0) - Date.now());
+  const delay = delayOverride != null
+    ? Math.max(delayOverride, remainingRateLimit)
+    : Math.max(state.reconnectDelay, remainingRateLimit);
+  if (delayOverride == null && remainingRateLimit === 0) {
+    state.reconnectDelay = Math.min(15_000, state.reconnectDelay * 1.8);
+  }
+  state.reconnectTimer = setTimeout(() => {
+    state.reconnectTimer = null;
+    connectSocket();
+  }, delay);
 }
 
 function markRestartedDeliveries() {
@@ -4143,17 +4228,9 @@ $('#settingsForm').addEventListener('submit', (event) => {
   setLiveMessage('设置已保存。');
 });
 $('#forgetTokenButton').addEventListener('click', () => {
-  localStorage.removeItem('codeck-token');
-  state.token = '';
-  workstationOwnerToken = '';
-  workstation?.sync();
-  state.sessionSnapshot = null;
-  state.socketGeneration += 1;
-  state.socket?.close();
-  state.socket = null;
   $('#settingsDialog').close();
   $('#tokenInput').value = '';
-  $('#tokenDialog').showModal();
+  invalidateAuthToken('');
 });
 $('#tokenDialog').addEventListener('cancel', (event) => event.preventDefault());
 $('#tokenForm').addEventListener('submit', async (event) => {
@@ -4163,7 +4240,11 @@ $('#tokenForm').addEventListener('submit', async (event) => {
   try {
     state.sessionSnapshot = await validateOwnerToken(token);
     state.token = token;
+    state.authRateLimitedUntil = 0;
+    state.reconnectDelay = 1_000;
     workstation?.sync();
+    alwaysOnPanel?.sync();
+    workfilesPanel?.sync();
     localStorage.setItem('codeck-token', token);
     $('#tokenDialog').close();
     connectSocket();
@@ -4417,7 +4498,14 @@ if (state.token) {
     state.sessionSnapshot = snapshot;
     connectSocket();
   }).catch((error) => {
-    if (/令牌|owner/.test(error.message)) localStorage.removeItem('codeck-token');
+    if (/令牌|owner/.test(error.message)) {
+      localStorage.removeItem('codeck-token');
+      state.token = '';
+      workstationOwnerToken = '';
+      workstation?.sync();
+      alwaysOnPanel?.sync();
+      workfilesPanel?.sync();
+    }
     $('#tokenError').textContent = error.message;
     $('#tokenDialog').showModal();
   });
@@ -4450,7 +4538,12 @@ async function revealSourceTurn(target, turnId) {
   else setLiveMessage('已打开来源会话，原消息暂不可定位。');
 }
 
-workfilesPanel = bindWorkfiles({ button: document.getElementById('workfilesButton'), token: () => state.token, getTarget: currentWorkfilesTarget });
+workfilesPanel = bindWorkfiles({
+  button: document.getElementById('workfilesButton'),
+  token: () => state.token,
+  enabled: () => Boolean(state.token) && workstationOwnerToken === state.token,
+  getTarget: currentWorkfilesTarget,
+});
 workfilesPanel.sync();
 alwaysOnPanel = bindAlwaysOnPanel({
   button: document.getElementById('legacyStationButton'),
@@ -4461,7 +4554,7 @@ alwaysOnPanel = bindAlwaysOnPanel({
 alwaysOnPanel.sync();
 
 workstation = bindWorkstation({
-  host: $('.conversation-shell'), token: () => state.token, enabled: () => workstationOwnerToken === state.token,
+  host: $('.conversation-shell'), token: () => state.token, enabled: () => Boolean(state.token) && workstationOwnerToken === state.token,
   sessions: () => state.threads.map(thread => ({
     name: thread.tmux?.name,
     createdAt: thread.tmux?.createdAt,

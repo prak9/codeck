@@ -219,6 +219,7 @@ form.addEventListener('submit', async (event) => {
     const res = await fetch(${safeSubmitUrlJson}, {
       method: 'POST',
       credentials: 'same-origin',
+      redirect: 'error',
       headers: {
         'Content-Type': 'application/json',
         'X-Codeck-Collector-Action': 'submit',
@@ -226,12 +227,20 @@ form.addEventListener('submit', async (event) => {
       },
       body: JSON.stringify({ entityKey: ${safeEntityKeyJson}, data }),
     });
-    const body = await res.json();
-    if (!res.ok) throw new Error(body.error || '提交失败');
+    const contentType = (res.headers.get('content-type') || '').toLowerCase();
+    const isJson = contentType.includes('application/json');
+    const body = isJson ? await res.json().catch(() => null) : null;
+    if (!res.ok) {
+      if (res.status === 401) throw new Error((body && body.error) || '登录已过期，请刷新页面重新登录');
+      throw new Error((body && body.error) || ('提交失败（HTTP ' + res.status + '）'));
+    }
+    if (!isJson || !body) throw new Error('登录状态可能已失效，请刷新页面重新登录');
     statusEl.textContent = '已记录并关联至实体 ' + body.entityKey;
     form.reset();
   } catch (err) {
-    statusEl.textContent = err.message;
+    statusEl.textContent = err && err.name === 'TypeError'
+      ? '登录状态可能已失效或网络异常，请刷新页面重新登录'
+      : (err?.message || '提交失败');
   }
 });
 </script>
