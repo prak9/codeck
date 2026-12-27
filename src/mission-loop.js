@@ -786,10 +786,11 @@ export function createMissionLoop({
       : (hasExplicitCritic ? false : Boolean(botMission.skipCritic));
     const isDisabledCriticToken = (val) => val === false || val === null
       || (typeof val === 'string' && ['none', 'off', 'false', 'disabled'].includes(val.trim().toLowerCase()));
+    const explicitEnableCritic = skipCritic != null && !skipCritic;
     const inheritedCritic = botMission.criticProvider ?? '';
     const resolvedCriticInput = hasExplicitCritic
       ? normalizedCritic
-      : (effectiveSkipCritic === false && isDisabledCriticToken(inheritedCritic) ? '' : inheritedCritic);
+      : (explicitEnableCritic && isDisabledCriticToken(inheritedCritic) ? '' : inheritedCritic);
     const providers = await resolveRoleProviders({
       leadProvider: leadProvider || botMission.leadProvider || '',
       workerProvider: workerProvider || botMission.workerProvider || '',

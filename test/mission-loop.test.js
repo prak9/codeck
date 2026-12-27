@@ -936,6 +936,13 @@ test('MissionLoop supports disabling Critic cleanly, maps HARD_BLOCKER/unknown v
     missionConfig: { enabled: true, leadProvider: 'agy', workerProvider: 'agy', criticProvider: 'none' },
     target: { session: 'none-bot', createdAt: 1001, provider: 'agy', threadId: 'th-none' },
   });
+  const inheritedNone = await overrideLoop.run({
+    title: '继承 none 保持关闭 Critic',
+    objective: '默认不传 skipCritic',
+    botId: noneCriticBot.id,
+    dryRun: true,
+  });
+  assert.equal(inheritedNone.providers.critic.requested, null);
   const forcedEnable = await overrideLoop.run({
     title: '强制开启自动异构 Critic',
     objective: '覆盖 none',
