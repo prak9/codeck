@@ -266,7 +266,7 @@ export async function handleTerminalConnection(ws, session, viewport, overrides 
     })));
   };
   const drainPending = () => {
-    while (pending.length && terminal && !inputOperation && isOpen()) handleMessage(pending.shift());
+    while (pending.length && terminal && !switchingTerminal && !inputOperation && isOpen()) handleMessage(pending.shift());
   };
   const queueTerminalOperation = (message, raw = false) => {
     const generation = inputGeneration;
@@ -295,7 +295,7 @@ export async function handleTerminalConnection(ws, session, viewport, overrides 
           isCurrent,
           skipCopyModeExit: inputMode === 'live',
           write: data => {
-            if (!terminal) throw new Error('终端正在重新连接，输入未发送');
+            if (!terminal || switchingTerminal) throw new Error('终端正在重新连接，输入未发送');
             if (!isPointerReport(message)) terminalOutput?.markInput?.();
             terminal.write(data);
           },
@@ -416,7 +416,10 @@ export async function handleTerminalConnection(ws, session, viewport, overrides 
 
   // Register cancellation before the first await. A closed setup must never reach the
   // side-effectful attach-session, where an exclusive owner attach could evict a newer connection.
-  ws.on('close', () => {
+  let cleanedUp = false;
+  const cleanup = () => {
+    if (cleanedUp) return;
+    cleanedUp = true;
     cancelOutputDrainTimer();
     terminalDiagnostics.record(activeSession, 'disconnected');
     closed = true;
@@ -426,6 +429,12 @@ export async function handleTerminalConnection(ws, session, viewport, overrides 
     pending.length = 0;
     controlChannel?.close();
     killTerminal();
+  };
+  ws.on('close', cleanup);
+  ws.on('error', (error) => {
+    terminalDiagnostics.record(activeSession, 'ws-error', { message: error?.message || 'ws error' });
+    cleanup();
+    try { ws.terminate?.(); } catch { /* Socket may already be closed. */ }
   });
 
   const handleMessage = (message) => {
@@ -488,7 +497,7 @@ export async function handleTerminalConnection(ws, session, viewport, overrides 
           return;
         }
       }
-      if (!terminal || (inputOperation && ((message.type === 'input' && !protocolReply)
+      if (!terminal || switchingTerminal || (inputOperation && ((message.type === 'input' && !protocolReply)
         || message.type === 'scroll' || message.type === 'transcriptClick'))) {
         // Retain touch-scroll coalescing without moving a scroll across an input.
         if (message.type === 'scroll' && Number.isInteger(message.lines) && pending.at(-1)?.type === 'scroll') {
@@ -628,7 +637,8 @@ export async function handleTerminalConnection(ws, session, viewport, overrides 
           detachOtherClients: detachOtherClients !== false,
           ...(controlChannel ? { execTmux: controlChannel.exec } : {}),
         });
-        if (!isOpen() || sequence !== attachSequence || terminal !== existingTerminal) return;
+        if (!isOpen() || sequence !== attachSequence) return;
+        if (terminal !== existingTerminal) throw new Error('terminal exited during switch');
         outputSequence = 0; acknowledgedSequence = 0; unacknowledgedOutput = 0;
         activeViewport = attachSize;
         terminalGrid = nextGrid;
@@ -641,6 +651,7 @@ export async function handleTerminalConnection(ws, session, viewport, overrides 
         await dependencies.refreshTerminalClient?.(existingTty, {
           ...(controlChannel ? { execTmux: controlChannel.exec } : {}),
         })?.catch?.(() => {});
+        if (!isOpen() || sequence !== attachSequence || terminal !== existingTerminal) return;
         controlChannel?.switchSession(nextSession);
         drainPending();
         return;
@@ -692,6 +703,7 @@ export async function handleTerminalConnection(ws, session, viewport, overrides 
       terminalOutput = null;
       terminal = null;
       terminalGrid = '';
+      if (switchingTerminal) return;
       if (isOpen()) ws.close(1000, `terminal exited (${exitCode})`);
     });
     // Modern tmux receives the exact pty dimensions at spawn and follows the newest

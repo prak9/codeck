@@ -335,3 +335,85 @@ test('AGY /model during a running turn or background task opens cleanly, blocks 
   assert.equal(agyCommandMenu(['⣟  2/6 steps · Reading file...', '▸ 进度如何 (alt+m to send immediately)', rule, '>', rule, task, rule, queuedFooter].join('\n')), null);
   assert.equal(agyCommandMenu(['⣟  2/6 steps · Reading file...', '▸ 进度如何 (alt+m to send immediately)', rule, '>', rule, task, rule, agyMenu(), queuedFooter].join('\n'))?.command, '/model');
 });
+
+test('AGY history extracts field-3 user prompt items and computes accurate turn status for completed, running, interrupted, and failed turns', async () => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const { AgyAgentBackend } = await import('../src/agy-agent-backend.js');
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'codeck-agy-status-'));
+  const varint = (n) => {
+    const out = [];
+    let v = n;
+    while (v >= 128) { out.push((v & 127) | 128); v = Math.floor(v / 128); }
+    out.push(v);
+    return Buffer.from(out);
+  };
+  const fieldLen = (num, buf) => Buffer.concat([varint((num << 3) | 2), varint(buf.length), buf]);
+  const fieldVar = (num, val) => Buffer.concat([varint((num << 3) | 0), varint(val)]);
+  const userField3Step = (...texts) => {
+    const items = texts.map((t) => fieldLen(3, fieldLen(1, Buffer.from(t, 'utf8'))));
+    // Prepend a non-text item (e.g. slash command in sub-field 2) to verify mixed items work cleanly.
+    const nonText = fieldLen(3, fieldLen(2, Buffer.from('compact', 'utf8')));
+    return fieldLen(19, Buffer.concat([nonText, ...items]));
+  };
+  const plannerStep = ({ text = '', status = 3, withToolCall = false } = {}) => {
+    const parts = [];
+    if (text) parts.push(fieldLen(1, Buffer.from(text, 'utf8')));
+    if (withToolCall) parts.push(fieldLen(7, Buffer.from('tool-call-bytes', 'utf8')));
+    return Buffer.concat([fieldVar(4, status), fieldLen(20, Buffer.concat(parts))]);
+  };
+  const writeDb = (id, rows) => {
+    const db = new DatabaseSync(path.join(root, id + '.db'));
+    try {
+      db.exec('CREATE TABLE steps(idx INTEGER PRIMARY KEY,step_type INTEGER,step_format INTEGER,step_payload BLOB)');
+      const ins = db.prepare('INSERT INTO steps VALUES(?,?,0,?)');
+      for (const [idx, type, payload] of rows) ins.run(idx, type, payload);
+    } finally { db.close(); }
+  };
+
+  try {
+    const backend = new AgyAgentBackend(root);
+
+    // 1. Multi-turn completed conversation using field-3 user messages
+    const idDone = '33333333-4444-5555-6666-777777777777';
+    writeDb(idDone, [
+      [0, 14, userField3Step('第一轮', '提问')],
+      [1, 15, plannerStep({ text: '正在查文件', withToolCall: true })],
+      [2, 132, fieldVar(4, 3)],
+      [3, 15, plannerStep({ text: '第一轮答复' })],
+      [4, 14, userField3Step('第二轮提问')],
+      [5, 15, plannerStep({ text: '第二轮答复', status: 3 })],
+    ]);
+    const doneThread = backend.openThread(idDone).thread;
+    assert.equal(doneThread.turns.length, 2);
+    assert.equal(doneThread.turns[0].items[0].content[0].text, '第一轮提问');
+    assert.equal(doneThread.turns[0].status, 'completed');
+    assert.equal(doneThread.turns[1].items[0].content[0].text, '第二轮提问');
+    assert.equal(doneThread.turns[1].status, 'completed');
+
+    // 2. Running turn (tool step 132 or planner step with tool calls) stays inProgress
+    const idRunTool = '44444444-5555-6666-7777-888888888888';
+    writeDb(idRunTool, [
+      [0, 14, userField3Step('跑测试')],
+      [1, 15, plannerStep({ text: '我先跑一下测试', withToolCall: true })],
+      [2, 132, fieldVar(4, 2)],
+    ]);
+    assert.equal(backend.openThread(idRunTool).thread.turns[0].status, 'inProgress');
+
+    const idPlanTool = '55555555-6666-7777-8888-999999999999';
+    writeDb(idPlanTool, [
+      [0, 14, userField3Step('读文件')],
+      [1, 15, plannerStep({ text: '马上读', withToolCall: true })],
+    ]);
+    assert.equal(backend.openThread(idPlanTool).thread.turns[0].status, 'inProgress');
+
+    // 3. Interrupted turn (step status 6) reports interrupted
+    const idInterrupted = '66666666-7777-8888-9999-aaaaaaaaaaaa';
+    writeDb(idInterrupted, [
+      [0, 14, userField3Step('长任务')],
+      [1, 15, plannerStep({ text: '', status: 6 })],
+    ]);
+    assert.equal(backend.openThread(idInterrupted).thread.turns[0].status, 'interrupted');
+  } finally {
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});

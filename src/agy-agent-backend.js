@@ -5,9 +5,10 @@ import path from 'node:path';
 
 const conversationId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu;
 
-// Read a single protobuf field from AGY's stored step, skipping unrelated fields.
-function stepField(bytes, wanted, wireType = 2) {
+// Read protobuf field(s) from AGY's stored step, skipping unrelated fields.
+function stepFields(bytes, wanted, wireType = 2) {
   let offset = 0;
+  const matches = [];
   function varint() {
     let value = 0;
     for (let shift = 0; shift < 70 && offset < bytes.length; shift += 7) {
@@ -22,18 +23,58 @@ function stepField(bytes, wanted, wireType = 2) {
     const wire = tag % 8;
     if (wire === 0) {
       const value = varint();
-      if (wireType === 0 && Math.floor(tag / 8) === wanted) return value;
+      if (wireType === 0 && Math.floor(tag / 8) === wanted) matches.push(value);
     }
     else if (wire === 2) {
       const length = varint();
       const start = offset;
       offset += length;
       if (offset > bytes.length) throw new Error('AGY 历史字段超出记录范围');
-      if (wireType === 2 && Math.floor(tag / 8) === wanted) return bytes.subarray(start, offset);
+      if (wireType === 2 && Math.floor(tag / 8) === wanted) matches.push(bytes.subarray(start, offset));
     } else if (wire === 1 || wire === 5) offset += wire === 1 ? 8 : 4;
     else throw new Error('AGY 历史字段格式不受支持');
   }
-  return null;
+  return matches;
+}
+
+function stepField(bytes, wanted, wireType = 2) {
+  const matches = stepFields(bytes, wanted, wireType);
+  return matches.length ? matches[0] : null;
+}
+
+function extractUserMessageText(stepPayload) {
+  const payload = stepField(stepPayload, 19);
+  if (!payload) return '';
+  const direct = stepField(payload, 2);
+  if (direct) {
+    const text = Buffer.from(direct).toString('utf8');
+    if (text) return text;
+  }
+  const parts = [];
+  for (const item of stepFields(payload, 3, 2)) {
+    const textBytes = stepField(item, 1, 2);
+    if (!textBytes) continue;
+    const chunk = Buffer.from(textBytes).toString('utf8');
+    if (chunk) parts.push(chunk);
+  }
+  return parts.join('');
+}
+
+function latestTurnStatus(turn, latestStep) {
+  if (turn.items.at(-1)?.type === 'agentError') return 'failed';
+  if (!latestStep || latestStep.step_format !== 0) return 'inProgress';
+  if (latestStep.step_type !== 15) return 'inProgress';
+  const stepStatus = stepField(latestStep.step_payload, 4, 0);
+  if (stepStatus === 6) return 'interrupted';
+  if (stepStatus === 7) return 'failed';
+  if (stepStatus !== null && stepStatus !== 3) return 'inProgress';
+  const planner = stepField(latestStep.step_payload, 20, 2);
+  if (!planner) return 'inProgress';
+  // Field 7 carries tool calls; a planner step invoking tools is intermediate, not a final reply.
+  if (stepField(planner, 7, 2)) return 'inProgress';
+  const body = stepField(planner, 1, 2);
+  const text = body && Buffer.from(body).toString('utf8');
+  return text ? 'completed' : 'inProgress';
 }
 
 function stepCreatedAtMs(bytes) {
@@ -69,6 +110,9 @@ export class AgyAgentBackend extends EventEmitter {
       const anchors = db.prepare('SELECT idx FROM steps WHERE step_type = 14 AND idx < ? ORDER BY idx DESC LIMIT ?').all(before, limit + 1);
       const turns = [];
       if (anchors.length) {
+        const latestAnchorRow = db.prepare('SELECT idx FROM steps WHERE step_type = 14 ORDER BY idx DESC LIMIT 1').get();
+        const latestAnchorIdx = latestAnchorRow ? latestAnchorRow.idx : null;
+        const latestStep = db.prepare('SELECT idx, step_type, step_format, step_payload FROM steps ORDER BY idx DESC LIMIT 1').get();
         const first = anchors[Math.min(limit, anchors.length) - 1].idx;
         const rows = db.prepare('SELECT idx, step_type, step_format, step_payload FROM steps WHERE idx >= ? AND idx < ? AND step_type IN (14,15,17) ORDER BY idx');
         for (const row of rows.iterate(first, before)) {
@@ -85,9 +129,13 @@ export class AgyAgentBackend extends EventEmitter {
             continue;
           }
           const user = row.step_type === 14;
-          const payload = stepField(row.step_payload, user ? 19 : 20);
-          const body = payload && stepField(payload, user ? 2 : 1);
-          const text = body && Buffer.from(body).toString('utf8');
+          const text = user
+            ? extractUserMessageText(row.step_payload)
+            : (() => {
+              const payload = stepField(row.step_payload, 20);
+              const body = payload && stepField(payload, 1);
+              return body ? Buffer.from(body).toString('utf8') : '';
+            })();
           if (user) {
             const createdAt = stepCreatedAtMs(row.step_payload);
             turns.push({ id: String(row.idx), ...(createdAt ? { createdAt } : {}), items: [] });
@@ -98,7 +146,13 @@ export class AgyAgentBackend extends EventEmitter {
             : { id: itemId, type: 'agentMessage', text });
         }
         for (const turn of turns) {
-          if (turn.items.at(-1)?.type === 'agentError') turn.status = 'failed';
+          if (turn.items.at(-1)?.type === 'agentError') {
+            turn.status = 'failed';
+          } else if (latestAnchorIdx !== null && Number(turn.id) < latestAnchorIdx) {
+            turn.status = 'completed';
+          } else {
+            turn.status = latestTurnStatus(turn, latestStep);
+          }
         }
       }
       return { turns, truncated: anchors.length > limit, oldestTurnId: turns[0]?.id || null };

@@ -629,3 +629,42 @@ test('Blackboard 3-layer 6-section classification (frontmatter > sectionMap > st
   assert.match(llms, /\[accepted\]/);
   assert.match(llms, /\[active\]/);
 });
+
+test('Docs Site bridge injection preserves docs containing literal </body> and $ paths, and decodes percent-encoded relative links', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'codeck-bb-bridge-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const repo = path.join(root, 'repo');
+  await fs.mkdir(path.join(repo, 'docs'), { recursive: true });
+  await fs.writeFile(
+    path.join(repo, 'docs', "guide$'1.md"),
+    "# HTML 模板说明\n\n文中提到字面量 `</body>` 标签，以及链接 [架构](./%E6%9E%B6%E6%9E%84.md#sec)。\n",
+  );
+  await fs.writeFile(path.join(repo, 'docs', '架构.md'), '# 架构\n');
+
+  const store = createBlackboardStore(path.join(root, 'blackboards.json'));
+  const bb = await store.create({ name: 'BridgeTest', rootPath: repo, docPaths: ['docs'] });
+  const rendered = await store.readFile(bb.id, "docs/guide$'1.md", { forSite: true });
+
+  // Bridge script must be injected right before the FINAL </body>, never inside #markdownSource.
+  const firstBodyClose = rendered.html.indexOf('</body>');
+  const lastBodyClose = rendered.html.lastIndexOf('</body>');
+  const bridgeIdx = rendered.html.indexOf('codeck-bb-nav');
+  assert.ok(bridgeIdx > firstBodyClose || firstBodyClose === lastBodyClose);
+  assert.ok(bridgeIdx < lastBodyClose, 'bridge script must sit before the real closing </body>');
+  assert.equal(rendered.html.includes('var CUR="docs/guide$\'1.md";'), true, 'filename containing $\' must not trigger String.replace expansion');
+
+  // Verify the iframe bridge normPosix handles percent-encoded Chinese/spaces and blocks traversal/encoded slashes.
+  const { buildSiteFrameBridgeScript } = await import('../src/blackboard-site.js');
+  const scriptHtml = buildSiteFrameBridgeScript('docs/说明.md');
+  const match = scriptHtml.match(/function normPosix\(baseDir, rel\)\{[\s\S]*?\n\}(?=\nvar baseDir=)/);
+  assert.ok(match, 'normPosix helper must exist in site bridge script');
+  const normPosix = new Function(`return (${match[0]});`)();
+  assert.equal(normPosix('docs', './%E6%9E%B6%E6%9E%84.md#sec'), 'docs/架构.md');
+  assert.equal(normPosix('docs', '../my%20doc.md?raw=1'), 'my doc.md');
+  assert.equal(normPosix('docs', '%2e%2e/%2e%2e/etc/passwd'), '');
+  assert.equal(normPosix('docs', 'sub%2Ffile.md'), '');
+  assert.equal(normPosix('docs', 'sub%5Cfile.md'), '');
+  assert.equal(normPosix('docs/100%25', 'child.md'), 'docs/100%25/child.md');
+  const scriptBody = scriptHtml.replace(/^<script>|<\/script>$/g, '');
+  assert.doesNotThrow(() => new Function(scriptBody), 'generated bridge script must be syntactically valid JS');
+});

@@ -1269,3 +1269,96 @@ test('switching away from a backpressure-paused PTY replaces it instead of reusi
   assert.equal(created[1].terminal.paused, false);
   ws.close();
 });
+
+test('terminal WebSocket error event cleans up PTY and control channel idempotently without throwing', async () => {
+  const ws = new FakeSocket();
+  let terminated = 0;
+  ws.terminate = () => { terminated += 1; ws.readyState = 3; };
+  const terminal = fakeTerminal();
+  let controlClosed = 0;
+  await handleTerminalConnection(ws, 'work', { width: 80, height: 24 }, dependencies({
+    createTerminal: () => terminal,
+    createControlChannel: () => ({
+      exec: async () => ({ stdout: '' }),
+      switchSession: () => {},
+      close: () => { controlClosed += 1; },
+    }),
+  }));
+
+  assert.doesNotThrow(() => ws.emit('error', new Error('Invalid WebSocket frame: invalid UTF-8')));
+  assert.equal(terminal.killed, true);
+  assert.equal(controlClosed, 1);
+  assert.equal(terminated, 1);
+  // Subsequent close must not double-close control channel.
+  ws.emit('close');
+  assert.equal(controlClosed, 1);
+});
+
+test('fast session switch queues input/resize while switching, survives mid-switch PTY exit, and guards stale refresh', async () => {
+  const ws = new FakeSocket();
+  const created = [];
+  const controlSwitched = [];
+  const submitted = [];
+  let resolveSwitch;
+  let resolveRefresh;
+  let switchCount = 0;
+  await handleTerminalConnection(ws, 'first', { width: 80, height: 24 }, dependencies({
+    canSwitchSession: true,
+    outputFlowControl: true,
+    outputFlowId: '1',
+    outputProtocol: 2,
+    createControlChannel: () => ({
+      exec: async () => ({ stdout: '' }),
+      switchSession: (name) => controlSwitched.push(name),
+      close: () => {},
+    }),
+    submitTerminalInput: async (session, data) => {
+      submitted.push({ session, data });
+    },
+    createTerminal: (session) => {
+      const t = { ...fakeTerminal(), _pty: `/dev/pts/${70 + created.length}` };
+      created.push({ session, terminal: t });
+      return t;
+    },
+    switchTerminalClient: async () => {
+      switchCount += 1;
+      await new Promise((resolve) => { resolveSwitch = resolve; });
+      return true;
+    },
+    refreshTerminalClient: async () => {
+      await new Promise((resolve) => { resolveRefresh = resolve; });
+      return true;
+    },
+  }));
+
+  // Trigger fast switch first -> second, send input & resize while switchingTerminal === true
+  sendFrame(ws, { type: 'switch', session: 'second', cols: 100, rows: 30, flowId: '2' });
+  await nextTurn();
+  sendFrame(ws, { type: 'input', data: 'hello' });
+  sendFrame(ws, { type: 'resize', cols: 110, rows: 35 });
+  await nextTurn();
+  assert.deepEqual(created[0].terminal.writes, [], 'input during switch must not leak to old PTY');
+  assert.deepEqual(submitted, [], 'queued input waits until switch completes');
+  assert.deepEqual(created[0].terminal.sizes, [[100, 30]], 'resize during switch waits until switch completes');
+
+  // Complete switchTerminalClient, then supersede with a 3rd switch while refreshTerminalClient is in flight
+  resolveSwitch();
+  await nextTurn();
+  sendFrame(ws, { type: 'switch', session: 'third', cols: 90, rows: 25, flowId: '3' });
+  await nextTurn();
+  const staleRefresh = resolveRefresh;
+  staleRefresh();
+  await nextTurn();
+  assert.deepEqual(controlSwitched, [], 'stale refresh must not switch controlChannel after superseded switch');
+
+  // Simulate old PTY exiting mid-switch during third switch: must NOT close WS, must fall back to fresh PTY
+  created[0].terminal.exitCallback({ exitCode: 1 });
+  resolveSwitch();
+  await nextTurn();
+  await nextTurn();
+  assert.equal(ws.closes.length, 0, 'mid-switch PTY exit must fall back instead of closing WebSocket');
+  assert.equal(created.length, 2, 'fresh PTY spawned after old PTY exited mid-switch');
+  assert.equal(created[1].session, 'third');
+  assert.equal(switchCount, 2);
+  ws.close();
+});

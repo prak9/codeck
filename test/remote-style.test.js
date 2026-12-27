@@ -110,7 +110,7 @@ test('remote light theme uses the neutral floating surfaces from the supplied re
   assert.match(css, /:root\[data-theme="light"\] \.composer\s*\{[^}]*border-radius:\s*29px;[^}]*background:\s*#fff;[^}]*box-shadow:\s*0 12px 36px #00000012/s);
   assert.match(css, /:root\[data-theme="light"\] \.sheet\s*\{[^}]*background:\s*#fff;/s);
   assert.match(html, /\/remote\.css\?v=66/);
-  assert.match(html, /\/remote\.js\?v=233/);
+  assert.match(html, /\/remote\.js\?v=234/);
   assert.match(html, /\/workstation\.css\?v=23/);
   assert.match(appHtml, /\/workstation\.css\?v=23/);
 });
@@ -332,7 +332,7 @@ test('an open Agent session has a labelled touch-sized progress shortcut above t
   assert.match(remoteJs, /const PROGRESS_PROMPT = AUTONOMY_PROGRESS_PROMPT/);
   assert.match(remoteJs, /progressButton'\)\.addEventListener\('click', askProgress\)/);
   assert.match(html, /remote\.css\?v=66/);
-  assert.match(html, /remote\.js\?v=233/);
+  assert.match(html, /remote\.js\?v=234/);
 });
 
 test('remote supports code block copy, scroll memory across thread switches, and Cmd/Ctrl+K quick switch', () => {
@@ -377,6 +377,10 @@ test('remote supports code block copy, scroll memory across thread switches, and
   assert.match(wsJs, /navSeq/);
   assert.doesNotMatch(wsJs, /cancelPendingClose/);
   assert.match(wsJs, /liveBotSessionNames/);
+  assert.match(wsJs, /disposeCurrentView/);
+  assert.match(inboxJs, /event\.repeat/);
+  assert.match(inboxJs, /shortcutBusy/);
+  assert.match(inboxJs, /disposeSpeechInputs/);
   assert.match(appJs, /workstation\?\.closing\(\)/);
   assert.match(appJs, /switchToSession\(row\.dataset\.session/);
   assert.match(appJs, /sidebarSessionPartition/);

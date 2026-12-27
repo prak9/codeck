@@ -80,6 +80,26 @@ function normalizeOptionalLink(value) {
   }
 }
 
+function normalizeFallbackProviders(raw, primary) {
+  if (raw === undefined || raw === null) return [];
+  if (!Array.isArray(raw)) throw workstationError(400, '备选 Agent 列表格式无效');
+  const seen = new Set(primary ? [primary] : []);
+  const out = [];
+  for (const entry of raw) {
+    if (typeof entry !== 'string' || !entry.trim()) {
+      throw workstationError(400, '备选 Agent 仅支持 codex、claude 或 qodercli');
+    }
+    const id = entry.trim();
+    if (!DISPATCH_PROVIDERS.includes(id)) {
+      throw workstationError(400, '备选 Agent 仅支持 codex、claude 或 qodercli');
+    }
+    if (seen.has(id)) continue;
+    seen.add(id);
+    out.push(id);
+  }
+  return out;
+}
+
 export function createWorkstationInbox({
   workstation,
   alwaysOnStore = null,
@@ -111,7 +131,13 @@ export function createWorkstationInbox({
     }
     const sessionName = project.sessionName ? String(project.sessionName).trim() : '';
     if (sessionName && !validateSessionName(sessionName)) throw workstationError(400, '指定会话名格式无效');
-    return { provider, cwd, ...(sessionName ? { sessionName } : {}) };
+    const fallbackProviders = normalizeFallbackProviders(project.fallbackProviders, provider);
+    return {
+      provider,
+      cwd,
+      ...(sessionName ? { sessionName } : {}),
+      ...(fallbackProviders.length ? { fallbackProviders } : {}),
+    };
   }
 
   async function resolveSessionConfig({ target, sessionName }, sessionsList = null) {
@@ -129,7 +155,11 @@ export function createWorkstationInbox({
     if (!live.agent?.id || !AGENT_PROVIDER_IDS.includes(live.agent?.kind)) {
       throw workstationError(409, '所选会话不支持自动派工（仅支持已就绪的 Agent 会话）');
     }
-    return { target: liveTargetOf(live) };
+    const liveTarget = liveTargetOf(live);
+    if (!liveTarget) {
+      throw workstationError(409, '目标会话身份不可用，请重新选择');
+    }
+    return { target: liveTarget };
   }
 
   function resolveBotId(botRef) {
@@ -154,7 +184,19 @@ export function createWorkstationInbox({
     }
     let dispatchConfig = {};
     if (dispatchMode === 'project') {
-      const project = input.project || { provider: input.provider, cwd: input.cwd, sessionName: input.sessionName };
+      const project = input.project
+        ? {
+          ...input.project,
+          ...(input.project.fallbackProviders === undefined && input.fallbackProviders !== undefined
+            ? { fallbackProviders: input.fallbackProviders }
+            : {}),
+        }
+        : {
+          provider: input.provider,
+          cwd: input.cwd,
+          sessionName: input.sessionName,
+          ...(input.fallbackProviders !== undefined ? { fallbackProviders: input.fallbackProviders } : {}),
+        };
       dispatchConfig = await resolveProjectConfig(project);
     } else if (dispatchMode === 'session') {
       dispatchConfig = await resolveSessionConfig({ target: input.target, sessionName: input.session });
@@ -209,26 +251,52 @@ export function createWorkstationInbox({
     let dispatchConfig = claimed.dispatchConfig || {};
     const preservedUrl = claimed.dispatchConfig?.url || null;
     const preservedSourceSession = claimed.dispatchConfig?.sourceSession || null;
-    const decisionNote = overrides.note !== undefined ? overrides.note : null;
+    const rawNote = overrides.note !== undefined ? overrides.note : null;
+    let decisionNote = null;
 
     let liveSessions = null;
+    let plannedSessionName = null;
     try {
+      if (rawNote !== null) {
+        if (typeof rawNote !== 'string') throw workstationError(400, '备注须为文本');
+        if (rawNote.length > 2000 || rawNote.includes('\0')) {
+          throw workstationError(400, '备注格式无效，最长 2000 字');
+        }
+        decisionNote = rawNote;
+      }
       if (!['project', 'session', 'none'].includes(dispatchMode)) {
         throw workstationError(400, '派工方式仅支持 project、session 或 none');
       }
       if (dispatchMode !== 'none' && !prompt) {
         throw workstationError(400, '派工前请填写执行提示词');
       }
+      if (prompt.length > 12000 || prompt.includes('\0')) {
+        throw workstationError(400, '执行提示词格式无效，最长 12000 字');
+      }
       if (dispatchMode === 'project') {
         const projectInput = overrides.project
-          || (overrides.provider || overrides.cwd || overrides.sessionName
-            ? { provider: overrides.provider ?? dispatchConfig.provider, cwd: overrides.cwd ?? dispatchConfig.cwd, sessionName: overrides.sessionName ?? dispatchConfig.sessionName }
+          ? {
+            ...overrides.project,
+            ...(overrides.fallbackProviders !== undefined
+              ? { fallbackProviders: overrides.fallbackProviders }
+              : overrides.project.fallbackProviders === undefined && dispatchConfig.fallbackProviders
+                ? { fallbackProviders: dispatchConfig.fallbackProviders }
+                : {}),
+          }
+          : (overrides.provider || overrides.cwd || overrides.sessionName || overrides.fallbackProviders !== undefined
+            ? {
+              provider: overrides.provider ?? dispatchConfig.provider,
+              cwd: overrides.cwd ?? dispatchConfig.cwd,
+              sessionName: overrides.sessionName ?? dispatchConfig.sessionName,
+              fallbackProviders: overrides.fallbackProviders ?? dispatchConfig.fallbackProviders,
+            }
             : dispatchConfig);
         dispatchConfig = await resolveProjectConfig(projectInput);
         liveSessions = await interactions.list();
         if (dispatchConfig.sessionName && liveSessions.some(s => s.name === dispatchConfig.sessionName)) {
           throw workstationError(409, `会话「${dispatchConfig.sessionName}」已存在，请更换会话名`);
         }
+        plannedSessionName = dispatchConfig.sessionName || chooseAutoSessionName(id, liveSessions.map(s => s.name));
       } else if (dispatchMode === 'session') {
         liveSessions = await interactions.list();
         const sessionInput = overrides.target || overrides.session
@@ -240,6 +308,9 @@ export function createWorkstationInbox({
       }
       if (preservedUrl) dispatchConfig = { ...dispatchConfig, url: preservedUrl };
       if (preservedSourceSession) dispatchConfig = { ...dispatchConfig, sourceSession: preservedSourceSession };
+      if (JSON.stringify(dispatchConfig).length > 8000) {
+        throw workstationError(400, '派工配置过长');
+      }
     } catch (error) {
       rollback(error);
     }
@@ -263,11 +334,9 @@ export function createWorkstationInbox({
     const commandId = `proposal-${id}`;
 
     if (dispatchMode === 'project') {
-      const sessionName = dispatchConfig.sessionName || chooseAutoSessionName(id, liveSessions.map(s => s.name));
+      const sessionName = plannedSessionName;
       const launchedAfter = now();
-      const explicitFallbacks = Array.isArray(overrides.fallbackProviders)
-        ? overrides.fallbackProviders
-        : (Array.isArray(dispatchConfig.fallbackProviders) ? dispatchConfig.fallbackProviders : []);
+      const explicitFallbacks = Array.isArray(dispatchConfig.fallbackProviders) ? dispatchConfig.fallbackProviders : [];
       try {
         let launched;
         let failoverMeta = null;
@@ -412,11 +481,14 @@ export function createWorkstationInbox({
       dispatchStatus = 'unknown';
       dispatchError = `投递结果未确认（${error.message}），请检查目标会话，勿重复发送`;
     }
+    const safeError = dispatchError
+      ? String(dispatchError).replace(/\0/gu, '').slice(0, 4000)
+      : null;
     workstation.recordRun(task.id, {
       id: `proposal:${id}`,
       target,
       status: dispatchStatus,
-      summary: dispatchError || '已批准提案并投递到目标会话',
+      summary: safeError || '已批准提案并投递到目标会话',
     });
     const proposal = workstation.finishProposal(id, {
       status: 'accepted',
@@ -431,7 +503,7 @@ export function createWorkstationInbox({
         taskId: task.id,
         commandId,
         status: dispatchStatus,
-        ...(dispatchError ? { error: dispatchError } : {}),
+        ...(safeError ? { error: safeError } : {}),
       },
       now: now(),
     });

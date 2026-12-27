@@ -157,6 +157,9 @@ export function createClipboardStore(filePath, { now = () => Date.now() } = {}) 
 
   function clear({ ids = null, keepPinned = false } = {}) {
     return serialized(async () => {
+      if (ids !== null && ids !== undefined && !Array.isArray(ids)) {
+        throw clipError(400, '剪贴板 ID 列表格式无效');
+      }
       const items = await readAll();
       let toDelete;
       if (Array.isArray(ids)) {
@@ -224,8 +227,11 @@ export function mountClipboardRoutes(app, { store, ownerOnly }) {
 
   app.post('/api/clipboards/clear', ownerOnly, noCache, run(async (req, res) => {
     const body = req.body || {};
+    if (body.ids !== undefined && body.ids !== null && !Array.isArray(body.ids)) {
+      return res.status(400).json({ error: '剪贴板 ID 列表格式无效' });
+    }
     res.json(await store.clear({
-      ids: Array.isArray(body.ids) ? body.ids : null,
+      ids: body.ids ?? null,
       keepPinned: Boolean(body.keepPinned),
     }));
   }));

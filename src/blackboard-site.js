@@ -19,12 +19,15 @@ var CUR=${safePath};
 function normPosix(baseDir, rel){
   var raw=String(rel||'').split('#')[0].split('?')[0].trim();
   if(!raw)return '';
-  var parts=(raw.startsWith('/')?raw.slice(1):(baseDir?baseDir+'/'+raw:raw)).split('/');
-  var out=[];
+  var isAbs=raw.startsWith('/');
+  var out=isAbs?[]:(baseDir?baseDir.split('/').filter(Boolean):[]);
+  var parts=(isAbs?raw.slice(1):raw).split('/');
   for(var i=0;i<parts.length;i++){
     var p=parts[i];
+    try{p=decodeURIComponent(p);}catch(_){}
     if(!p||p==='.')continue;
     if(p==='..'){if(!out.length)return '';out.pop();}
+    else if(p.indexOf('/')>=0||p.indexOf('\\\\')>=0)return '';
     else out.push(p);
   }
   return out.join('/');

@@ -1,6 +1,6 @@
 import { reconcileChildOrder } from './keyed-children.js?v=1';
 import { renderAutomations, workstationRunLabel } from './workstation-automations.js?v=4';
-import { renderInbox } from './workstation-inbox.js?v=12';
+import { renderInbox } from './workstation-inbox.js?v=13';
 import { safeInboxUrl } from './inbox-format.js?v=3';
 import { executionLabel, sessionExecutionState } from './execution-status.js?v=3';
 
@@ -106,7 +106,14 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
   host.append(panel);
   const heading = panel.querySelector('h2'), tools = panel.querySelector('[data-tools]'), body = panel.querySelector('[data-body]'), error = panel.querySelector('[role=status]');
   let tasks = [], bots = [], authenticated = '', timer, generation = 0, lastBotLiveSignature = '', lastBotSessionsKey = '';
-  let route = null, opener = null, revision = 0, inflight, loaded = false, pendingRead = 0;
+  let route = null, opener = null, revision = 0, inflight, loaded = false, pendingRead = 0, cleanupCurrentView = null;
+  function disposeCurrentView() {
+    const fn = cleanupCurrentView;
+    cleanupCurrentView = null;
+    if (typeof fn === 'function') {
+      try { fn(); } catch { /* Ignore view cleanup errors. */ }
+    }
+  }
   const expanded = new Set(), inerted = new Set();
   const legacy = new URLSearchParams(location.search).get('workstation') === 'legacy';
   const inboxButton = document.getElementById('inboxButton');
@@ -251,6 +258,7 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
   function stopView() {
     revision++; route = null; depth = 0;
     panel.hidden = true;
+    disposeCurrentView();
     body.replaceChildren();
     syncNavigation();
     for (const node of inerted) node.inert = false;
@@ -2155,7 +2163,7 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
       menu.id = 'stationMenu'; menu.setAttribute('aria-label', '打开会话列表'); menu.setAttribute('aria-controls', 'threadDrawer');
       tools.prepend(menu);
     }
-    showError(''); body.replaceChildren();
+    showError(''); disposeCurrentView(); body.replaceChildren();
     if (view === 'inbox') {
       const content = el('div'); body.append(content);
       void renderInbox(content, {
@@ -2165,6 +2173,10 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
         openTask: id => navigate({ view: 'detail', id }),
         openPages: () => navigate({ view: 'pages' }),
         onCountsChange: updateInboxBadges,
+      }).then(handle => {
+        if (!handle?.dispose) return;
+        if (current !== revision) handle.dispose();
+        else cleanupCurrentView = handle.dispose;
       }).catch(e => {
         if (current === revision) { showError(e.message); body.append(button('重试', () => paint())); }
       });

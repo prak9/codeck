@@ -339,3 +339,89 @@ test('legacy reminder edits preserve scope, prior payload and next occurrence af
   assert.equal(edited.dueAt, next); assert.equal(edited.scopeKey, 'butler');
   assert.equal(edited.payload.action, 'digest'); assert.equal(edited.payload.workstation, undefined);
 });
+
+test('automations persist fallbackProviders and urgent across create/update and reconcile failover sessions without flipping to unknown', async t => {
+  const store = new AlwaysOnStore(':memory:');
+  const tracking = new WorkstationStore(store.db);
+  let time = Date.parse('2026-12-27T06:00:00Z');
+  const sessions = [];
+  const attempts = [];
+  let overloaded = true;
+  const service = createWorkstationAutomations({
+    store,
+    tracking,
+    now: () => time,
+    listSessions: async () => sessions,
+    send: async () => ({ submissionStatus: 'submitted' }),
+    wake: () => {},
+    healthMonitor: {
+      shouldDeferNonUrgent: async () => (overloaded
+        ? { defer: true, status: 'overloaded', reason: 'CPU 过载' }
+        : { defer: false, status: 'healthy', reason: null }),
+    },
+    create: async (task) => {
+      attempts.push(task.provider);
+      if (task.provider === 'codex') throw Object.assign(new Error('codex quota 429'), { notStarted: true });
+      const paneId = '%55';
+      sessions.push({ name: task.name, paneId, createdAt: time, agent: { kind: task.provider, id: 'claude-thread-1', cwd: task.cwd } });
+      return { tmuxSession: task.name, paneId, provider: task.provider };
+    },
+  });
+  const runtime = createAlwaysOnRuntime({ store, now: () => time, handleScope: service.dispatch });
+  t.after(() => { runtime.close(); store.close(); });
+
+  const project = { provider: 'codex', cwd: os.tmpdir(), fallbackProviders: ['claude'] };
+  await assert.rejects(
+    service.create({ reason: 'Invalid', project: { ...project, fallbackProviders: ['agy'] }, dueAt: time + 1000 }),
+    /备选 Agent/,
+  );
+  await assert.rejects(
+    service.create({ reason: 'Invalid urgent', project, urgent: 'yes', dueAt: time + 1000 }),
+    /布尔/,
+  );
+
+  const rule = await service.create({
+    reason: '紧急降级巡检',
+    project,
+    urgent: true,
+    dueAt: time + 1000,
+    requestId: 'urgent-failover-1',
+  });
+  assert.deepEqual(rule.payload.workstation.fallbackProviders, ['claude']);
+  assert.equal(rule.payload.workstation.urgent, true);
+  // Fingerprint must reject mismatched urgent/fallbackProviders under same requestId.
+  await assert.rejects(
+    service.create({ reason: '紧急降级巡检', project, urgent: false, dueAt: time + 1000, requestId: 'urgent-failover-1' }),
+    /另一份规则/,
+  );
+
+  // Updating without re-specifying fallbackProviders/urgent preserves both.
+  const updated = await service.update(rule.id, {
+    reason: '紧急降级巡检 v2',
+    project: { provider: 'codex', cwd: os.tmpdir() },
+    dueAt: time + 1000,
+    version: 0,
+  });
+  assert.deepEqual(updated.payload.workstation.fallbackProviders, ['claude']);
+  assert.equal(updated.payload.workstation.urgent, true);
+
+  // Urgent rule dispatches even while node is overloaded, fails over codex -> claude, and reconciles cleanly!
+  await service.runNow(rule.id, 'go-1');
+  await runtime.drainScope(rule.scopeKey);
+  assert.deepEqual(attempts, ['codex', 'claude']);
+
+  await service.reconcile();
+  const [run] = service.runs(rule.id);
+  assert.ok(run.taskId, 'failover claude session must bind to workstation_tasks');
+  assert.equal(run.dispatchStatus, 'launched');
+  assert.match(run.error || '', /已显式降级：codex → claude/);
+  const task = tracking.task(run.taskId);
+  assert.equal(task.target.provider, 'claude');
+  assert.match(task.runs[0].summary, /已显式降级：codex → claude/);
+
+  // Advancing past 120s must NOT flip the bound failover run to unknown.
+  time += 180_000;
+  await service.reconcile();
+  assert.equal(service.runs(rule.id)[0].dispatchStatus, 'launched');
+  overloaded = false;
+});

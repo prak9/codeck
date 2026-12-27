@@ -852,3 +852,90 @@ test('Inbox session proposals accept existing live AGY sessions while project di
   });
   assert.equal(badProject.status, 400);
 });
+
+test('acceptProposal rolls back cleanly on invalid note/session-collision/missing-createdAt and clips long send errors without stranding dispatching', async (t) => {
+  const f = await createInboxFixture(t);
+
+  // 1. >2000-char note returns 400 and rolls back to pending (never stuck in dispatching)
+  const pNote = await (await f.req('/proposals', 'POST', {
+    title: '超长备注校验',
+    prompt: '执行任务',
+    project: { provider: 'codex', cwd: f.projectDir },
+  })).json();
+  const longNoteRes = await f.req(`/proposals/${pNote.id}/accept`, 'POST', { note: 'a'.repeat(2005) });
+  assert.equal(longNoteRes.status, 400);
+  assert.equal(f.workstation.proposal(pNote.id).status, 'pending');
+  assert.equal(f.createdSessions.length, 0);
+
+  // 2. Auto session name exhaustion rolls back to pending cleanly
+  const pColl = await (await f.req('/proposals', 'POST', {
+    title: '自动会话名冲突回滚',
+    prompt: '执行任务',
+    project: { provider: 'codex', cwd: f.projectDir },
+  })).json();
+  const baseName = 'prop-' + pColl.id.replace(/^prop-/, '').slice(0, 12);
+  f.liveSessions.push({ name: baseName, createdAt: 100, agent: null });
+  for (let i = 2; i <= 99; i++) f.liveSessions.push({ name: `${baseName}-${i}`, createdAt: 100 + i, agent: null });
+  const collRes = await f.req(`/proposals/${pColl.id}/accept`, 'POST', {});
+  assert.equal(collRes.status, 409);
+  assert.equal(f.workstation.proposal(pColl.id).status, 'pending');
+  assert.equal(f.createdSessions.length, 0);
+
+  // 3. Session without valid createdAt rejects with 409 and rolls back instead of crashing
+  f.liveSessions.push({ name: 'bad-id-session', createdAt: null, agent: { kind: 'codex', id: 'th-bad' } });
+  const badSessCreate = await f.req('/proposals', 'POST', {
+    title: '异常会话身份',
+    prompt: '执行任务',
+    session: 'bad-id-session',
+  });
+  assert.equal(badSessCreate.status, 409);
+
+  // 4. Huge >4000-char send error in session mode is clipped cleanly instead of stranding dispatching
+  const pErr = await (await f.req('/proposals', 'POST', {
+    title: '超长错误截断',
+    prompt: '执行任务',
+    session: 'builder',
+  })).json();
+  f.setSend(async () => { throw new Error('E'.repeat(5000)); });
+  const errRes = await f.req(`/proposals/${pErr.id}/accept`, 'POST', {});
+  assert.equal(errRes.status, 200);
+  const errBody = await errRes.json();
+  assert.equal(errBody.proposal.status, 'accepted');
+  assert.equal(errBody.proposal.dispatchResult.status, 'unknown');
+  assert.ok(errBody.proposal.dispatchResult.error.length <= 4000);
+});
+
+test('project proposals validate, persist, and honor stored fallbackProviders on dispatch', async (t) => {
+  const f = await createInboxFixture(t);
+
+  // Invalid fallbackProviders rejected with 400
+  const badFb = await f.req('/proposals', 'POST', {
+    title: '非法降级配置',
+    prompt: '执行检查',
+    project: { provider: 'codex', cwd: f.projectDir, fallbackProviders: ['agy'] },
+  });
+  assert.equal(badFb.status, 400);
+
+  const createdRes = await f.req('/proposals', 'POST', {
+    title: '持久化降级链验证',
+    prompt: '执行检查',
+    project: { provider: 'codex', cwd: f.projectDir, fallbackProviders: ['codex', 'claude', 'claude'] },
+  });
+  assert.equal(createdRes.status, 201);
+  const prop = await createdRes.json();
+  assert.deepEqual(prop.dispatchConfig.fallbackProviders, ['claude']);
+
+  const attempted = [];
+  f.setCreate(async ({ name, provider }) => {
+    attempted.push(provider);
+    if (provider === 'codex') throw Object.assign(new Error('codex 429'), { notStarted: true });
+    return { provider, threadId: null, tmuxSession: name, paneId: '%91' };
+  });
+  const acceptedRes = await f.req(`/proposals/${prop.id}/accept`, 'POST', {});
+  assert.equal(acceptedRes.status, 200);
+  const accepted = await acceptedRes.json();
+  assert.deepEqual(attempted, ['codex', 'claude']);
+  assert.equal(accepted.proposal.dispatchResult.requestedProvider, 'codex');
+  assert.equal(accepted.proposal.dispatchResult.realizedProvider, 'claude');
+  assert.equal(accepted.proposal.dispatchResult.fallbackUsed, true);
+});

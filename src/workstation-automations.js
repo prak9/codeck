@@ -17,6 +17,22 @@ function problem(message, status = 400) { return workstationError(status, messag
 
 const providers = DISPATCH_PROVIDER_IDS;
 
+function normalizeFallbackProviders(raw, primary) {
+  if (raw === undefined || raw === null) return [];
+  if (!Array.isArray(raw)) throw problem('备选 Agent 列表格式无效');
+  const seen = new Set(primary ? [primary] : []);
+  const out = [];
+  for (const entry of raw) {
+    if (typeof entry !== 'string' || !entry.trim()) throw problem('备选 Agent 仅支持 codex、claude 或 qodercli');
+    const id = entry.trim();
+    if (!providers.includes(id)) throw problem('备选 Agent 仅支持 codex、claude 或 qodercli');
+    if (seen.has(id)) continue;
+    seen.add(id);
+    out.push(id);
+  }
+  return out;
+}
+
 function targetOf(session) {
   if (!session.agent?.id || !providers.includes(session.agent.kind)) throw problem('请选择支持调度且具有对话身份的会话', 409);
   const { provider, threadId } = sessionTarget([session], session.name);
@@ -146,11 +162,32 @@ export function createWorkstationAutomations({ store, tracking, listSessions, se
     try { dueAt = keepDue ? prior.dueAt : calendar ? nextCalendarDue(calendar, now()) : input.dueAt ?? (recurrenceMs && now() + recurrenceMs); }
     catch (error) { throw problem(error.message); }
     if (!Number.isSafeInteger(dueAt) || dueAt <= 0) throw problem('请提供检查时间');
+    const primaryProvider = project?.provider ?? target?.provider ?? prior?.provider;
+    const rawFallbacks = input.fallbackProviders !== undefined
+      ? input.fallbackProviders
+      : (project?.fallbackProviders !== undefined
+        ? project.fallbackProviders
+        : prior?.payload?.workstation?.fallbackProviders);
+    const fallbackProviders = normalizeFallbackProviders(rawFallbacks, primaryProvider);
+    if (input.urgent !== undefined && typeof input.urgent !== 'boolean') {
+      throw problem('urgent 标记须为布尔值');
+    }
+    const urgent = input.urgent !== undefined ? input.urgent : (prior?.payload?.workstation?.urgent === true);
     const payload = { ...prior?.payload };
     if (calendar) payload.calendar = calendar; else delete payload.calendar;
-    if (!legacy) payload.workstation = { target, cwd, botId: bot?.id || null, taskId: task?.id || null, ...script };
+    if (!legacy) {
+      payload.workstation = {
+        target,
+        cwd,
+        botId: bot?.id || null,
+        taskId: task?.id || null,
+        ...script,
+        ...(fallbackProviders.length ? { fallbackProviders } : {}),
+        ...(urgent ? { urgent: true } : {}),
+      };
+    }
     return { kind: recurrenceMs !== null ? 'schedule' : 'follow_up', reason: input.reason.trim(), sessionName,
-      provider: project?.provider ?? target?.provider ?? prior?.provider, threadId: target?.threadId ?? (legacy ? prior.threadId : null),
+      provider: primaryProvider, threadId: target?.threadId ?? (legacy ? prior.threadId : null),
       cwd, check, recurrenceMs, dueAt, status: 'active', payload, ...(legacy && { scopeKey }), keepDue };
 
   }
@@ -173,20 +210,29 @@ export function createWorkstationAutomations({ store, tracking, listSessions, se
     WHERE c.task_id IS NULL AND c.status='enqueued' AND c.pane_id IS NOT NULL`;
   function bind(row, session) {
     const plan = JSON.parse(row.payload_json);
+    const expectedProvider = plan.realizedProvider || plan.provider;
     const matchesPane = session?.paneId === row.pane_id && session.createdAt >= row.launched_after - 999 && session.createdAt <= row.launched_before;
-    if (!matchesPane || !session.agent?.id || session.agent.kind !== plan.provider) {
+    if (!matchesPane || !session.agent?.id || session.agent.kind !== expectedProvider) {
       if (row.dispatch_status === 'launched' && now() - row.launched_before >= 120_000) {
+        const timeoutMsg = '已创建会话，等待核实原执行身份；请检查该会话';
+        const nextError = row.error && row.error.startsWith('已显式降级：')
+          ? `${row.error}；${timeoutMsg}`
+          : timeoutMsg;
         store.db.prepare("UPDATE timer_checks SET dispatch_status='unknown',error=? WHERE timer_id=? AND occurrence=?")
-          .run('已创建会话，等待核实原执行身份；请检查该会话', row.timer_id, row.occurrence);
+          .run(nextError, row.timer_id, row.occurrence);
       }
       return;
     }
     const target = targetOf(session), botId = plan.workstation.botId;
     const task = tracking.trackTask({ title: plan.reason.slice(0, 256), target, botId: botId && tracking.bot(botId) ? botId : null,
       anchor: 'automation:' + row.event_id, status: 'active' });
-    tracking.recordRun(task.id, { id: row.event_id, target, status: 'launched', summary: '独立会话已启动' });
-    store.db.prepare("UPDATE timer_checks SET task_id=?,dispatch_status='launched',error=NULL WHERE timer_id=? AND occurrence=?")
-      .run(task.id, row.timer_id, row.occurrence);
+    const runSummary = plan.fallbackUsed && plan.requestedProvider && plan.realizedProvider
+      ? `独立会话已启动（已显式降级：${plan.requestedProvider} → ${plan.realizedProvider}）`
+      : '独立会话已启动';
+    tracking.recordRun(task.id, { id: row.event_id, target, status: 'launched', summary: runSummary });
+    const keepError = row.error && row.error.startsWith('已显式降级：') ? row.error : null;
+    store.db.prepare("UPDATE timer_checks SET task_id=?,dispatch_status='launched',error=? WHERE timer_id=? AND occurrence=?")
+      .run(task.id, keepError, row.timer_id, row.occurrence);
   }
   async function reconcileBindings() {
     const pending = store.db.prepare(bindingQuery + " AND c.dispatch_status='launched'").all();
@@ -323,6 +369,16 @@ export function createWorkstationAutomations({ store, tracking, listSessions, se
     const failoverNote = failoverMeta?.fallbackUsed
       ? `已显式降级：${failoverMeta.requestedProvider} → ${failoverMeta.realizedProvider}（主路径失败：${failoverMeta.fallbackAttempts[0]?.error || '未知原因'}）`
       : null;
+    if (expectedProvider !== p.provider) {
+      const updatedPayload = {
+        ...p,
+        requestedProvider: p.provider,
+        realizedProvider: expectedProvider,
+        ...(failoverMeta ? { fallbackUsed: failoverMeta.fallbackUsed, fallbackAttempts: failoverMeta.fallbackAttempts } : {}),
+      };
+      store.db.prepare('UPDATE events SET payload_json=?,updated_at=? WHERE id=?')
+        .run(JSON.stringify(updatedPayload), now(), event.id);
+    }
     store.db.prepare("UPDATE timer_checks SET pane_id=?,launched_before=?,dispatch_status='launched',error=? WHERE event_id=? AND status='enqueued'")
       .run(launched.paneId, now(), failoverNote, event.id);
     return {
@@ -381,7 +437,10 @@ export function createWorkstationAutomations({ store, tracking, listSessions, se
       const fingerprint = requestId && digest(JSON.stringify([input.reason, input.sessionName, input.botId, input.taskId, input.dueAt, input.recurrenceMs,
         target?.session, target?.provider, target?.threadId, target?.createdAt, calendar?.time, calendar?.timeZone, calendar?.weekdays === true, input.check,
         ...(input.script != null ? [input.script, input.channelId] : []),
-        ...(input.project != null ? ['project', input.project.provider, input.project.cwd] : [])]));
+        ...(input.project != null ? ['project', input.project.provider, input.project.cwd] : []),
+        ...(input.fallbackProviders !== undefined ? ['fallbacks', input.fallbackProviders] : []),
+        ...(input.project?.fallbackProviders !== undefined ? ['projectFallbacks', input.project.fallbackProviders] : []),
+        ...(input.urgent !== undefined ? ['urgent', input.urgent] : [])]));
       function saved() {
         const rule = requestId && store.getTimer(id);
         if (rule && rule.payload.workstation?.fingerprint !== fingerprint) throw problem('同一保存请求标识已用于另一份规则', 409);

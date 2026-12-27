@@ -66,6 +66,12 @@ test('multi-item system clipboard supports create, pin ordering, edit, delete, c
   const reloaded = createClipboardStore(path.join(root, 'clipboards.json'));
   assert.equal((await reloaded.get(c2.id)).content, '更新后的内容');
 
+  // Non-array ids must be rejected with 400 instead of silently clearing all clipboards
+  assert.equal((await req('/api/clipboards/clear', 'POST', { ids: c1.id })).status, 400);
+  assert.equal((await req('/api/clipboards/clear', 'POST', { ids: 123 })).status, 400);
+  await assert.rejects(() => store.clear({ ids: c1.id }), /格式无效/);
+  assert.equal((await (await req('/api/clipboards')).json()).clipboards.length, 3);
+
   // Clear unpinned preserves pinned c1
   const cleared = await (await req('/api/clipboards/clear', 'POST', { keepPinned: true })).json();
   assert.equal(cleared.deletedCount, 2);

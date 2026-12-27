@@ -951,7 +951,10 @@ export function createBlackboardStore(filePath, {
     });
     if (forSite) {
       const bridge = buildSiteFrameBridgeScript(cleanRel);
-      html = html.includes('</body>') ? html.replace('</body>', `${bridge}</body>`) : `${html}${bridge}`;
+      const bodyCloseIdx = html.lastIndexOf('</body>');
+      html = bodyCloseIdx >= 0
+        ? `${html.slice(0, bodyCloseIdx)}${bridge}${html.slice(bodyCloseIdx)}`
+        : `${html}${bridge}`;
     }
 
     const notes = (bb.notes || [])

@@ -2318,3 +2318,26 @@ test('AGY received receipt becomes dismissible after wait timeout without losing
   assert.equal(latestDelivery().dismissible, true);
   socket.close();
 });
+
+test('expired or already-resolved approval responses purge pendingRequests and deliveredRequests so zombie items disappear', async () => {
+  const { backends, hub } = setup();
+  const socket = new FakeSocket();
+  hub.handleConnection(socket);
+  send(socket, { type: 'openThread', id: 1, provider: 'codex', threadId: 'codex-thread', tmuxSession: 'codex-project' });
+  await waitFor(() => socket.sent.some((m) => m.id === 1 && m.ok));
+
+  backends.codex.emit('serverRequest', {
+    id: 'req-exp-1',
+    method: 'item/commandExecution/requestApproval',
+    params: { threadId: 'codex-thread', turnId: 'turn-1', command: 'rm -rf /tmp/x' },
+  });
+  assert.equal(hub.pendingRequests.size, 1);
+
+  backends.codex.respond = async () => { throw new Error('Request expired before response'); };
+  send(socket, { type: 'resolveApproval', id: 99, provider: 'codex', threadId: 'codex-thread', requestId: 'req-exp-1', decision: 'accept' });
+  await waitFor(() => socket.sent.some((m) => m.id === 99));
+  assert.equal(socket.sent.find((m) => m.id === 99).ok, false);
+  assert.equal(hub.pendingRequests.size, 0, 'expired request must be removed from pendingRequests');
+  assert.equal(hub.clients.get(socket).deliveredRequests.size, 0, 'expired request must be removed from deliveredRequests');
+  socket.close();
+});

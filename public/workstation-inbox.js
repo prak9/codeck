@@ -249,6 +249,23 @@ export async function renderInbox(host, { token, jump, jumpByName, openTask, onC
   let focusedDecisionIndex = 0;
   let autoAdvance = true;
   let activeDecisionDeck = [];
+  let shortcutBusy = false;
+  let disposed = false;
+  const activeSpeechInputs = new Set();
+
+  function disposeSpeechInputs() {
+    for (const speech of activeSpeechInputs) {
+      try { speech.dispose?.(); } catch { /* Ignore speech teardown errors. */ }
+    }
+    activeSpeechInputs.clear();
+  }
+
+  function dispose() {
+    if (disposed) return;
+    disposed = true;
+    disposeSpeechInputs();
+    window.removeEventListener('keydown', onQuickKeyDown);
+  }
 
   function syncFocusedDecisionCard() {
     focusedDecisionIndex = clampDecisionIndex(focusedDecisionIndex, activeDecisionDeck.length);
@@ -299,6 +316,7 @@ export async function renderInbox(host, { token, jump, jumpByName, openTask, onC
     micBtn.setAttribute('aria-label', '语音备注');
     micBtn.title = '语音输入备注';
     if (speech.supported) {
+      activeSpeechInputs.add(speech);
       micBtn.addEventListener('click', () => {
         if (speech.active) {
           speech.stop();
@@ -308,6 +326,8 @@ export async function renderInbox(host, { token, jump, jumpByName, openTask, onC
         speech.start();
       });
       row.append(micBtn);
+    } else {
+      speech.dispose?.();
     }
     return {
       node: row,
@@ -328,11 +348,11 @@ export async function renderInbox(host, { token, jump, jumpByName, openTask, onC
   }
 
   function onQuickKeyDown(event) {
-    if (!view.isConnected) {
-      window.removeEventListener('keydown', onQuickKeyDown);
+    if (disposed || !view.isConnected) {
+      dispose();
       return;
     }
-    if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
+    if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.repeat) return;
     if (view.closest('[hidden]') || document.querySelector('dialog[open]')) return;
     if (viewMode !== 'inbox' || !activeDecisionDeck.length || !todosOpen) return;
     const action = resolveQuickDecisionShortcut(event);
@@ -345,12 +365,19 @@ export async function renderInbox(host, { token, jump, jumpByName, openTask, onC
       return;
     }
     const current = activeDecisionDeck[clampDecisionIndex(focusedDecisionIndex, activeDecisionDeck.length)];
-    if (!current) return;
-    if (action === 'accept' && typeof current.accept === 'function') {
-      void current.accept();
-    } else if (action === 'skip' && typeof current.skip === 'function') {
-      void current.skip();
-    }
+    if (!current || shortcutBusy) return;
+    const handler = action === 'accept' ? current.accept : action === 'skip' ? current.skip : null;
+    if (typeof handler !== 'function') return;
+    shortcutBusy = true;
+    showNotice('');
+    Promise.resolve()
+      .then(() => handler())
+      .catch((error) => {
+        if (view.isConnected && !disposed) showNotice(error?.message || '快捷操作失败');
+      })
+      .finally(() => {
+        shortcutBusy = false;
+      });
   }
   window.addEventListener('keydown', onQuickKeyDown);
 
@@ -1109,6 +1136,7 @@ export async function renderInbox(host, { token, jump, jumpByName, openTask, onC
 
     composerHost.hidden = true;
     composerHost.replaceChildren();
+    disposeSpeechInputs();
     content.replaceChildren();
 
     const filters = el('div', null, 'ws-inbox-filters ws-read-filters');
@@ -1179,6 +1207,7 @@ export async function renderInbox(host, { token, jump, jumpByName, openTask, onC
       actionButton('刷新', () => load()),
     );
 
+    disposeSpeechInputs();
     content.replaceChildren();
 
     // Pre-parse proposals so we can sort urgent alerts above calm digests & compute accurate filter counts.
@@ -1382,7 +1411,7 @@ export async function renderInbox(host, { token, jump, jumpByName, openTask, onC
       request('/api/workstation/inbox/read'),
       request('/api/workstation/inbox').catch(() => null),
     ]);
-    if (ticket !== generation || !view.isConnected) return;
+    if (ticket !== generation || disposed || !view.isConnected) return;
     if (inboxData?.counts) {
       latestData = inboxData;
       onCountsChange?.(inboxData.counts);
@@ -1393,7 +1422,7 @@ export async function renderInbox(host, { token, jump, jumpByName, openTask, onC
   async function load() {
     const ticket = ++generation;
     const data = await request('/api/workstation/inbox');
-    if (ticket !== generation || !view.isConnected) return;
+    if (ticket !== generation || disposed || !view.isConnected) return;
     paintData(data);
   }
 
@@ -1402,6 +1431,11 @@ export async function renderInbox(host, { token, jump, jumpByName, openTask, onC
     return load();
   }
 
-  await load();
-  return { refresh: refreshCurrentView };
+  try {
+    await load();
+  } catch (error) {
+    dispose();
+    throw error;
+  }
+  return { refresh: refreshCurrentView, dispose };
 }

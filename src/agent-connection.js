@@ -1335,7 +1335,12 @@ export class AgentHub {
       this.pendingRequests.delete(key);
       for (const client of this.clients.values()) client.deliveredRequests.delete(key);
     } catch (error) {
-      if (!/already resolved|expired/i.test(error.message)) this.resolvedRequests.delete(key);
+      if (/already resolved|expired/i.test(error.message)) {
+        this.pendingRequests.delete(key);
+        for (const client of this.clients.values()) client.deliveredRequests.delete(key);
+      } else {
+        this.resolvedRequests.delete(key);
+      }
       throw error;
     }
   }
