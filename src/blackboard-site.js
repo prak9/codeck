@@ -558,6 +558,27 @@ function docPathFromLocation() {
   return BOOT.initialDocPath || orderedFiles[0]?.path || '';
 }
 
+function bindFrameThemeSync(frame) {
+  frame.addEventListener('load', () => {
+    const mode = document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';
+    try { frame.contentWindow?.postMessage({ type: 'codeck-bb-theme', theme: mode }, '*'); } catch {}
+  });
+}
+
+function loadFrameSrc(nextSrc) {
+  const prev = els.frame;
+  const fresh = document.createElement('iframe');
+  fresh.id = 'bbContentFrame';
+  fresh.className = 'doc-frame';
+  fresh.title = '项目文档正文';
+  fresh.setAttribute('sandbox', 'allow-scripts');
+  fresh.setAttribute('referrerpolicy', 'no-referrer');
+  fresh.src = nextSrc;
+  bindFrameThemeSync(fresh);
+  prev.replaceWith(fresh);
+  els.frame = fresh;
+}
+
 function selectDoc(relPath, { push = false, replace = false, cacheBust = '' } = {}) {
   if (authExpired) return;
   currentPath = String(relPath || '');
@@ -576,10 +597,9 @@ function selectDoc(relPath, { push = false, replace = false, cacheBust = '' } = 
     return;
   }
   els.empty.hidden = true;
-  els.frame.hidden = false;
   const qs = new URLSearchParams({ path: currentPath, site: '1' });
   if (cacheBust) qs.set('v', String(cacheBust));
-  els.frame.src = '/blackboards/' + encodeURIComponent(bbId) + '/content?' + qs.toString();
+  loadFrameSrc('/blackboards/' + encodeURIComponent(bbId) + '/content?' + qs.toString());
   if (drawerOpen) renderDrawer();
 }
 
@@ -814,10 +834,7 @@ window.addEventListener('popstate', (event) => {
   if (nextPath) selectDoc(nextPath, { push: false });
 });
 
-els.frame.addEventListener('load', () => {
-  const mode = document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';
-  try { els.frame.contentWindow?.postMessage({ type: 'codeck-bb-theme', theme: mode }, '*'); } catch {}
-});
+bindFrameThemeSync(els.frame);
 
 els.bbSelect.onchange = () => {
   if (els.bbSelect.value && els.bbSelect.value !== bbId) {

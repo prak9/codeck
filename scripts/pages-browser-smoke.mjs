@@ -60,7 +60,7 @@ try {
     const metric = await reportFrame.locator('header aside').boundingBox();
     assert.ok(width > 700 ? metric.x >= headline.x + headline.width : metric.y >= headline.y + headline.height);
     assert.equal(await reportFrame.locator('main').evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
-    assert.equal(await page.locator('#share-page').count(), 0);
+    assert.equal(await page.locator('#share-page').count(), 1);
     await page.screenshot({ path: path.join(directory, `report-${width}.png`) });
     await page.locator('.page-evidence summary').click();
     await page.getByText('尚未做真实设备验证', { exact: true }).waitFor();
