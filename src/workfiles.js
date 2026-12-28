@@ -313,6 +313,7 @@ export function mountWorkfiles(app, { store, pages, sessions, ownerOnly }) {
   });
   app.post(route, ownerOnly, async (req, res, next) => {
     try {
+      res.set('Cache-Control', 'private, no-store');
       if (!req.body?.identity) throw fail('缺少会话身份，请重新打开工作文件', 409);
       const session = await resolve(req);
       res.status(201).json(await store.put(session, req.body));
@@ -320,6 +321,7 @@ export function mountWorkfiles(app, { store, pages, sessions, ownerOnly }) {
   });
   app.patch(`${route}/:id`, ownerOnly, async (req, res, next) => {
     try {
+      res.set('Cache-Control', 'private, no-store');
       if (!req.body?.identity) throw fail('缺少会话身份', 409);
       res.json(await store.edit(await resolve(req), req.params.id, req.body));
     } catch (error) { next(error); }

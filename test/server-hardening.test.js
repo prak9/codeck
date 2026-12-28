@@ -33,7 +33,7 @@ function httpsRequest(port, reqPath, { method = 'GET', headers = {}, body = null
 
 test('server.js hardening invariants: post-auth JSON limits, webAuthEnabled gate, final error handler', () => {
   const src = fs.readFileSync(new URL('../src/server.js', import.meta.url), 'utf8');
-  const authIdx = src.indexOf("app.use('/api', authenticateApiRequest)");
+  const authIdx = src.indexOf('authenticateApiRequest);');
   const apiJsonIdx = src.indexOf('if (req.auth?.owner)');
   const controlPlaneIdx = src.indexOf('mountControlPlaneRoutes(');
   const errorHandlerIdx = src.indexOf('if (res.headersSent) return next(error);');
@@ -152,7 +152,7 @@ test('isolated HTTPS server resists malformed WS upgrade, honors webAuthEnabled 
   });
   assert.equal(shareLarge.status, 413);
 
-  // Authenticated owner CAN publish a >16kb page via /api/pages
+  // Authenticated owner CAN publish a >16kb page via /api/pages AND submit >16kb UTF-8 owner payloads (e.g. Inbox proposals)
   const ownerLarge = await httpsRequest(port, '/api/pages', {
     method: 'POST',
     headers: {
@@ -163,6 +163,47 @@ test('isolated HTTPS server resists malformed WS upgrade, honors webAuthEnabled 
     body: largePayload,
   });
   assert.equal(ownerLarge.status, 201);
+
+  const largeProposal = JSON.stringify({
+    title: '长中文提案回归',
+    summary: '测'.repeat(3_500),
+    evidence: '证'.repeat(3_500),
+    source: 'mission_loop',
+    dispatchMode: 'project',
+    project: { provider: 'codex', cwd: dir },
+    prompt: '验证长中文提案可正常写入 Inbox',
+  });
+  assert.ok(Buffer.byteLength(largeProposal) > 20_000, 'test proposal payload must exceed legacy 16kb cap');
+  const shareProposal = await httpsRequest(port, '/api/workstation/proposals', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${shareToken}`,
+      'Content-Type': 'application/json',
+      'Content-Length': String(Buffer.byteLength(largeProposal)),
+    },
+    body: largeProposal,
+  });
+  assert.equal(shareProposal.status, 413, 'share token must remain capped at 16kb');
+  const ownerProposal = await httpsRequest(port, '/api/workstation/proposals', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${ownerToken}`,
+      'Content-Type': 'application/json',
+      'Content-Length': String(Buffer.byteLength(largeProposal)),
+    },
+    body: largeProposal,
+  });
+  assert.equal(ownerProposal.status, 201, 'owner >16kb Inbox proposal must succeed under 512kb owner parser');
+  assert.equal(ownerProposal.headers['cache-control'], 'private, no-store');
+
+  // Core /api/* admin/session/task routes always enforce Cache-Control: private, no-store
+  for (const apiPath of ['/api/sessions', '/api/tasks', '/api/services']) {
+    const apiRes = await httpsRequest(port, apiPath, {
+      headers: { Authorization: `Bearer ${ownerToken}` },
+    });
+    assert.equal(apiRes.status, 200, `${apiPath} should return 200`);
+    assert.equal(apiRes.headers['cache-control'], 'private, no-store', `${apiPath} must enforce private, no-store`);
+  }
 
   // 4. Error handler mounted after mountControlPlaneRoutes preserves JSON 4xx statuses
   const badJson = await httpsRequest(port, '/api/workstation/bots', {

@@ -116,7 +116,7 @@ const authRateLimiter = createAuthRateLimiter();
 app.disable('x-powered-by');
 app.use(setSecurityHeaders);
 const parseJson = express.json({ limit: '16kb' });
-const parseClipboardJson = express.json({ limit: '512kb' });
+const parseOwnerJson = express.json({ limit: '512kb' });
 const parsePageJson = express.json({ limit: '20mb' });
 
 function setSecurityHeaders(_req, res, next) {
@@ -258,16 +258,15 @@ app.post('/api/web-logout', (_req, res) => {
   return res.status(204).end();
 });
 
-app.use('/api', authenticateApiRequest);
+app.use('/api', (_req, res, next) => {
+  res.set('Cache-Control', 'private, no-store');
+  next();
+}, authenticateApiRequest);
 app.use('/api', (req, res, next) => {
   if (req.method === 'POST' && ['/uploads/images', '/uploads/files'].includes(req.path)) return next();
   if (req.auth?.owner) {
-    if (req.path === '/clipboards' || req.path.startsWith('/clipboards/')
-      || req.path === '/blackboards' || req.path.startsWith('/blackboards/')
-      || (req.path.startsWith('/workstation/bots/') && req.path.endsWith('/soul'))) {
-      return parseClipboardJson(req, res, next);
-    }
     if (req.path === '/pages' || req.path.startsWith('/pages/')) return parsePageJson(req, res, next);
+    return parseOwnerJson(req, res, next);
   }
   return parseJson(req, res, next);
 });
@@ -319,7 +318,7 @@ const pageAuth = (req, res, next) => {
 const parseBrowserActionJson = (req, res, next) => (
   req.method === 'GET' || req.method === 'HEAD'
     ? next()
-    : pageAuth(req, res, () => parseClipboardJson(req, res, next))
+    : pageAuth(req, res, () => parseOwnerJson(req, res, next))
 );
 app.use('/pages', parseBrowserActionJson);
 app.use('/blackboards', parseBrowserActionJson);
