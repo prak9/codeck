@@ -210,3 +210,29 @@ test('fast vertical swipe glides with momentum after touchend and stops immediat
   container.dispatchEvent(touchEvent('touchstart', [{ clientX: 20, clientY: 180 }]));
   assert.equal(frames.size, 0, 'touchstart cancels active momentum immediately');
 });
+
+test('horizontal-dominant edge swipe yields to drawer gestures without scrolling or stopping propagation', async (t) => {
+  const scrolls = [];
+  const container = new EventTarget();
+  container.querySelector = () => ({ clientHeight: 200 });
+  const terminal = {
+    rows: 10, options: { fontSize: 16 },
+    clearSelection() {}, getSelection: () => '', hasSelection: () => false,
+  };
+  const cancel = bindMobileScroll(container, terminal, (rows) => scrolls.push(rows), {
+    isMobile: () => true, getViewportScale: () => 1, longPressMs: 50,
+  });
+  t.after(cancel);
+
+  let stopped = false;
+  const moveEvent = (x, y) => {
+    const ev = touchEvent('touchmove', [{ clientX: x, clientY: y }]);
+    ev.stopPropagation = () => { stopped = true; };
+    return ev;
+  };
+  container.dispatchEvent(touchEvent('touchstart', [{ clientX: 24, clientY: 200 }]));
+  container.dispatchEvent(moveEvent(60, 206));
+  container.dispatchEvent(moveEvent(180, 218));
+  assert.deepEqual(scrolls, [], 'horizontal swipe must not scroll terminal');
+  assert.equal(stopped, false, 'horizontal swipe must not stopPropagation and hijack drawer drag');
+});

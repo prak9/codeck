@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {
   bindBottomSheetGestures,
+  bindMobileDrawerGestures,
   computeDrawerDragOffset,
   isHorizontalSwipeIntent,
   isVerticalSwipeDownIntent,
@@ -197,10 +198,68 @@ test('bindBottomSheetGestures ignores downward swipes inside scrolled nested con
       listeners.get('touchend')({});
       assert.equal(prevented, true);
       assert.equal(closedCount, 2);
+
+      // touchcancel past dismiss threshold must abort and reset styles without closing sheet
+      listeners.get('touchstart')({ target: headerNode, touches: [{ clientX: 100, clientY: 100 }] });
+      listeners.get('touchmove')({
+        touches: [{ clientX: 100, clientY: 280 }],
+        cancelable: true,
+        preventDefault() {},
+      });
+      listeners.get('touchcancel')({});
+      assert.equal(closedCount, 2, 'touchcancel must never close bottom sheet');
+      assert.equal(sheet.style.transform, '');
     } finally {
       unbind();
     }
   } finally {
     globalThis.document = prevDoc;
+  }
+});
+
+test('bindMobileDrawerGestures aborts on touchcancel without committing open/close/panel-back', () => {
+  const listeners = new Map();
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  globalThis.window = { innerWidth: 390 };
+  globalThis.document = {
+    querySelector: () => null,
+    addEventListener(type, fn) { listeners.set(type, fn); },
+    removeEventListener(type) { listeners.delete(type); },
+  };
+  let opened = 0;
+  let closed = 0;
+  let backed = 0;
+  const drawer = {
+    style: {},
+    classList: { add() {}, remove() {} },
+    getBoundingClientRect: () => ({ width: 300 }),
+  };
+  const scrim = { style: {}, classList: { add() {}, remove() {} } };
+  const target = { closest: () => null };
+  try {
+    const unbind = bindMobileDrawerGestures({
+      drawer,
+      scrim,
+      isMobile: () => true,
+      isOpen: () => false,
+      onOpen: () => { opened += 1; },
+      onClose: () => { closed += 1; },
+      onPanelBack: () => { backed += 1; },
+    });
+    try {
+      listeners.get('touchstart')({ target, touches: [{ clientX: 8, clientY: 200 }] });
+      listeners.get('touchmove')({ touches: [{ clientX: 200, clientY: 202 }], cancelable: true, preventDefault() {} });
+      listeners.get('touchcancel')({});
+      assert.equal(opened, 0);
+      assert.equal(closed, 0);
+      assert.equal(backed, 0);
+      assert.equal(drawer.style.transform, '');
+    } finally {
+      unbind();
+    }
+  } finally {
+    globalThis.document = prevDoc;
+    globalThis.window = prevWin;
   }
 });

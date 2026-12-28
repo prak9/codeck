@@ -704,6 +704,13 @@ export function createMissionLoop({
       if (probed.length) available = probed;
     }
 
+    const pickDefaultCritic = (leadId, workerId) => (
+      available.find((id) => id !== workerId && id !== leadId)
+      || available.find((id) => id !== workerId)
+      || COUNCIL_PROVIDER_IDS.find((id) => id !== workerId)
+      || 'claude'
+    );
+
     const pickLead = leadProvider ? String(leadProvider).trim() : (available.includes('codex') ? 'codex' : available[0] || 'codex');
     if (!isCouncilProvider(pickLead)) throw missionError(400, `不支持的 Lead 引擎：${pickLead}`);
 
@@ -712,21 +719,15 @@ export function createMissionLoop({
 
     const rawCritic = criticProvider === false || criticProvider === null ? 'none' : String(criticProvider || '').trim();
     if (skipCritic || ['none', 'off', 'false', 'disabled'].includes(rawCritic.toLowerCase())) {
-      return { lead: pickLead, worker: pickWorker, critic: null };
+      return { lead: pickLead, worker: pickWorker, critic: null, available, pickDefaultCritic };
     }
 
-    let pickCritic = rawCritic;
-    if (!pickCritic) {
-      pickCritic = available.find((id) => id !== pickWorker && id !== pickLead)
-        || available.find((id) => id !== pickWorker)
-        || COUNCIL_PROVIDER_IDS.find((id) => id !== pickWorker)
-        || 'claude';
-    }
+    let pickCritic = rawCritic || pickDefaultCritic(pickLead, pickWorker);
     if (!isCouncilProvider(pickCritic)) throw missionError(400, `不支持的 Critic 引擎：${pickCritic}`);
     if (!allowHomogeneousCritic && pickCritic === pickWorker) {
       throw missionError(400, `异构 Critic 引擎（${pickCritic}）不能与 Worker 引擎相同，避免同源盲区`);
     }
-    return { lead: pickLead, worker: pickWorker, critic: pickCritic };
+    return { lead: pickLead, worker: pickWorker, critic: pickCritic, available, pickDefaultCritic };
   }
 
   async function run({
@@ -804,21 +805,26 @@ export function createMissionLoop({
       allowHomogeneousCritic,
     });
 
-    const inheritBotModel = (explicitModel, explicitProvider, effectiveProvider, botProvider, botModel) => {
+    const botLeadOwner = String(
+      botMission.leadProvider || (providers.available.includes('codex') ? 'codex' : providers.available[0] || 'codex'),
+    ).trim();
+    const botWorkerOwner = String(botMission.workerProvider || botLeadOwner).trim();
+    const botCriticOwner = (isDisabledCriticToken(botMission.criticProvider) || botMission.skipCritic === true)
+      ? ''
+      : (String(botMission.criticProvider || '').trim() || providers.pickDefaultCritic(botLeadOwner, botWorkerOwner));
+
+    const inheritBotModel = (explicitModel, effectiveProvider, botOwnerProvider, botModel) => {
       const cleanExplicit = String(explicitModel || '').trim();
       if (cleanExplicit) return cleanExplicit;
       const cleanBotModel = String(botModel || '').trim();
       if (!cleanBotModel) return '';
-      const cleanBotProvider = String(botProvider || '').trim();
-      if (explicitProvider && (!cleanBotProvider || cleanBotProvider !== effectiveProvider)) return '';
-      if (cleanBotProvider && effectiveProvider && cleanBotProvider !== effectiveProvider) return '';
-      return cleanBotModel;
+      return effectiveProvider && botOwnerProvider && effectiveProvider === botOwnerProvider ? cleanBotModel : '';
     };
     const models = {
-      lead: inheritBotModel(leadModel, leadProvider, providers.lead, botMission.leadProvider, botMission.leadModel),
-      worker: inheritBotModel(workerModel, workerProvider, providers.worker, botMission.workerProvider, botMission.workerModel),
+      lead: inheritBotModel(leadModel, providers.lead, botLeadOwner, botMission.leadModel),
+      worker: inheritBotModel(workerModel, providers.worker, botWorkerOwner, botMission.workerModel),
       critic: providers.critic
-        ? inheritBotModel(criticModel, hasExplicitCritic ? normalizedCritic : '', providers.critic, botMission.criticProvider, botMission.criticModel)
+        ? inheritBotModel(criticModel, providers.critic, botCriticOwner, botMission.criticModel)
         : '',
     };
     const startedMs = now();

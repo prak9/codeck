@@ -143,7 +143,7 @@ export async function createCheckpoints(file, { now = Date.now } = {}) {
     }
     return next[session.name];
   }
-  const notice = kind => ({ id: crypto.randomUUID(), kind, at: new Date().toISOString() });
+  const notice = kind => ({ id: crypto.randomUUID(), kind, at: new Date(now()).toISOString() });
   function needsObserveUpdate(sessions) {
     const currentNow = now();
     const activeNames = new Set();
@@ -195,7 +195,7 @@ export async function createCheckpoints(file, { now = Date.now } = {}) {
         const pendingAdopt = prior && isPendingIdentity(prior.identity, session);
         const item = entry(next, session, value.newTask === true || (prior && !pendingAdopt && prior.identity !== identity(session)));
         if (progress) item.progress = progress;
-        item.text = value.text.trim(); item.updatedAt = new Date().toISOString();
+        item.text = value.text.trim(); item.updatedAt = new Date(now()).toISOString();
         if (value.attention === true || item.progress?.needsUser) item.attention = notice('review');
         else if (item.attention?.kind === 'review') item.attention = null;
       });

@@ -463,6 +463,36 @@ test('acquirePackLock, cooldown backoff, directorTitle, and provider missionExec
   assert.equal(effSwitched.workerTimeoutMs, 0, '--timeout override must clear inherited per-role workerTimeoutMs');
   assert.equal(effSwitched.criticTimeoutMs, 0, '--timeout override must clear inherited per-role criticTimeoutMs');
 
+  // Implicit critic flip on --worker override must NOT leak mode critic model across providers,
+  // while same-provider --lead override preserves mode lead model.
+  const modePackDir = path.join(root, 'mission-packs', 'mode-owner');
+  await fs.mkdir(modePackDir, { recursive: true });
+  await fs.writeFile(path.join(modePackDir, 'mission.json'), JSON.stringify({
+    title: '模式模型归属测试',
+    objective: '验证跨层模型归属隔离',
+    lead: { provider: 'agy', model: 'agy-pro' },
+    worker: { provider: 'codex' },
+    modes: {
+      fast: {
+        lead: { model: 'agy-fast' },
+        critic: { model: 'gemini-2.5-pro' },
+      },
+    },
+  }));
+  const loadedMode = await loadMissionPack('mode-owner', { dataDir: root });
+  const flipped = resolveEffectivePackSettings(loadedMode, {
+    mode: 'fast',
+    overrides: { workerProvider: 'agy' },
+  });
+  assert.equal(flipped.criticProvider, 'codex');
+  assert.equal(flipped.criticModel, '', 'implicit critic flip from agy -> codex must clear gemini-2.5-pro');
+  const sameLead = resolveEffectivePackSettings(loadedMode, {
+    mode: 'fast',
+    overrides: { leadProvider: 'agy' },
+  });
+  assert.equal(sameLead.leadProvider, 'agy');
+  assert.equal(sameLead.leadModel, 'agy-fast', 'same-provider --lead override must preserve mode lead model');
+
   // Non-dry-run mission-runner.mjs fails fast when Codeck client config is unavailable (zero silent degradation)
   const isolatedHome = await fs.mkdtemp(path.join(os.tmpdir(), 'codeck-no-client-'));
   t.after(() => fs.rm(isolatedHome, { recursive: true, force: true }));

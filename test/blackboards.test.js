@@ -758,4 +758,6 @@ test('Blackboard enforces srcdoc meta CSP, escapes non-Markdown HTML/fences, and
   assert.match(scriptMatch[1], /err\?\.status === 429/);
   assert.match(scriptMatch[1], /const watchedPath = currentPath/);
   assert.match(scriptMatch[1], /try \{ saved = localStorage\.getItem/);
+  assert.match(scriptMatch[1], /history\.replaceState\(\{ path: currentPath \}/);
+  assert.match(scriptMatch[1], /event\.state\?\.path \|\| docPathFromLocation\(\)/);
 });

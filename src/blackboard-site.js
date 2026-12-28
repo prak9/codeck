@@ -545,13 +545,28 @@ function updateDocChrome() {
   els.drawerBtn.textContent = '批注与审稿 (' + notesCount + ')';
 }
 
-function selectDoc(relPath, { push = false, cacheBust = '' } = {}) {
+function docPathFromLocation() {
+  const prefix = '/blackboards/' + encodeURIComponent(bbId) + '/doc/';
+  const pathname = window.location.pathname || '';
+  if (pathname.startsWith(prefix)) {
+    const rest = pathname.slice(prefix.length);
+    try {
+      const decoded = rest.split('/').filter(Boolean).map(decodeURIComponent).join('/');
+      if (decoded) return decoded;
+    } catch {}
+  }
+  return BOOT.initialDocPath || orderedFiles[0]?.path || '';
+}
+
+function selectDoc(relPath, { push = false, replace = false, cacheBust = '' } = {}) {
   if (authExpired) return;
   currentPath = String(relPath || '');
   lastWatch = null;
   if (push && currentPath) {
     const nextUrl = '/blackboards/' + encodeURIComponent(bbId) + '/doc/' + currentPath.split('/').map(encodeURIComponent).join('/');
     try { history.pushState({ path: currentPath }, '', nextUrl); } catch {}
+  } else if (replace && currentPath) {
+    try { history.replaceState({ path: currentPath }, '', window.location.href); } catch {}
   }
   updateDocChrome();
   renderTree();
@@ -578,8 +593,11 @@ async function loadTree({ keepDoc = false } = {}) {
   renderSectionPills();
   renderTree();
   if (target !== currentPath || !els.frame.getAttribute('src')) {
-    selectDoc(target, { push: false });
+    selectDoc(target, { push: false, replace: !window.history.state?.path });
   } else {
+    if (!window.history.state?.path && currentPath) {
+      try { history.replaceState({ path: currentPath }, '', window.location.href); } catch {}
+    }
     updateDocChrome();
     if (drawerOpen) renderDrawer();
   }
@@ -792,7 +810,8 @@ window.addEventListener('message', (event) => {
 });
 
 window.addEventListener('popstate', (event) => {
-  if (event.state?.path) selectDoc(event.state.path, { push: false });
+  const nextPath = event.state?.path || docPathFromLocation();
+  if (nextPath) selectDoc(nextPath, { push: false });
 });
 
 els.frame.addEventListener('load', () => {

@@ -86,3 +86,11 @@ test('renderWorkfileMarkdown keeps empty/invalid/javascript links as inert text 
     globalThis.location = prevLoc;
   }
 });
+
+test('remote-markdown guards inline ref slice without dropping images when display text is shortened', async () => {
+  const fs = await import('node:fs/promises');
+  const src = await fs.readFile(new URL('../public/remote-markdown.js', import.meta.url), 'utf8');
+  assert.doesNotMatch(src, /if\s*\(\s*ref\.end\s*>\s*text\.length\s*\)\s*return;/);
+  assert.match(src, /ref\.end\s*<=\s*text\.length/);
+  assert.match(src, /ref\.path\s*&&\s*byTarget\.get\(ref\.path\)/);
+});

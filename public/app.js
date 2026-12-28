@@ -5,7 +5,7 @@ import { bindAlwaysOnPanel } from './always-on-panel.js?v=8';
 import { bindWorkstation, workstationTarget } from './workstation.js?v=42';
 import { sessionExecutionState, executionLabel, checkpointLabel } from './execution-status.js?v=3';
 import { createTerminalStream, decodeTerminalSocketMessage } from './terminal-stream.js?v=2';
-import { bindMobileScroll } from './mobile-scroll.js?v=2';
+import { bindMobileScroll } from './mobile-scroll.js?v=3';
 import { CONTINUE_PROMPT } from './continue-prompt.js?v=3';
 import { bindTranscriptClick } from './terminal-transcript-click.js?v=1';
 import { bindTerminalHeartbeat } from './terminal-heartbeat.js?v=3';
@@ -96,7 +96,7 @@ import {
   saveZenMode,
   stepTerminalFontSize,
 } from './terminal-ux.js?v=2';
-import { bindBottomSheetGestures, bindMobileDrawerGestures } from './mobile-gestures.js?v=2';
+import { bindBottomSheetGestures, bindMobileDrawerGestures } from './mobile-gestures.js?v=3';
 import { resolveViewportGeometry } from './remote-viewport.js?v=1';
 import { sanitizeOfflineActionUrl } from './sw-policy.js?v=2';
 

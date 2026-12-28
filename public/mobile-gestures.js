@@ -224,16 +224,22 @@ export function bindMobileDrawerGestures({
     }
   }
 
+  function cancel() {
+    if (!track) return;
+    if (track.active) clearInlineStyles();
+    track = null;
+  }
+
   document.addEventListener('touchstart', onTouchStart, { passive: true });
   document.addEventListener('touchmove', onTouchMove, { passive: false });
   document.addEventListener('touchend', finish, { passive: true });
-  document.addEventListener('touchcancel', finish, { passive: true });
+  document.addEventListener('touchcancel', cancel, { passive: true });
 
   return () => {
     document.removeEventListener('touchstart', onTouchStart);
     document.removeEventListener('touchmove', onTouchMove);
     document.removeEventListener('touchend', finish);
-    document.removeEventListener('touchcancel', finish);
+    document.removeEventListener('touchcancel', cancel);
   };
 }
 
@@ -318,15 +324,22 @@ export function bindBottomSheetGestures({ isMobile, nonDismissibleIds = ['tokenD
     }
   }
 
+  function cancel() {
+    if (!drag) return;
+    const current = drag;
+    drag = null;
+    if (current.active) resetSheet(current.sheet);
+  }
+
   document.addEventListener('touchstart', onTouchStart, { passive: true });
   document.addEventListener('touchmove', onTouchMove, { passive: false });
   document.addEventListener('touchend', finish, { passive: true });
-  document.addEventListener('touchcancel', finish, { passive: true });
+  document.addEventListener('touchcancel', cancel, { passive: true });
 
   return () => {
     document.removeEventListener('touchstart', onTouchStart);
     document.removeEventListener('touchmove', onTouchMove);
     document.removeEventListener('touchend', finish);
-    document.removeEventListener('touchcancel', finish);
+    document.removeEventListener('touchcancel', cancel);
   };
 }

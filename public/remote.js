@@ -10,7 +10,7 @@ import { CONTINUE_PROMPT } from './continue-prompt.js?v=3';
 import { bindTerminalHeartbeat } from './terminal-heartbeat.js?v=3';
 import { clipboardFiles } from './clipboard-files.js?v=1';
 import { createRemoteImages } from './remote-images.js?v=3';
-import { renderReplyMarkdown } from './remote-markdown.js?v=4';
+import { renderReplyMarkdown } from './remote-markdown.js?v=5';
 import {
   agentActivityText,
   applyAcceptedUserMessage,
@@ -49,7 +49,7 @@ import {
   transcriptNeedsLatestButton,
 } from './remote-scroll.js?v=3';
 import { resolveViewportGeometry } from './remote-viewport.js?v=1';
-import { bindMobileDrawerGestures, bindBottomSheetGestures } from './mobile-gestures.js?v=2';
+import { bindMobileDrawerGestures, bindBottomSheetGestures } from './mobile-gestures.js?v=3';
 import { sanitizeOfflineActionUrl } from './sw-policy.js?v=2';
 import { createSpeechInput, mergeSpeechDraft } from './remote-speech.js?v=8';
 import { chooseStopScope } from './session-stop.js?v=1';

@@ -107,11 +107,16 @@ export function renderReplyMarkdown(node, text, images, makeFigure) {
       if (!byTarget.has(target)) byTarget.set(target, link);
     }
     images.forEach((ref, index) => {
-      if (ref.end > text.length) return;
       // The source may use a relative spelling (e.g. ~/plot.png), while ref.path is canonical.
-      const inline = Number.isInteger(ref.start) && markdown.parseInline(text.slice(ref.start, ref.end), {})[0]?.children?.[0];
+      // Guard only the inline slice lookup so shortened display text still falls back to path/url or staging append.
+      const inline = Number.isInteger(ref.start) && Number.isInteger(ref.end) && ref.start >= 0 && ref.end <= text.length
+        ? markdown.parseInline(text.slice(ref.start, ref.end), {})[0]?.children?.[0]
+        : null;
       const target = inline && (inline.attrGet('src') || inline.attrGet('href'));
-      const placeholder = target && byTarget.get(target);
+      const placeholder = (target && byTarget.get(target))
+        || (ref.path && byTarget.get(ref.path))
+        || (ref.url && byTarget.get(ref.url))
+        || null;
       const marker = document.createElement('span');
       marker.setAttribute('data-codeck-image-idx', String(index));
       marker.setAttribute('data-codeck-image-key', imageRefKey(ref));

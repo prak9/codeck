@@ -302,12 +302,8 @@ export function createWorkstationAutomations({ store, tracking, listSessions, se
         store.db.prepare("UPDATE timer_checks SET dispatch_status='skipped' WHERE event_id=? AND status='enqueued'").run(event.id);
         return { status: 'done' };
       }
+      if (closed) return { status: 'requeue' };
       helpers.markSubmitting('script-' + event.id);
-      if (closed) {
-        const error = '服务正在关闭，脚本未启动，结果待核实';
-        store.db.prepare("UPDATE timer_checks SET dispatch_status='unknown',error=? WHERE event_id=? AND status='enqueued'").run(error, event.id);
-        return { status: 'unknown', error };
-      }
       const runResult = await new Promise((resolve, reject) => {
         let settled = false;
         let timedOut = false;

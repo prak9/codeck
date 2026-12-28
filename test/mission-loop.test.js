@@ -1046,4 +1046,51 @@ test('MissionLoop supports disabling Critic cleanly, maps HARD_BLOCKER/unknown v
   });
   assert.equal(seenModels.find((m) => m.role === 'worker')?.model, '');
   assert.equal(seenModels.find((m) => m.role === 'critic')?.model, '');
+
+  // Implicit criticProvider flips when workerProvider is overridden -> must NOT leak botMission.criticModel
+  const implicitCriticBot = workstation.createBot({
+    name: '隐式审稿归属主管',
+    purpose: '验证隐式 criticProvider 翻转不泄漏模型',
+    role: 'lead',
+    missionConfig: {
+      enabled: true,
+      leadProvider: 'agy',
+      workerProvider: 'agy',
+      criticModel: 'gpt-6-luna',
+    },
+    target: { session: 'implicit-critic', createdAt: 1003, provider: 'agy', threadId: 'th-imp' },
+  });
+  seenModels.length = 0;
+  await modelLoop.run({
+    title: '隐式审稿翻转',
+    objective: '覆盖 workerProvider 导致 critic 翻转',
+    botId: implicitCriticBot.id,
+    workerProvider: 'codex',
+  });
+  const flippedCriticCall = seenModels.find((m) => m.role === 'critic');
+  assert.notEqual(flippedCriticCall?.provider, 'codex');
+  assert.equal(flippedCriticCall?.model, '', 'auto-flipped critic provider must NOT inherit implicit codex criticModel');
+
+  // Re-enabling a bot with criticProvider: 'none' and stale criticModel must NOT leak stale criticModel
+  const disabledWithModelBot = workstation.createBot({
+    name: '禁用审稿残留模型主管',
+    purpose: '验证 criticProvider=none 重启时不泄漏旧 criticModel',
+    role: 'lead',
+    missionConfig: {
+      enabled: true,
+      leadProvider: 'agy',
+      workerProvider: 'codex',
+      criticProvider: 'none',
+      criticModel: 'gpt-6-luna',
+    },
+    target: { session: 'disabled-critic-model', createdAt: 1004, provider: 'agy', threadId: 'th-dis' },
+  });
+  seenModels.length = 0;
+  await modelLoop.run({
+    title: '重启审稿不泄漏残留模型',
+    objective: '验证 skipCritic=false 时不继承 disabled critic 的旧模型',
+    botId: disabledWithModelBot.id,
+    skipCritic: false,
+  });
+  assert.equal(seenModels.find((m) => m.role === 'critic')?.model, '');
 });

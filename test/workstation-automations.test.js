@@ -574,4 +574,30 @@ test('hanging Bot automation script is terminated on scriptTimeoutMs and on clos
   assert.equal(afterCap, beforeCap, 'lease_until must stop renewing once maxScriptLeaseMs elapses');
   releaseHandler({ status: 'done' });
   await leaseDrain;
+
+  // Pre-spawn close() must requeue cleanly without markSubmitting or false 'unknown' status
+  const preCloseService = createWorkstationAutomations({
+    store,
+    tracking,
+    scriptDirectory: scriptDir,
+    scriptTimeoutMs: 30_000,
+    now: () => nowTs + 60_000,
+    listSessions: async () => [],
+    send: async () => ({}),
+    wake: () => {},
+  });
+  preCloseService.close();
+  const preEvt = await preCloseService.runNow(rule.id, 'hang-pre-close');
+  const preRuntime = createAlwaysOnRuntime({
+    store,
+    now: () => nowTs + 60_000,
+    handleScope: preCloseService.dispatch,
+  });
+  t.after(() => preRuntime.close());
+  await preRuntime.drainScope(rule.scopeKey);
+  const preEventRow = store.db.prepare('SELECT status, command_id FROM events WHERE id=?').get(preEvt.eventId);
+  const preCheckRow = store.db.prepare('SELECT dispatch_status FROM timer_checks WHERE event_id=?').get(preEvt.eventId);
+  assert.equal(preEventRow.status, 'pending', 'pre-spawn closed script must requeue as pending');
+  assert.equal(preEventRow.command_id, null, 'pre-spawn closed script must NOT markSubmitting');
+  assert.equal(preCheckRow.dispatch_status, null, 'pre-spawn closed script must NOT mark dispatch_status unknown');
 });

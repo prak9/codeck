@@ -430,25 +430,37 @@ export function resolveEffectivePackSettings(loaded, { mode = '', adapterOptions
   } else {
     criticProvider = defaultCritic;
   }
-  const resolveRoleModel = (effectiveProvider, overrideProvider, overrideModel, modeRole, cfgRole) => {
+  const cfgLeadOwner = String(cfg.lead.provider || 'agy').trim();
+  const cfgWorkerOwner = String(cfg.worker.provider || cfgLeadOwner).trim();
+  const cfgCriticOwner = (cfg.criticExplicit && cfg.critic.provider && !isDisabledCriticSpec(cfg.critic.provider))
+    ? String(cfg.critic.provider).trim()
+    : (cfgWorkerOwner === 'codex' ? 'agy' : 'codex');
+
+  const modeLeadOwner = String(modeLead?.provider || cfgLeadOwner).trim();
+  const modeWorkerOwner = String(modeWorker?.provider || cfgWorkerOwner).trim();
+  const modeCriticOwner = String(
+    modeCritic?.provider
+      || ((cfg.criticExplicit && cfg.critic.provider && !isDisabledCriticSpec(cfg.critic.provider))
+        ? cfg.critic.provider
+        : (modeWorkerOwner === 'codex' ? 'agy' : 'codex')),
+  ).trim();
+
+  const resolveRoleModel = (effectiveProvider, overrideModel, modeRole, modeOwner, cfgRole, cfgOwner) => {
     if (overrideModel !== undefined && overrideModel !== null) return String(overrideModel).trim();
-    const hasOverrideProvider = Boolean(overrideProvider && String(overrideProvider).trim());
-    if (modeRole) {
-      if (!hasOverrideProvider || effectiveProvider === modeRole.provider) {
-        if (modeRole.model) return String(modeRole.model).trim();
-        if (modeRole.provider) return '';
-      }
+    if (modeRole && effectiveProvider === modeOwner) {
+      if (modeRole.model) return String(modeRole.model).trim();
+      if (modeRole.provider) return '';
     }
-    if (cfgRole?.model && (effectiveProvider === cfgRole.provider || (!hasOverrideProvider && !cfgRole.provider))) {
+    if (cfgRole?.model && effectiveProvider === cfgOwner) {
       return String(cfgRole.model).trim();
     }
     return '';
   };
-  const leadModel = resolveRoleModel(leadProvider, overrides.leadProvider, overrides.leadModel, modeLead, cfg.lead);
-  const workerModel = resolveRoleModel(workerProvider, overrides.workerProvider, overrides.workerModel, modeWorker, cfg.worker);
+  const leadModel = resolveRoleModel(leadProvider, overrides.leadModel, modeLead, modeLeadOwner, cfg.lead, cfgLeadOwner);
+  const workerModel = resolveRoleModel(workerProvider, overrides.workerModel, modeWorker, modeWorkerOwner, cfg.worker, cfgWorkerOwner);
   const criticModel = skipCritic
     ? ''
-    : resolveRoleModel(criticProvider, overrides.criticProvider, overrides.criticModel, modeCritic, cfg.critic);
+    : resolveRoleModel(criticProvider, overrides.criticModel, modeCritic, modeCriticOwner, cfg.critic, cfgCriticOwner);
 
   const mergedAdapterOptions = {
     ...cfg.adapterOptions,

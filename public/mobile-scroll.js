@@ -21,6 +21,7 @@ export function bindMobileScroll(container, terminal, requestScroll, options = {
   let inertiaLastTime = 0;
   let velocity = 0;
   let lastMoveTime = 0;
+  let axisLocked = null;
   const stopInertia = () => {
     if (inertiaHandle) cancelAnimationFrame(inertiaHandle);
     inertiaHandle = 0;
@@ -126,6 +127,7 @@ export function bindMobileScroll(container, terminal, requestScroll, options = {
     lastY = startY = event.touches[0].clientY;
     carriedPixels = 0;
     travelled = 0;
+    axisLocked = null;
     velocity = 0;
     lastMoveTime = now();
     pressTimer = setTimeout(() => beginSelection(startX, startY), longPressMs);
@@ -150,6 +152,22 @@ export function bindMobileScroll(container, terminal, requestScroll, options = {
       lastY = currentY;
       return;
     }
+    if (event.defaultPrevented) {
+      clearTimeout(pressTimer);
+      lastY = null;
+      return;
+    }
+    const dxTotal = Math.abs(currentX - startX);
+    const dyTotal = Math.abs(currentY - startY);
+    if (!axisLocked && Math.hypot(dxTotal, dyTotal) >= TOUCH_DEADZONE_PX) {
+      clearTimeout(pressTimer);
+      if (dxTotal > dyTotal) {
+        axisLocked = 'x';
+        lastY = null;
+        return;
+      }
+      axisLocked = 'y';
+    }
     const step = currentY - lastY;
     const moveTime = now();
     const dt = moveTime - lastMoveTime;
@@ -161,7 +179,7 @@ export function bindMobileScroll(container, terminal, requestScroll, options = {
     lastX = currentX;
     lastY = currentY;
     travelled += Math.abs(step);
-    if (Math.hypot(currentX - startX, currentY - startY) >= TOUCH_DEADZONE_PX) clearTimeout(pressTimer);
+    if (Math.hypot(dxTotal, dyTotal) >= TOUCH_DEADZONE_PX) clearTimeout(pressTimer);
     if (travelled < TOUCH_DEADZONE_PX) return;
     carriedPixels += step;
     const rows = Math.trunc(carriedPixels / rowHeight());
