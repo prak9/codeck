@@ -90,8 +90,9 @@ export function encodeBinaryOutputFrame({ flowId, epoch, seq, data, reset = fals
 }
 // xterm answers terminal queries on the same channel as keystrokes. Merely
 // opening a terminal must not be mistaken for taking over an autonomous task.
-// DECRPM replies (e.g. CSI ? 2026 ; 0 $ y) belong to the tmux client too.
-const TERMINAL_REPLY = /^(?:\x1b\[[>?]?[\d;]*[cnR]|\x1b\[\??\d+;[0-4]\$y|\x1b\]\d+;rgb:[\da-f/]+(?:\x07|\x1b\\))+$/iu;
+// DECRPM replies (e.g. CSI ? 2026 ; 0 $ y) and focus reports (CSI I / CSI O)
+// belong to the outer tmux client too.
+const TERMINAL_REPLY = /^(?:\x1b\[[>?]?[\d;]*[cnR]|\x1b\[[IO]|\x1b\[\??\d+;[0-4]\$y|\x1b\]\d+;rgb:[\da-f/]+(?:\x07|\x1b\\))+$/iu;
 const isNativePaste = message => message.type === 'input' && message.submit !== true && message.resume !== true
   && typeof message.data === 'string' && message.data.startsWith('\x1b[200~') && message.data.endsWith('\x1b[201~');
 // xterm speaks the outer tmux client's cursor mode (e.g. SS3 Up = ESC O A).
@@ -143,6 +144,264 @@ export function cursorKeyToTmuxKey(data) {
 
 function validOutputFlowId(value) {
   return typeof value === 'string' && /^[1-9]\d{0,15}$/.test(value);
+}
+
+const TRACKED_DEC_PRIVATE_MODES = Object.freeze([1, 45, 1004, 2004, 2031, 7727]);
+const TRACKED_DEC_PRIVATE_MODE_SET = new Set(TRACKED_DEC_PRIVATE_MODES);
+const MODE_STATE_GROUND = 0;
+const MODE_STATE_ESC = 1;
+const MODE_STATE_ESC_INTERMEDIATE = 2;
+const MODE_STATE_CSI = 3;
+const MODE_STATE_STRING = 4;
+const MODE_STATE_STRING_ESC = 5;
+const MAX_TRACKED_CSI_LENGTH = 64;
+
+// Reusing a live tmux attach-session PTY across fast switch-client sends \x1bc (RIS)
+// to clear the previous session's parser/screen state, which also wipes xterm's outer
+// DEC private modes (?1049h, ?1h, ?2004h, mouse, focus, keypad, modifyOtherKeys).
+// tmux tracks those modes on its client tty and never re-emits them on refresh-client
+// (and dynamic mode deltas emitted during switch-client arrive while visual bytes are
+// dropped). Track the outer PTY's active modes continuously so fast-switch can replay
+// them right after \x1bc and stay 100% synced with tmux's outer client state.
+export function createOuterTerminalModeTracker() {
+  let state = MODE_STATE_GROUND;
+  let stringAllowsBel = false;
+  let stringEscWasDropped = false;
+  let csiBuf = '';
+  let csiOverflow = false;
+  let sequenceStartedWhileDropped = false;
+
+  let altScreen = null;
+  const enabledDecModes = new Set();
+  let wraparound = true;
+  let applicationKeypad = false;
+  let mouseProtocol = null;
+  let mouseEncoding = null;
+  let modifyOtherKeys = 0;
+
+  const resetAllModes = () => {
+    altScreen = null;
+    enabledDecModes.clear();
+    wraparound = true;
+    applicationKeypad = false;
+    mouseProtocol = null;
+    mouseEncoding = null;
+    modifyOtherKeys = 0;
+  };
+
+  const resetSoftModes = () => {
+    enabledDecModes.clear();
+    wraparound = true;
+    applicationKeypad = false;
+    modifyOtherKeys = 0;
+  };
+
+  const applyCsi = (params, finalChar) => {
+    if (params === '!' && finalChar === 'p') {
+      resetSoftModes();
+      return '\x1b[!p';
+    }
+    if (params.startsWith('?') && (finalChar === 'h' || finalChar === 'l')) {
+      const body = params.slice(1);
+      if (!/^\d+(?:;\d+)*$/u.test(body)) return '';
+      const enabled = finalChar === 'h';
+      let canonical = '';
+      for (const part of body.split(';')) {
+        const mode = Number(part);
+        if (mode === 47 || mode === 1047 || mode === 1049) {
+          altScreen = enabled ? mode : null;
+          canonical += `\x1b[?${mode}${finalChar}`;
+        } else if (mode === 9 || mode === 1000 || mode === 1002 || mode === 1003) {
+          mouseProtocol = enabled ? mode : null;
+          canonical += `\x1b[?${mode}${finalChar}`;
+        } else if (mode === 1006 || mode === 1016) {
+          mouseEncoding = enabled ? mode : null;
+          canonical += `\x1b[?${mode}${finalChar}`;
+        } else if (mode === 7) {
+          wraparound = enabled;
+          canonical += `\x1b[?7${finalChar}`;
+        } else if (mode === 66) {
+          applicationKeypad = enabled;
+          canonical += `\x1b[?66${finalChar}`;
+        } else if (TRACKED_DEC_PRIVATE_MODE_SET.has(mode)) {
+          if (enabled) enabledDecModes.add(mode);
+          else enabledDecModes.delete(mode);
+          canonical += `\x1b[?${mode}${finalChar}`;
+        }
+      }
+      return canonical;
+    }
+    if (params.startsWith('>') && finalChar === 'm') {
+      const match = params.match(/^>4(?:;(\d*))?$/u);
+      if (!match) return '';
+      const level = match[1] ? Number(match[1]) : 0;
+      modifyOtherKeys = (level === 1 || level === 2) ? level : 0;
+      return `\x1b[>4;${modifyOtherKeys}m`;
+    }
+    return '';
+  };
+
+  const markDroppedBoundary = () => {
+    if (state !== MODE_STATE_GROUND) sequenceStartedWhileDropped = true;
+    if (state === MODE_STATE_STRING_ESC) stringEscWasDropped = true;
+  };
+
+  const observe = (data, { dropped = false } = {}) => {
+    if (typeof data !== 'string' || !data.length) return '';
+    if (dropped) markDroppedBoundary();
+    const startedMidDropped = !dropped && state !== MODE_STATE_GROUND && sequenceStartedWhileDropped;
+    let resumedGroundIndex = startedMidDropped ? -1 : 0;
+    let splitPrefix = '';
+
+    const finishDroppedSequence = (nextIndex, canonical = '') => {
+      if (!sequenceStartedWhileDropped) return;
+      if (!dropped) {
+        if (canonical) splitPrefix += canonical;
+        resumedGroundIndex = nextIndex;
+      }
+      sequenceStartedWhileDropped = false;
+    };
+
+    const dispatchEsc = (code, ch, index) => {
+      if (ch === '[') {
+        state = MODE_STATE_CSI;
+        csiBuf = '';
+        csiOverflow = false;
+        return;
+      }
+      if (ch === ']' || ch === 'P' || ch === 'X' || ch === '^' || ch === '_') {
+        state = MODE_STATE_STRING;
+        stringAllowsBel = ch === ']';
+        return;
+      }
+      if (code >= 0x20 && code <= 0x2f) {
+        state = MODE_STATE_ESC_INTERMEDIATE;
+        return;
+      }
+      if (code === 0x1b) {
+        if (sequenceStartedWhileDropped && !dropped) {
+          resumedGroundIndex = index;
+          sequenceStartedWhileDropped = false;
+        }
+        state = MODE_STATE_ESC;
+        return;
+      }
+      // VT500/xterm.js executes C0 controls (except CAN/SUB/ESC) and ignores DEL in ESC state.
+      if ((code < 0x20 && code !== 0x18 && code !== 0x1a) || code === 0x7f) return;
+      let canonical = '';
+      if (ch === '=') {
+        applicationKeypad = true;
+        canonical = '\x1b=';
+      } else if (ch === '>') {
+        applicationKeypad = false;
+        canonical = '\x1b>';
+      } else if (ch === 'c') {
+        resetAllModes();
+        canonical = '\x1bc';
+      }
+      state = MODE_STATE_GROUND;
+      finishDroppedSequence(index + 1, canonical);
+    };
+
+    for (let i = 0; i < data.length; i += 1) {
+      const code = data.charCodeAt(i);
+      const ch = data[i];
+      if (state === MODE_STATE_GROUND) {
+        if (code === 0x1b) {
+          state = MODE_STATE_ESC;
+          sequenceStartedWhileDropped = dropped;
+        }
+        continue;
+      }
+      if (state === MODE_STATE_ESC) {
+        dispatchEsc(code, ch, i);
+        continue;
+      }
+      if (state === MODE_STATE_ESC_INTERMEDIATE) {
+        if (code === 0x1b) {
+          if (sequenceStartedWhileDropped && !dropped) {
+            resumedGroundIndex = i;
+            sequenceStartedWhileDropped = false;
+          }
+          state = MODE_STATE_ESC;
+        } else if (code === 0x18 || code === 0x1a || (code >= 0x30 && code <= 0x7e) || code > 0x7f) {
+          state = MODE_STATE_GROUND;
+          finishDroppedSequence(i + 1);
+        }
+        continue;
+      }
+      if (state === MODE_STATE_CSI) {
+        if (code === 0x1b) {
+          if (sequenceStartedWhileDropped && !dropped) {
+            resumedGroundIndex = i;
+            sequenceStartedWhileDropped = false;
+          }
+          state = MODE_STATE_ESC;
+        } else if (code === 0x18 || code === 0x1a || code > 0x7f) {
+          state = MODE_STATE_GROUND;
+          finishDroppedSequence(i + 1);
+        } else if (code >= 0x20 && code <= 0x3f) {
+          if (csiBuf.length < MAX_TRACKED_CSI_LENGTH) csiBuf += ch;
+          else csiOverflow = true;
+        } else if (code >= 0x40 && code <= 0x7e) {
+          const canonical = csiOverflow ? '' : applyCsi(csiBuf, ch);
+          state = MODE_STATE_GROUND;
+          finishDroppedSequence(i + 1, canonical);
+        }
+        continue;
+      }
+      if (state === MODE_STATE_STRING) {
+        if (code === 0x1b) {
+          state = MODE_STATE_STRING_ESC;
+          stringEscWasDropped = dropped;
+        } else if ((stringAllowsBel && code === 0x07) || code === 0x18 || code === 0x1a || code === 0x9c) {
+          state = MODE_STATE_GROUND;
+          finishDroppedSequence(i + 1);
+        }
+        continue;
+      }
+      if (state === MODE_STATE_STRING_ESC) {
+        if (ch === '\\') {
+          state = MODE_STATE_GROUND;
+          finishDroppedSequence(i + 1);
+        } else if (code === 0x1b) {
+          stringEscWasDropped = dropped;
+        } else {
+          if (sequenceStartedWhileDropped && !dropped && !stringEscWasDropped) {
+            if (i > 0) resumedGroundIndex = i - 1;
+            else {
+              splitPrefix += '\x1b';
+              resumedGroundIndex = 0;
+            }
+            sequenceStartedWhileDropped = false;
+          }
+          state = MODE_STATE_ESC;
+          dispatchEsc(code, ch, i);
+        }
+      }
+    }
+
+    if (dropped) return '';
+    if (!startedMidDropped) return data;
+    if (resumedGroundIndex === -1) return splitPrefix;
+    return splitPrefix + data.slice(resumedGroundIndex);
+  };
+
+  const restoreSequence = () => {
+    let seq = '';
+    if (altScreen !== null) seq += `\x1b[?${altScreen}h`;
+    for (const mode of TRACKED_DEC_PRIVATE_MODES) {
+      if (enabledDecModes.has(mode)) seq += `\x1b[?${mode}h`;
+    }
+    if (wraparound === false) seq += '\x1b[?7l';
+    if (applicationKeypad) seq += '\x1b=';
+    if (mouseEncoding !== null) seq += `\x1b[?${mouseEncoding}h`;
+    if (mouseProtocol !== null) seq += `\x1b[?${mouseProtocol}h`;
+    if (modifyOtherKeys > 0) seq += `\x1b[>4;${modifyOtherKeys}m`;
+    return seq;
+  };
+
+  return { markDroppedBoundary, observe, restoreSequence };
 }
 
 // node-pty can split one tmux repaint across adjacent data callbacks. Sending each
@@ -271,6 +530,7 @@ export async function handleTerminalConnection(ws, session, viewport, overrides 
   let activeViewport = viewport;
   let activeFlowId = flowControlEnabled ? outputFlowId : null;
   let terminal = null;
+  let terminalModes = null;
   let terminalOutput = null;
   let terminalGrid = '';
   let unacknowledgedOutput = 0;
@@ -381,6 +641,7 @@ export async function handleTerminalConnection(ws, session, viewport, overrides 
   const killTerminal = () => {
     const attached = terminal;
     terminal = null;
+    terminalModes = null;
     ptyPaused = false;
     switchingTerminal = false;
     deferringFastSwitchInput = false;
@@ -663,6 +924,7 @@ export async function handleTerminalConnection(ws, session, viewport, overrides 
     if (canFastSwitch) {
       switchingTerminal = true;
       deferringFastSwitchInput = true;
+      terminalModes?.markDroppedBoundary();
       terminalOutput?.cancel();
       terminalOutput = null;
     } else {
@@ -731,9 +993,14 @@ export async function handleTerminalConnection(ws, session, viewport, overrides 
         terminalOutput = createTerminalOutputBatcher((data) => {
           sendOutput(data, existingTerminal);
         });
+        const restoreModes = terminalModes?.restoreSequence() || '';
         switchingTerminal = false;
         terminalDiagnostics.record(nextSession, 'switched-client', { grid: terminalGrid });
-        if (resetScreen || framedOutput) sendOutput('\x1bc', existingTerminal, true);
+        if (resetScreen || framedOutput) {
+          if (sendOutput('\x1bc', existingTerminal, true) && restoreModes) {
+            sendOutput(restoreModes, existingTerminal);
+          }
+        }
         await dependencies.refreshTerminalClient?.(existingTty, {
           ...(controlChannel ? { execTmux: controlChannel.exec } : {}),
         })?.catch?.(() => {});
@@ -767,7 +1034,9 @@ export async function handleTerminalConnection(ws, session, viewport, overrides 
     }
 
     outputSequence = 0; acknowledgedSequence = 0;
+    const attachedModes = createOuterTerminalModeTracker();
     terminal = attached;
+    terminalModes = attachedModes;
     activeViewport = attachSize;
     terminalGrid = `${attachSize.width}x${attachSize.height}`;
     terminalDiagnostics.record(nextSession, 'attached', { grid: terminalGrid });
@@ -776,8 +1045,10 @@ export async function handleTerminalConnection(ws, session, viewport, overrides 
     });
     if (resetScreen || framedOutput) sendOutput('\x1bc', attached, true);
     attached.onData((data) => {
-      if (terminal !== attached || switchingTerminal || !isOpen()) return;
-      terminalOutput.write(data);
+      if (terminal !== attached || !isOpen()) return;
+      const forward = attachedModes.observe(data, { dropped: switchingTerminal });
+      if (switchingTerminal || !forward) return;
+      terminalOutput.write(forward);
       if (!awaitingSessionActivity) return;
       awaitingSessionActivity = false;
       try { dependencies.onSessionActivity?.(activeSession); }
@@ -790,6 +1061,7 @@ export async function handleTerminalConnection(ws, session, viewport, overrides 
       terminalOutput?.cancel();
       terminalOutput = null;
       terminal = null;
+      terminalModes = null;
       terminalGrid = '';
       if (switchingTerminal) return;
       if (isOpen()) ws.close(1000, `terminal exited (${exitCode})`);

@@ -1929,7 +1929,7 @@ async function connect(session, { recovery = false, recoveryAttempt = 0 } = {}) 
         }
         return;
       }
-      if (output === '\x1bc') return;
+      if (output === '\x1bc' || /^(?:\x1b\[[?>][\d;]*[hlm]|\x1b[=>])+$/u.test(output)) return;
       terminalTurnImages.observeOutput(output);
       revealGate.parsed();
     });

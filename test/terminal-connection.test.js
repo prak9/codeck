@@ -21,12 +21,13 @@ test('normal composer submission replaces an old CLI draft inside the pane trans
 });
 import {
   BINARY_OUTPUT_FRAME_TAG,
+  createOuterTerminalModeTracker,
   createTerminalOutputBatcher,
   encodeBinaryOutputFrame,
   handleTerminalConnection,
   terminalAttachArgs,
 } from '../src/terminal-connection.js';
-import { decodeTerminalSocketMessage } from '../public/terminal-stream.js';
+import { createTerminalStream, decodeTerminalSocketMessage } from '../public/terminal-stream.js';
 
 class FakeSocket extends EventEmitter {
   OPEN = 1;
@@ -1523,4 +1524,217 @@ test('non-flow-controlled /ws enforces bufferedAmount backpressure cap and disco
   await waitForTerminalOutput();
   assert.equal(terminated, true);
   assert.equal(terminal.killed, true);
+});
+
+test('createOuterTerminalModeTracker tracks persistent outer tmux modes across chunks, strings, and dropped switch boundaries', () => {
+  const tracker = createOuterTerminalModeTracker();
+
+  // Typical tmux attach-session initialization sequence (split across chunks)
+  assert.equal(
+    tracker.observe('\x1b[?1049h\x1b[?1h\x1b=\x1b[?12l\x1b[?25h\x1b[?200'),
+    '\x1b[?1049h\x1b[?1h\x1b=\x1b[?12l\x1b[?25h\x1b[?200',
+  );
+  assert.equal(
+    tracker.observe('4h\x1b[?2031h\x1b[?7727h\x1b[?2026h'),
+    '4h\x1b[?2031h\x1b[?7727h\x1b[?2026h',
+  );
+  // Transient synchronized output (?2026) and cursor visibility (?25/?12) must never be replayed
+  assert.equal(
+    tracker.restoreSequence(),
+    '\x1b[?1049h\x1b[?1h\x1b[?2004h\x1b[?2031h\x1b[?7727h\x1b=',
+  );
+
+  // ESC ( = selects Swiss charset and must NOT mutate application keypad; OSC/DCS payloads must not fake modes
+  tracker.observe('\x1b>\x1b(=\x1b]0;title [?2004l \x07\x1bP>|payload\x1b\\');
+  assert.equal(
+    tracker.restoreSequence(),
+    '\x1b[?1049h\x1b[?1h\x1b[?2004h\x1b[?2031h\x1b[?7727h',
+  );
+
+  // Unified keypad (?66h / ESC >), multi-param DECSET, DECAWM (?7l), mouse, focus, modifyOtherKeys
+  tracker.observe('\x1b[?66;1004h\x1b[?7l\x1b[?1006h\x1b[?1000h\x1b[?1002h\x1b[>4;2m');
+  assert.equal(
+    tracker.restoreSequence(),
+    '\x1b[?1049h\x1b[?1h\x1b[?1004h\x1b[?2004h\x1b[?2031h\x1b[?7727h\x1b[?7l\x1b=\x1b[?1006h\x1b[?1002h\x1b[>4;2m',
+  );
+  tracker.observe('\x1b[?66l\x1b[?7h\x1b[>4;0m');
+  assert.equal(
+    tracker.restoreSequence(),
+    '\x1b[?1049h\x1b[?1h\x1b[?1004h\x1b[?2004h\x1b[?2031h\x1b[?7727h\x1b[?1006h\x1b[?1002h',
+  );
+
+  // Dynamic mouse disable while dropped (during switch-client) updates state without emitting visual bytes
+  assert.equal(tracker.observe('stale\x1b[?1006l\x1b[?1000l\x1b[?1002l\x1b[?1003l', { dropped: true }), '');
+  // Immediately following complete dropped escape sequences, forwarded chunks must pass through intact!
+  assert.equal(tracker.observe('AFTER_DROP_PLAIN', { dropped: false }), 'AFTER_DROP_PLAIN');
+  assert.equal(tracker.observe('\x1b[HAFTER_DROP_CSI', { dropped: false }), '\x1b[HAFTER_DROP_CSI');
+  assert.equal(
+    tracker.restoreSequence(),
+    '\x1b[?1049h\x1b[?1h\x1b[?1004h\x1b[?2004h\x1b[?2031h\x1b[?7727h',
+  );
+
+  // Escape sequence split right across dropped -> forwarded boundary:
+  // 1) Tracked mode change split across multiple chunks reconstructs canonical sequence without stray text
+  assert.equal(tracker.observe('old\x1b[', { dropped: true }), '');
+  assert.equal(tracker.observe('?1006', { dropped: false }), '');
+  assert.equal(tracker.observe('hSCREEN', { dropped: false }), '\x1b[?1006hSCREEN');
+  assert.ok(tracker.restoreSequence().includes('\x1b[?1006h'));
+
+  // 2) Non-mode SGR split across dropped -> forwarded boundary strips dangling suffix cleanly
+  assert.equal(tracker.observe('old\x1b[38;2;255;0;', { dropped: true }), '');
+  assert.equal(tracker.observe('128mCLEAN', { dropped: false }), 'CLEAN');
+
+  // 3) Aborted dropped CSI followed by new ESC preserves the new sequence intact
+  assert.equal(tracker.observe('old\x1b[3', { dropped: true }), '');
+  assert.equal(tracker.observe('2\x1b[1;1HNEW', { dropped: false }), '\x1b[1;1HNEW');
+
+  // 4) Pre-switch incomplete escape sequence across dropped: false -> true -> false and markDroppedBoundary()
+  const preSwitch = createOuterTerminalModeTracker();
+  assert.equal(preSwitch.observe('BEFORE\x1b[?200', { dropped: false }), 'BEFORE\x1b[?200');
+  assert.equal(preSwitch.observe('4', { dropped: true }), '');
+  assert.equal(preSwitch.observe('hAFTER', { dropped: false }), '\x1b[?2004hAFTER');
+  assert.equal(preSwitch.restoreSequence(), '\x1b[?2004h');
+
+  const boundary = createOuterTerminalModeTracker();
+  assert.equal(boundary.observe('\x1b[?1049h\x1b[?200', { dropped: false }), '\x1b[?1049h\x1b[?200');
+  boundary.markDroppedBoundary();
+  assert.equal(boundary.observe('4hNEW', { dropped: false }), '\x1b[?2004hNEW');
+  assert.equal(boundary.restoreSequence(), '\x1b[?1049h\x1b[?2004h');
+
+  // 5) MODE_STATE_STRING_ESC when aborting ESC lands at end of a dropped: false chunk preserves the new escape sequence
+  const oscAbort = createOuterTerminalModeTracker();
+  assert.equal(oscAbort.observe('\x1b]0;oldtitle', { dropped: true }), '');
+  assert.equal(oscAbort.observe('more\x1b', { dropped: false }), '');
+  assert.equal(oscAbort.observe('[2J\x1b[HNEW', { dropped: false }), '\x1b[2J\x1b[HNEW');
+
+  // 6) VT500 parity: DEL (0x7f) & C0 in ESC/CSI stay in-state, non-ASCII (>0x7f) exits ESC_INTERMEDIATE cleanly
+  const vt = createOuterTerminalModeTracker();
+  vt.observe('\x1b\r[?200\x7f4h');
+  assert.equal(vt.restoreSequence(), '\x1b[?2004h');
+  vt.observe('\x1b\x7f[?1h');
+  assert.equal(vt.restoreSequence(), '\x1b[?1h\x1b[?2004h');
+  assert.equal(vt.observe('\x1b(', { dropped: true }), '');
+  assert.equal(vt.observe('中文HELLO', { dropped: false }), '文HELLO');
+
+  // DECSTR soft reset clears DEC private modes & keypad while keeping alt-screen; RIS clears everything
+  tracker.observe('\x1b=\x1b[!p');
+  assert.equal(tracker.restoreSequence(), '\x1b[?1049h\x1b[?1006h');
+  tracker.observe('\x1bc');
+  assert.equal(tracker.restoreSequence(), '');
+});
+
+test('fast switch-client handles an incomplete pre-switch ANSI tail held in the batcher without leaking stray bytes', async () => {
+  const ws = new FakeSocket();
+  let ptyTerm;
+  await handleTerminalConnection(ws, 'first', { width: 80, height: 24 }, dependencies({
+    canSwitchSession: true,
+    outputFlowControl: true,
+    outputFlowId: '1',
+    outputProtocol: 2,
+    createTerminal: () => {
+      ptyTerm = { ...fakeTerminal(), _pty: '/dev/pts/95' };
+      return ptyTerm;
+    },
+    switchTerminalClient: async () => true,
+    refreshTerminalClient: async () => true,
+  }));
+
+  // Emit a chunk ending mid-CSI right before switch (batcher holds it, then switch cancels batcher and sends RIS)
+  ptyTerm.dataCallback('\x1b[?1049h\x1b[?200');
+  ws.sent.length = 0;
+  sendFrame(ws, { type: 'switch', session: 'second', cols: 80, rows: 24, flowId: '2' });
+  await nextTurn();
+  ptyTerm.dataCallback('4hNEW_SCREEN');
+  await waitForTerminalOutput();
+
+  const frames = ws.sent.filter(Buffer.isBuffer).map((b) => decodeTerminalSocketMessage(b));
+  assert.equal(frames[0].reset, true);
+  assert.equal(frames[0].data, '\x1bc');
+  assert.equal(frames[1].data, '\x1b[?1049h');
+  assert.equal(frames[2].data, '\x1b[?2004hNEW_SCREEN', 'completed split mode is reconstructed cleanly without leaking raw 4h');
+  ws.close();
+});
+
+test('fast switch-client replays outer tmux modes after RIS and tracks mode deltas emitted mid-switch', async () => {
+  const ws = new FakeSocket();
+  const created = [];
+  const submitted = [];
+  let switchPhase = 0;
+  await handleTerminalConnection(ws, 'first', { width: 80, height: 24 }, dependencies({
+    canSwitchSession: true,
+    outputFlowControl: true,
+    outputFlowId: '1',
+    outputProtocol: 2,
+    submitTerminalInput: async (session, data, opts) => submitted.push({ session, data, paste: opts.bracketedPaste }),
+    createTerminal: (session) => {
+      const t = { ...fakeTerminal(), _pty: `/dev/pts/${90 + created.length}` };
+      created.push({ session, terminal: t });
+      return t;
+    },
+    switchTerminalClient: async () => {
+      switchPhase += 1;
+      if (switchPhase === 1) {
+        // Switching to a mouse-enabled TUI emits mouse modes while visual bytes are dropped
+        created[0].terminal.dataCallback('STALE\x1b[?1006l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006h\x1b[?1000h');
+      } else if (switchPhase === 2) {
+        // Switching back to a plain session turns mouse off while visual bytes are dropped
+        created[0].terminal.dataCallback('STALE2\x1b[?1006l\x1b[?1000l\x1b[?1002l\x1b[?1003l');
+      }
+      return true;
+    },
+    refreshTerminalClient: async () => true,
+  }));
+
+  // Initial attach emits tmux outer client modes
+  created[0].terminal.dataCallback('\x1b[?1049h\x1b[?1h\x1b=\x1b[?2004h\x1b[?1004hFIRST_SCREEN');
+  await waitForTerminalOutput();
+
+  // Switch 1: first -> second (mouse ON)
+  ws.sent.length = 0;
+  sendFrame(ws, { type: 'switch', session: 'second', cols: 100, rows: 30, flowId: '2' });
+  await nextTurn();
+  created[0].terminal.dataCallback('SECOND_SCREEN');
+  await waitForTerminalOutput();
+
+  const stream2 = createTerminalStream('2');
+  const switch1Frames = ws.sent.filter(Buffer.isBuffer).map((b) => decodeTerminalSocketMessage(b));
+  assert.equal(switch1Frames[0].reset, true, 'first frame of new epoch stays strict RIS reset');
+  assert.equal(switch1Frames[0].data, '\x1bc');
+  assert.equal(switch1Frames[0].seq, 2);
+  assert.equal(
+    switch1Frames[1].data,
+    '\x1b[?1049h\x1b[?1h\x1b[?1004h\x1b[?2004h\x1b=\x1b[?1006h\x1b[?1000h',
+    'replayed outer modes include initial attach modes plus mid-switch mouse enable',
+  );
+  // Every frame in the epoch passes strict createTerminalStream sequence validation
+  for (const frame of switch1Frames) assert.ok(stream2.accept(frame));
+  assert.equal(switch1Frames.some((f) => f.data.includes('STALE')), false);
+
+  // Focus reports emitted after ?1004h replay stay protocol replies (never pause or paste)
+  sendFrame(ws, { type: 'input', data: '\x1b[I' });
+  sendFrame(ws, { type: 'input', data: '\x1b[O' });
+  await nextTurn();
+  assert.deepEqual(created[0].terminal.writes, ['\x1b[I', '\x1b[O']);
+  assert.deepEqual(submitted, []);
+
+  // Multi-line bracketed paste after fast switch is recognized intact
+  sendFrame(ws, { type: 'input', data: '\x1b[200~line1\rline2\x1b[201~' });
+  await nextTurn();
+  assert.deepEqual(submitted, [{ session: 'second', data: '\x1b[200~line1\rline2\x1b[201~', paste: true }]);
+
+  // Switch 2: second -> third (mouse OFF, ?2004h & ?1049h & ?1h still preserved!)
+  ws.sent.length = 0;
+  sendFrame(ws, { type: 'switch', session: 'third', cols: 100, rows: 30, flowId: '3' });
+  await nextTurn();
+  const stream3 = createTerminalStream('3');
+  const switch2Frames = ws.sent.filter(Buffer.isBuffer).map((b) => decodeTerminalSocketMessage(b));
+  assert.equal(switch2Frames[0].data, '\x1bc');
+  assert.equal(
+    switch2Frames[1].data,
+    '\x1b[?1049h\x1b[?1h\x1b[?1004h\x1b[?2004h\x1b=',
+    'mouse modes turned off during switch-client are not leaked, while attach modes stay intact',
+  );
+  for (const frame of switch2Frames) assert.ok(stream3.accept(frame));
+  assert.equal(created.length, 1, 'PTY was reused across all fast switches');
+  ws.close();
 });

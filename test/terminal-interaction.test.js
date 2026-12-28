@@ -423,6 +423,30 @@ test('stale close and parse callbacks cannot modify a replacement session', asyn
   assert.equal(f.$('#terminal').style.visibility, 'hidden');
 });
 
+test('mode-only replay frame after fast-switch reset acknowledges flow control without prematurely revealing a blank screen', async () => {
+  const f = fixture();
+  const callbacks = [];
+  f.state.terminal.write = (_data, done) => callbacks.push(done);
+  await f.context.connect('b');
+  const sentBefore = f.sent.length;
+  const reset = '\x1bc';
+  const modes = '\x1b[?1049h\x1b[?1h\x1b[?2004h\x1b=';
+  const screen = 'VISIBLE-SCREEN';
+  f.socket.onmessage({ data: new TextEncoder().encode(JSON.stringify({ type: 'terminalOutput', flowId: '2', epoch: 1, seq: 2, reset: true, data: reset })).buffer });
+  f.socket.onmessage({ data: new TextEncoder().encode(JSON.stringify({ type: 'terminalOutput', flowId: '2', epoch: 1, seq: 2 + modes.length, data: modes })).buffer });
+  while (callbacks.length) callbacks.shift()();
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.equal(f.$('#terminal').style.visibility, 'hidden', 'mode-only replay must not reveal blank terminal before screen repaint');
+
+  f.socket.onmessage({ data: new TextEncoder().encode(JSON.stringify({ type: 'terminalOutput', flowId: '2', epoch: 1, seq: 2 + modes.length + screen.length, data: screen })).buffer });
+  while (callbacks.length) callbacks.shift()();
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  assert.equal(f.$('#terminal').style.visibility, '', 'visible screen frame reveals terminal');
+  const acks = f.sent.slice(sentBefore).filter((m) => m.type === 'outputAck');
+  assert.equal(acks.at(-1)?.seq, 2 + modes.length + screen.length, 'cumulative outputAck advances across reset, mode replay, and screen frames');
+  f.state.cancelTerminalReveal?.();
+});
+
 test('latest-copy reads at the click even when the same session status has not changed', async () => {
   const writes = [];
   const target = { key: 'codex:id', provider: 'codex', threadId: 'id' };
