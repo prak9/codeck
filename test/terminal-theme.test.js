@@ -15,17 +15,23 @@ function fixture(saved, blocked = false) {
   });
   return { root, select, listeners, writes };
 }
-test('theme defaults to classic and only recognizes the explicit mac option', () => {
+test('theme defaults to classic and only recognizes explicit mac and xcode options', () => {
   for (const value of [null, 'dark', '<script>']) assert.equal(fixture(value).root.dataset.terminalTheme, 'classic');
   assert.equal(fixture('mac').root.dataset.terminalTheme, 'mac');
+  assert.equal(fixture('xcode').root.dataset.terminalTheme, 'xcode');
 });
 test('settings restore, apply and persist theme without touching terminal state', () => {
   const f = fixture('mac');
   f.listeners.DOMContentLoaded();
   assert.equal(f.select.value, 'mac');
+  f.select.value = 'xcode'; f.listeners.change();
+  assert.equal(f.root.dataset.terminalTheme, 'xcode');
   f.select.value = 'classic'; f.listeners.change();
   assert.equal(f.root.dataset.terminalTheme, 'classic');
-  assert.deepEqual(f.writes, [['codeck-terminal-theme', 'classic']]);
+  assert.deepEqual(f.writes, [
+    ['codeck-terminal-theme', 'xcode'],
+    ['codeck-terminal-theme', 'classic'],
+  ]);
 });
 test('blocked storage still permits changing appearance for this page', () => {
   const f = fixture(null, true); f.listeners.DOMContentLoaded();

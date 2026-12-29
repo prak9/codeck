@@ -66,6 +66,19 @@ try {
       await page.screenshot({ path: path.join(artifacts, `${width}-sidebar.png`) });
     }
     await page.evaluate(() => document.querySelector('#settingsDialog').showModal());
+    await page.selectOption('#terminalThemeSelect', 'xcode');
+    await page.keyboard.press('Escape');
+    assert.equal(await page.getAttribute('html', 'data-terminal-theme'), 'xcode');
+    assert.equal(await page.evaluate(() => window.fixtureTerminal.options.theme.background), '#1f1f24');
+    assert.equal(await page.evaluate(() => window.fixtureTerminal.options.theme.blue), '#41a1c0');
+    assert.equal(await page.evaluate(() => window.fixtureTerminal.options.theme.green), '#67b7a4');
+    assert.equal(await page.evaluate(() => window.fixtureTerminal.options.theme.yellow), '#fd8f3f');
+    assert.equal(await page.evaluate(() => window.fixtureTerminal.options.theme.red), '#fc6a5d');
+    assert.equal(await page.evaluate(() => window.fixtureTerminal.options.theme.magenta), '#fc5fa3');
+    assert.equal(await page.evaluate(() => window.fixtureTerminal.options.theme.brightBlack), '#6c7986');
+    assert.deepEqual(await page.locator('#terminal').boundingBox(), geometry);
+    await page.screenshot({ path: path.join(artifacts, `${width}-xcode-terminal.png`) });
+    await page.evaluate(() => document.querySelector('#settingsDialog').showModal());
     await page.selectOption('#terminalThemeSelect', 'classic');
     await page.keyboard.press('Escape');
     assert.equal(await page.evaluate(() => window.fixtureTerminal.options.theme.background), '#2e3436');

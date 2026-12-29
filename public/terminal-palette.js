@@ -14,12 +14,22 @@ const mac = {
   brightBlack: '#57606a', brightRed: '#a32020', brightGreen: '#116329', brightYellow: '#735500',
   brightBlue: '#0550ae', brightMagenta: '#6639a6', brightCyan: '#005b66', brightWhite: '#414854',
 };
+const xcode = {
+  background: '#1f1f24', foreground: '#ffffff', cursor: '#ffffff', cursorAccent: '#1f1f24',
+  selectionBackground: '#41a1c055', selectionForeground: '#ffffff',
+  black: '#2c2c33', red: '#fc6a5d', green: '#67b7a4', yellow: '#fd8f3f',
+  blue: '#41a1c0', magenta: '#fc5fa3', cyan: '#5dd8ff', white: '#dfdfe0',
+  brightBlack: '#6c7986', brightRed: '#ff8170', brightGreen: '#78c2b3', brightYellow: '#d9c97c',
+  brightBlue: '#6bdfff', brightMagenta: '#ff7ab2', brightCyan: '#88e2ff', brightWhite: '#ffffff',
+};
+const palettes = { classic, mac, xcode };
 
 export function bindTerminalPalette(terminal, root = document.documentElement, Observer = MutationObserver) {
   const update = () => {
-    const light = root.dataset.terminalTheme === 'mac';
-    terminal.options.theme = { ...(light ? mac : classic) };
-    terminal.options.minimumContrastRatio = light ? 4.5 : 1;
+    const theme = root.dataset.terminalTheme;
+    const palette = palettes[theme] || classic;
+    terminal.options.theme = { ...palette };
+    terminal.options.minimumContrastRatio = theme === 'mac' ? 4.5 : 1;
   };
   update();
   const observer = new Observer(update);

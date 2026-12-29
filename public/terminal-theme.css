@@ -75,3 +75,54 @@
 :root[data-terminal-theme="mac"] .terminal-scroll-bottom { background: #fffffffa; color: var(--ink); border-color: #d0d0d6; box-shadow: 0 6px 20px #00000018; }
 :root[data-terminal-theme="mac"] .exit-zen-button { background: #ffffffeb; color: var(--muted); border-color: #d0d0d6; }
 :root[data-terminal-theme="mac"] .zen-mode-button[aria-pressed="true"] { background: #eaeaea; color: var(--ink); border-color: #cfcfd4; }
+
+/* Xcode Dark: deep graphite surfaces paired with Apple IDE semantic accents. */
+:root[data-terminal-theme="xcode"] {
+  color-scheme: dark;
+  --ink: #ffffff;
+  --muted: #98a2ad;
+  --subtle: #6c7986;
+  --line: #ffffff14;
+  --line-strong: #ffffff26;
+  --panel: #26262cf2;
+  --base: #18181d;
+  --terminal: #1f1f24;
+  --raised: #ffffff0c;
+  --selected: #41a1c022;
+  --accent: #41a1c0;
+  --accent-hover: #53b4d4;
+  --accent-ink: #ffffff;
+  --danger: #fc6a5d;
+}
+:root[data-terminal-theme="xcode"] .topbar { background: #232329e2; }
+:root[data-terminal-theme="xcode"] .sidebar { background: #1d1d22f0; }
+:root[data-terminal-theme="xcode"] :is(button, input, textarea, .client-options input + span):focus-visible { outline-color: #41a1c0; }
+:root[data-terminal-theme="xcode"] .brand-mark { box-shadow: 0 5px 14px #41a1c033; }
+:root[data-terminal-theme="xcode"] .primary-button { box-shadow: 0 8px 20px #41a1c02c; }
+:root[data-terminal-theme="xcode"] .remote-entry { border-color: #41a1c045; background: #41a1c012; color: #6bdfff; }
+:root[data-terminal-theme="xcode"] .remote-entry:hover { border-color: #41a1c06e; background: #41a1c020; }
+:root[data-terminal-theme="xcode"] .zen-mode-button[aria-pressed="true"],
+:root[data-terminal-theme="xcode"] .view-mode-button[aria-pressed="true"] { border-color: #41a1c058; background: #41a1c01c; color: #6bdfff; }
+:root[data-terminal-theme="xcode"] .exit-zen-button:hover,
+:root[data-terminal-theme="xcode"] .exit-zen-button:focus-visible { border-color: #41a1c066; }
+:root[data-terminal-theme="xcode"] .session-folder.contains-active > .session-folder-summary { color: #6bdfff; }
+:root[data-terminal-theme="xcode"] .list-empty .visibility-empty-button:hover { border-color: #41a1c055; color: #6bdfff; }
+:root[data-terminal-theme="xcode"] .new-session-button:hover { border-color: #41a1c055; background: #41a1c014; color: #6bdfff; }
+:root[data-terminal-theme="xcode"] .session-row.active .session-icon { border-color: #41a1c066; background: #41a1c01a; color: #6bdfff; }
+:root[data-terminal-theme="xcode"] .session-visibility-count { border-color: #1d1d22; }
+:root[data-terminal-theme="xcode"] :is(.switch-row.active, .client-options input:checked + span) { border-color: #41a1c066; background: #41a1c018; }
+:root[data-terminal-theme="xcode"] .mobile-keybar button:active { border-color: #41a1c055; background: #41a1c018; color: var(--ink); }
+:root[data-terminal-theme="xcode"] .presence.done,
+:root[data-terminal-theme="xcode"] .station-bot-dot.done { background: #67b7a4; box-shadow: 0 0 0 3px #67b7a420; }
+:root[data-terminal-theme="xcode"] .ws-update-dot { background: #67b7a4; }
+:root[data-terminal-theme="xcode"] :is(.presence.working, .presence.background, .station-bot-dot.working, .station-bot-dot.background) { background: #fd8f3f; box-shadow: 0 0 0 3px #fd8f3f22; }
+:root[data-terminal-theme="xcode"] :is(.presence.problem, .presence.intervention, .station-bot-dot.problem, .station-bot-dot.intervention) { background: #fc6a5d; box-shadow: 0 0 0 3px #fc6a5d22; }
+:root[data-terminal-theme="xcode"] [data-agent-output-copy][data-copy-state="success"] { border-color: #67b7a45c; color: #67b7a4; }
+:root[data-terminal-theme="xcode"] [data-agent-output-copy][data-copy-state="error"] { border-color: #fc6a5d5c; color: #fc6a5d; }
+:root[data-terminal-theme="xcode"] .terminal-scroll-bottom { border-color: #41a1c060; background: #26262cf2; color: #6bdfff; }
+:root[data-terminal-theme="xcode"] .terminal-scroll-bottom:hover { border-color: #41a1c090; background: #2c2c34f8; color: #88e2ff; }
+:root[data-terminal-theme="xcode"] .terminal-voice-send { box-shadow: 0 7px 18px #41a1c02e; }
+:root[data-terminal-theme="xcode"] .terminal-voice-capture.listening { background: #fc5fa324; color: #ff7ab2; box-shadow: inset 0 0 0 1px #fc5fa355; }
+:root[data-terminal-theme="xcode"] .terminal-voice-composer.handoff .terminal-voice-hint { color: #fd8f3f; }
+:root[data-terminal-theme="xcode"] .session-visibility-note code { color: #fc5fa3; }
+:root[data-terminal-theme="xcode"] #terminalSelectionText { background: #1f1f24; color: #ffffff; }
