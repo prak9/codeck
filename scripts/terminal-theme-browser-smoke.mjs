@@ -68,6 +68,8 @@ try {
     await page.evaluate(() => document.querySelector('#settingsDialog').showModal());
     await page.selectOption('#terminalThemeSelect', 'xcode');
     await page.keyboard.press('Escape');
+    if (width === 390) await page.evaluate(() => document.querySelector('#sidebar').classList.remove('open'));
+    await page.waitForTimeout(180);
     assert.equal(await page.getAttribute('html', 'data-terminal-theme'), 'xcode');
     assert.equal(await page.evaluate(() => window.fixtureTerminal.options.theme.background), '#1f1f24');
     assert.equal(await page.evaluate(() => window.fixtureTerminal.options.theme.blue), '#41a1c0');
@@ -76,6 +78,7 @@ try {
     assert.equal(await page.evaluate(() => window.fixtureTerminal.options.theme.red), '#fc6a5d');
     assert.equal(await page.evaluate(() => window.fixtureTerminal.options.theme.magenta), '#fc5fa3');
     assert.equal(await page.evaluate(() => window.fixtureTerminal.options.theme.brightBlack), '#6c7986');
+    assert.equal(await page.locator('.terminal-header').evaluate(el => el.scrollWidth <= el.clientWidth), true);
     assert.deepEqual(await page.locator('#terminal').boundingBox(), geometry);
     await page.screenshot({ path: path.join(artifacts, `${width}-xcode-terminal.png`) });
     await page.evaluate(() => document.querySelector('#settingsDialog').showModal());
