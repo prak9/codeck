@@ -76,91 +76,367 @@
 :root[data-terminal-theme="mac"] .exit-zen-button { background: #ffffffeb; color: var(--muted); border-color: #d0d0d6; }
 :root[data-terminal-theme="mac"] .zen-mode-button[aria-pressed="true"] { background: #eaeaea; color: var(--ink); border-color: #cfcfd4; }
 
-/* macOS Terminal · Xcode Dark: deep graphite macOS window chrome + Apple IDE semantic palette (fonts unchanged). */
+/* macOS Sequoia · Xcode Dark: full-height unified sidebar, borderless macOS toolbars,
+   and full-bleed #1F1F24 Xcode Dark terminal canvas (terminal & UI fonts unchanged). */
 :root[data-terminal-theme="xcode"] {
   color-scheme: dark;
   --ink: #ffffff;
   --muted: #98a2ad;
   --subtle: #6c7986;
-  --line: #ffffff14;
-  --line-strong: #ffffff26;
+  --line: #ffffff12;
+  --line-strong: #ffffff1f;
   --panel: #26262cf2;
-  --base: #18181d;
+  --base: #19191f;
   --terminal: #1f1f24;
-  --raised: #ffffff0c;
-  --selected: #41a1c022;
+  --raised: #ffffff0a;
+  --selected: #41a1c028;
   --accent: #41a1c0;
   --accent-hover: #53b4d4;
   --accent-ink: #ffffff;
   --danger: #fc6a5d;
+  --topbar-height: 46px;
 }
-:root[data-terminal-theme="xcode"] .topbar { background: #1e1e24eb; border-bottom-color: #ffffff12; }
-:root[data-terminal-theme="xcode"] .sidebar { background: #1a1a20f2; border-right-color: #ffffff14; }
-:root[data-terminal-theme="xcode"] .workspace { background: radial-gradient(circle at 50% 0%, #23232b 0%, #141418 72%); }
-:root[data-terminal-theme="xcode"] .session-search input { background: #ffffff0b; border-color: #ffffff14; border-radius: 8px; }
-:root[data-terminal-theme="xcode"] .session-row { border-radius: 8px; }
-:root[data-terminal-theme="xcode"] .session-row.active { border-color: #41a1c03d; box-shadow: none; }
-:root[data-terminal-theme="xcode"] .terminal-header {
+
+/* Unified topbar + seamless full-height left sidebar on desktop */
+:root[data-terminal-theme="xcode"] .topbar {
+  background: #24242a;
+  border-bottom: 1px solid #ffffff10;
+  box-shadow: inset 0 1px 0 #ffffff0a;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+:root[data-terminal-theme="xcode"] .topbar-start {
+  padding: 0 10px 0 14px;
+  gap: 8px;
+}
+:root[data-terminal-theme="xcode"] .brand {
+  padding: 0 4px;
+  gap: 7px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: .12em;
+  color: #b7c0ca;
+}
+:root[data-terminal-theme="xcode"] .brand-mark {
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  background: #ffffff14;
+  box-shadow: none;
+  color: #d6dce3;
+  font-size: 10px;
+  font-weight: 700;
+}
+:root[data-terminal-theme="xcode"] .topbar .icon-button {
+  width: 30px;
+  height: 30px;
+  border-radius: 6px;
+  border-color: transparent;
+  background: transparent;
+  color: #9ca6b2;
+  font-size: 16px;
+}
+:root[data-terminal-theme="xcode"] .topbar .icon-button:hover {
+  background: #ffffff12;
+  border-color: transparent;
+  color: #ffffff;
+}
+:root[data-terminal-theme="xcode"] .topbar-actions { gap: 4px; }
+:root[data-terminal-theme="xcode"] .remote-entry {
+  min-height: 28px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border-color: transparent;
+  background: #ffffff0c;
+  color: #cdd6df;
+  font-size: 11px;
+  font-weight: 500;
+}
+:root[data-terminal-theme="xcode"] .remote-entry:hover {
+  border-color: transparent;
+  background: #41a1c026;
+  color: #6bdfff;
+}
+:root[data-terminal-theme="xcode"] .server-state {
+  margin-right: 12px;
+  padding: 4px 8px;
+  border-color: transparent;
+  background: transparent;
+  color: #7d8794;
+  font-size: 11px;
+}
+
+/* macOS Sequoia Source List sidebar */
+:root[data-terminal-theme="xcode"] .sidebar {
+  background: #19191f;
+  border-right: 1px solid #ffffff12;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+:root[data-terminal-theme="xcode"] .sidebar-heading {
+  padding: 12px 10px 8px 14px;
+  align-items: center;
+}
+:root[data-terminal-theme="xcode"] .sidebar-heading h1 {
+  font-size: 11px;
+  font-weight: 600;
+  color: #7d8794;
+  letter-spacing: .04em;
+}
+:root[data-terminal-theme="xcode"] .sidebar-heading .icon-button,
+:root[data-terminal-theme="xcode"] .session-visibility-button {
+  width: 28px;
+  height: 28px;
+  border-radius: 6px;
+  border-color: transparent;
+  background: transparent;
+  color: #98a2ad;
+  font-size: 16px;
+}
+:root[data-terminal-theme="xcode"] .sidebar-heading .icon-button:hover,
+:root[data-terminal-theme="xcode"] .session-visibility-button:hover {
+  background: #ffffff12;
+  border-color: transparent;
+  color: #ffffff;
+}
+:root[data-terminal-theme="xcode"] .session-visibility-count {
+  top: 0;
+  right: 0;
+  border-color: #19191f;
+}
+:root[data-terminal-theme="xcode"] .session-search { padding: 0 10px 10px; }
+:root[data-terminal-theme="xcode"] .session-search input {
+  min-height: 32px;
+  padding: 0 34px 0 10px;
+  border-radius: 7px;
+  border-color: #ffffff0e;
+  background: #ffffff0a;
+  font-size: 12px;
+}
+:root[data-terminal-theme="xcode"] .session-search input:focus {
+  border-color: #41a1c070;
+  background: #ffffff0e;
+}
+:root[data-terminal-theme="xcode"] .session-list { padding: 2px 8px; }
+:root[data-terminal-theme="xcode"] .session-folder-summary {
+  min-height: 34px;
+  padding: 4px 8px;
+  border-radius: 7px;
+}
+:root[data-terminal-theme="xcode"] .session-row {
+  min-height: 46px;
+  padding: 6px 32px 6px 8px;
+  border-radius: 7px;
+  grid-template-columns: 18px 24px minmax(0, 1fr) 8px;
+  gap: 8px;
+}
+:root[data-terminal-theme="xcode"] .session-folder-children .session-row { min-height: 44px; }
+:root[data-terminal-theme="xcode"] .session-row.active {
+  border-color: transparent;
+  background: #41a1c028;
+  box-shadow: none;
+}
+:root[data-terminal-theme="xcode"] .session-icon {
+  width: 24px;
+  height: 24px;
+  border-color: transparent;
+  background: transparent;
+  color: #7d8794;
+}
+:root[data-terminal-theme="xcode"] .session-row.active .session-icon {
+  border-color: transparent;
+  background: transparent;
+  color: #6bdfff;
+}
+:root[data-terminal-theme="xcode"] .session-index { color: #56606c; }
+:root[data-terminal-theme="xcode"] .session-copy { gap: 2px; }
+:root[data-terminal-theme="xcode"] .session-copy b { font-size: 12.5px; font-weight: 500; color: #e5e9ef; }
+:root[data-terminal-theme="xcode"] .session-row.active .session-copy b { color: #ffffff; font-weight: 600; }
+:root[data-terminal-theme="xcode"] .session-copy small { font-size: 10.5px; color: #7c8794; }
+:root[data-terminal-theme="xcode"] .session-row.active .session-copy small { color: #b4c8d8; }
+:root[data-terminal-theme="xcode"] .new-session-button {
+  margin: 8px 10px;
+  min-height: 34px;
+  border-radius: 7px;
+  border-color: transparent;
+  background: #ffffff09;
+  color: #c7d0da;
+  font-size: 12px;
+}
+:root[data-terminal-theme="xcode"] .new-session-button:hover {
+  border-color: transparent;
+  background: #ffffff14;
+  color: #ffffff;
+}
+:root[data-terminal-theme="xcode"] .sidebar footer {
+  min-height: 40px;
   padding: 0 14px;
-  border: 1px solid #ffffff1c;
-  border-bottom: 1px solid #00000072;
-  border-radius: var(--terminal-radius) var(--terminal-radius) 0 0;
-  background: linear-gradient(180deg, #323239 0%, #27272d 100%);
-  box-shadow: inset 0 1px 0 #ffffff18;
+  border-top-color: #ffffff0e;
+}
+
+/* Right main pane: Xcode Dark full-bleed split view + borderless Jump Bar */
+:root[data-terminal-theme="xcode"] .workspace { background: #1f1f24; }
+:root[data-terminal-theme="xcode"] .terminal-view { padding: 0; }
+:root[data-terminal-theme="xcode"] .terminal-header {
+  min-height: 40px;
+  padding: 0 14px 0 18px;
+  border: 0;
+  border-bottom: 1px solid #ffffff0e;
+  border-radius: 0;
+  background: #1f1f24;
+  box-shadow: none;
 }
 :root[data-terminal-theme="xcode"] .terminal-header .eyebrow { display: none; }
-:root[data-terminal-theme="xcode"] .terminal-heading { min-width: 0; gap: 12px; }
-:root[data-terminal-theme="xcode"] .terminal-heading::before {
-  content: "";
-  flex: none;
-  width: 12px;
-  height: 12px;
-  margin-right: 40px;
-  border-radius: 50%;
-  background: #ff5f56;
-  box-shadow:
-    0 0 0 0.5px #00000048,
-    20px 0 0 0 #ffbd2e,
-    20px 0 0 0.5px #00000048,
-    40px 0 0 0 #27c93f,
-    40px 0 0 0.5px #00000048;
+:root[data-terminal-theme="xcode"] .terminal-heading { min-width: 0; gap: 8px; }
+:root[data-terminal-theme="xcode"] .terminal-header h2 {
+  font-size: 13px;
+  font-weight: 500;
+  color: #dce2e8;
+  letter-spacing: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
-:root[data-terminal-theme="xcode"] .terminal-header h2 { font-size: 13px; font-weight: 500; color: #d6dae0; letter-spacing: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-:root[data-terminal-theme="xcode"] .terminal-disconnect { border-color: transparent; border-radius: var(--terminal-radius) var(--terminal-radius) 0 0; background: #2a2a31; color: #fd8f3f; }
-:root[data-terminal-theme="xcode"] .session-progress-host { margin: 0; border-left: 1px solid #ffffff1c; border-right: 1px solid #ffffff1c; border-radius: 0; background: #25252b; }
-:root[data-terminal-theme="xcode"] .terminal-frame { border-color: #ffffff1c; border-top-color: #ffffff08; border-radius: 0; box-shadow: 0 24px 64px #00000066, 0 2px 10px #00000038; }
-:root[data-terminal-theme="xcode"] .terminal-view:has(#terminalVoiceComposer[hidden]) .terminal-frame { border-color: #ffffff1c; border-top-color: #ffffff08; border-radius: 0 0 var(--terminal-radius) var(--terminal-radius); box-shadow: 0 24px 64px #00000066, 0 2px 10px #00000038; }
-:root[data-terminal-theme="xcode"][data-zen="1"] .terminal-frame { border-top-color: #ffffff1c; border-radius: var(--terminal-radius) var(--terminal-radius) 0 0; }
-:root[data-terminal-theme="xcode"][data-zen="1"] .terminal-view:has(#terminalVoiceComposer[hidden]) .terminal-frame { border-top-color: #ffffff1c; border-radius: var(--terminal-radius); }
-:root[data-terminal-theme="xcode"] .terminal-voice-composer { border-color: #ffffff1c; border-top-color: #ffffff14; background: #24242a; box-shadow: 0 24px 64px #00000066; }
+:root[data-terminal-theme="xcode"] .terminal-actions { gap: 4px; }
 :root[data-terminal-theme="xcode"] .terminal-header .terminal-tool-button,
-:root[data-terminal-theme="xcode"] .terminal-header .view-mode-button { border-radius: 6px; border-color: #ffffff14; background: #ffffff0a; color: #c5ccd4; }
-:root[data-terminal-theme="xcode"] .terminal-header .terminal-tool-button:hover { background: #ffffff16; border-color: #ffffff24; color: #ffffff; }
-:root[data-terminal-theme="xcode"] .terminal-header .danger-button { border-radius: 6px; border-color: #fc6a5d38; background: #fc6a5d14; color: #fc6a5d; }
-:root[data-terminal-theme="xcode"] .terminal-header .danger-button:hover { background: #fc6a5d24; border-color: #fc6a5d58; }
+:root[data-terminal-theme="xcode"] .terminal-header .view-mode-button {
+  min-height: 28px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border-color: transparent;
+  background: transparent;
+  color: #8c96a3;
+  font-size: 11px;
+}
+:root[data-terminal-theme="xcode"] .terminal-header .terminal-tool-button:hover,
+:root[data-terminal-theme="xcode"] .terminal-header .view-mode-button:hover {
+  background: #ffffff12;
+  border-color: transparent;
+  color: #ffffff;
+}
+:root[data-terminal-theme="xcode"] .terminal-header .danger-button {
+  min-height: 28px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border-color: transparent;
+  background: transparent;
+  color: #d97870;
+  font-size: 11px;
+}
+:root[data-terminal-theme="xcode"] .terminal-header .danger-button:hover {
+  background: #fc6a5d1f;
+  border-color: transparent;
+  color: #fc6a5d;
+}
+:root[data-terminal-theme="xcode"] #connectionState { padding: 0 6px; color: #6c7986; font-size: 11px; }
+:root[data-terminal-theme="xcode"] .terminal-disconnect {
+  border-color: transparent;
+  border-radius: 0;
+  background: #282830;
+  color: #fd8f3f;
+}
+:root[data-terminal-theme="xcode"] .session-progress-host {
+  margin: 0;
+  border: 0;
+  border-bottom: 1px solid #ffffff0e;
+  border-radius: 0;
+  background: #24242b;
+}
+:root[data-terminal-theme="xcode"] .terminal-frame {
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  padding: 12px 14px 10px 18px;
+  background: #1f1f24;
+}
+:root[data-terminal-theme="xcode"] .terminal-view:has(#terminalVoiceComposer[hidden]) .terminal-frame {
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+:root[data-terminal-theme="xcode"] .terminal-voice-composer {
+  margin: 0 14px 12px;
+  padding: 5px 6px;
+  border: 1px solid #ffffff16;
+  border-radius: 12px;
+  background: #27272e;
+  box-shadow: 0 6px 24px #00000033;
+}
+:root[data-terminal-theme="xcode"] .terminal-voice-composer:focus-within { border-color: #41a1c070; }
+:root[data-terminal-theme="xcode"] .terminal-voice-send { border-radius: 9px; box-shadow: none; }
+:root[data-terminal-theme="xcode"] .terminal-voice-capture { border-radius: 9px; }
+
+/* Desktop full-height sidebar fusion + top-left macOS traffic lights */
 @media (min-width: 721px) {
+  :root[data-terminal-theme="xcode"] .topbar-start {
+    position: relative;
+    z-index: 1;
+    height: calc(100% + 1px);
+    margin-bottom: -1px;
+    background: #19191f;
+    border-right: 1px solid #ffffff12;
+  }
+  :root[data-terminal-theme="xcode"] .topbar-start::before {
+    content: "";
+    flex: none;
+    width: 12px;
+    height: 12px;
+    margin-right: 40px;
+    border-radius: 50%;
+    background: #ff5f56;
+    box-shadow:
+      0 0 0 0.5px #00000048,
+      20px 0 0 0 #ffbd2e,
+      20px 0 0 0.5px #00000048,
+      40px 0 0 0 #27c93f,
+      40px 0 0 0.5px #00000048;
+  }
+  :root[data-terminal-theme="xcode"][data-sidebar="hidden"] .topbar-start {
+    height: 100%;
+    margin-bottom: 0;
+    background: transparent;
+    border-right-color: transparent;
+  }
+  :root[data-terminal-theme="xcode"] .terminal-progress-button {
+    width: 30px;
+    height: 30px;
+    flex-basis: 30px;
+    border-radius: 6px;
+    font-size: 14px;
+  }
+  :root[data-terminal-theme="xcode"] .terminal-progress-button:hover {
+    border-color: transparent;
+    background: #ffffff12;
+    color: #ffffff;
+  }
+  :root[data-terminal-theme="xcode"] .terminal-autonomy-symbol { width: 18px; height: 18px; font-size: 11px; }
+}
+
+/* Mobile ergonomics: preserve 44px touch targets & clean full-bleed terminal */
+@media (max-width: 720px), (max-width: 932px) and (orientation: landscape) {
+  :root[data-terminal-theme="xcode"] .topbar { background: #1c1c22; }
+  :root[data-terminal-theme="xcode"] .topbar .mobile-only { width: 44px; height: 44px; font-size: 19px; }
+  :root[data-terminal-theme="xcode"] .session-search input { min-height: 40px; font-size: 16px; }
+  :root[data-terminal-theme="xcode"] .terminal-header { min-height: 46px; padding: 0 8px 0 12px; }
   :root[data-terminal-theme="xcode"] .terminal-header .terminal-tool-button,
   :root[data-terminal-theme="xcode"] .terminal-header .view-mode-button,
-  :root[data-terminal-theme="xcode"] .terminal-header .danger-button { min-height: 28px; padding: 0 10px; font-size: 11px; }
+  :root[data-terminal-theme="xcode"] .terminal-header .danger-button { min-height: 40px; }
+  :root[data-terminal-theme="xcode"] .mobile-terminal-more { border-color: transparent; background: transparent; color: #9ca6b2; }
+  :root[data-terminal-theme="xcode"] .terminal-frame { padding: 8px 8px 6px 10px; }
+  :root[data-terminal-theme="xcode"] .terminal-voice-composer { margin: 0 8px 6px; }
+  :root[data-terminal-theme="xcode"] .mobile-keybar { padding: 0 8px 8px; }
 }
-@media (max-width: 720px), (max-width: 932px) and (orientation: landscape) {
-  :root[data-terminal-theme="xcode"] .terminal-heading::before { display: none; }
-  :root[data-terminal-theme="xcode"] .terminal-header { padding: 0 10px; }
-}
+
+/* Apple Xcode semantic accents, focus rings, status indicators & dialogs */
 :root[data-terminal-theme="xcode"] :is(button, input, textarea, .client-options input + span):focus-visible { outline-color: #41a1c0; }
-:root[data-terminal-theme="xcode"] .brand-mark { box-shadow: 0 5px 14px #41a1c033; }
-:root[data-terminal-theme="xcode"] .primary-button { box-shadow: 0 8px 20px #41a1c02c; }
-:root[data-terminal-theme="xcode"] .remote-entry { border-color: #41a1c045; background: #41a1c012; color: #6bdfff; }
-:root[data-terminal-theme="xcode"] .remote-entry:hover { border-color: #41a1c06e; background: #41a1c020; }
+:root[data-terminal-theme="xcode"] dialog { background: #26262cf5; border-color: #ffffff1c; border-radius: 12px; box-shadow: 0 24px 64px #00000078; }
+:root[data-terminal-theme="xcode"] .primary-button { box-shadow: none; }
 :root[data-terminal-theme="xcode"] .zen-mode-button[aria-pressed="true"],
-:root[data-terminal-theme="xcode"] .view-mode-button[aria-pressed="true"] { border-color: #41a1c058; background: #41a1c01c; color: #6bdfff; }
+:root[data-terminal-theme="xcode"] .view-mode-button[aria-pressed="true"] { border-color: transparent; background: #41a1c026; color: #6bdfff; }
 :root[data-terminal-theme="xcode"] .exit-zen-button:hover,
 :root[data-terminal-theme="xcode"] .exit-zen-button:focus-visible { border-color: #41a1c066; }
 :root[data-terminal-theme="xcode"] .session-folder.contains-active > .session-folder-summary { color: #6bdfff; }
 :root[data-terminal-theme="xcode"] .list-empty .visibility-empty-button:hover { border-color: #41a1c055; color: #6bdfff; }
-:root[data-terminal-theme="xcode"] .new-session-button:hover { border-color: #41a1c055; background: #41a1c014; color: #6bdfff; }
-:root[data-terminal-theme="xcode"] .session-row.active .session-icon { border-color: #41a1c066; background: #41a1c01a; color: #6bdfff; }
-:root[data-terminal-theme="xcode"] .session-visibility-count { border-color: #1a1a20; }
 :root[data-terminal-theme="xcode"] :is(.switch-row.active, .client-options input:checked + span) { border-color: #41a1c066; background: #41a1c018; }
 :root[data-terminal-theme="xcode"] .mobile-keybar button:active { border-color: #41a1c055; background: #41a1c018; color: var(--ink); }
 :root[data-terminal-theme="xcode"] .presence.done,
@@ -172,7 +448,6 @@
 :root[data-terminal-theme="xcode"] [data-agent-output-copy][data-copy-state="error"] { border-color: #fc6a5d5c; color: #fc6a5d; }
 :root[data-terminal-theme="xcode"] .terminal-scroll-bottom { border-color: #41a1c060; background: #26262cf2; color: #6bdfff; }
 :root[data-terminal-theme="xcode"] .terminal-scroll-bottom:hover { border-color: #41a1c090; background: #2c2c34f8; color: #88e2ff; }
-:root[data-terminal-theme="xcode"] .terminal-voice-send { box-shadow: 0 7px 18px #41a1c02e; }
 :root[data-terminal-theme="xcode"] .terminal-voice-capture.listening { background: #fc5fa324; color: #ff7ab2; box-shadow: inset 0 0 0 1px #fc5fa355; }
 :root[data-terminal-theme="xcode"] .terminal-voice-composer.handoff .terminal-voice-hint { color: #fd8f3f; }
 :root[data-terminal-theme="xcode"] .session-visibility-note code { color: #fc5fa3; }
