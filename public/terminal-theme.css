@@ -452,3 +452,131 @@
 :root[data-terminal-theme="xcode"] .terminal-voice-composer.handoff .terminal-voice-hint { color: #fd8f3f; }
 :root[data-terminal-theme="xcode"] .session-visibility-note code { color: #fc5fa3; }
 :root[data-terminal-theme="xcode"] #terminalSelectionText { background: #1f1f24; color: #ffffff; }
+
+/* GitHub Primer Dark Default: crisp carbon canvas, #30363D hairlines, #238636 primary actions,
+   and #58A6FF blue focus/selection accents (classic layout geometry & fonts unchanged). */
+:root[data-terminal-theme="github"] {
+  color-scheme: dark;
+  --ink: #e6edf3;
+  --muted: #8b949e;
+  --subtle: #6e7681;
+  --line: #21262d;
+  --line-strong: #30363d;
+  --panel: #161b22f5;
+  --base: #0d1117;
+  --terminal: #0d1117;
+  --raised: #161b22;
+  --selected: #161b22;
+  --accent: #1f6feb;
+  --accent-hover: #388bfd;
+  --accent-ink: #ffffff;
+  --danger: #f85149;
+}
+:root[data-terminal-theme="github"] .topbar { background: #010409; border-bottom-color: #30363d; backdrop-filter: none; -webkit-backdrop-filter: none; }
+:root[data-terminal-theme="github"] .sidebar { background: #0d1117; border-right-color: #30363d; backdrop-filter: none; -webkit-backdrop-filter: none; }
+:root[data-terminal-theme="github"] .workspace { background: #0d1117; }
+:root[data-terminal-theme="github"] .brand-mark { border: 1px solid #30363d; background: #21262d; box-shadow: none; color: #e6edf3; }
+:root[data-terminal-theme="github"] .server-state { border-color: #30363d; background: #161b22; color: #8b949e; }
+:root[data-terminal-theme="github"] :is(.icon-button, .secondary-button, .terminal-tool-button, .view-mode-button, .new-session-button, .mobile-keybar button) {
+  border-color: #30363d;
+  background: #21262d;
+  color: #c9d1d9;
+}
+:root[data-terminal-theme="github"] :is(.icon-button, .secondary-button, .terminal-tool-button, .view-mode-button, .new-session-button):hover {
+  border-color: #8b949e;
+  background: #30363d;
+  color: #f0f6fc;
+}
+:root[data-terminal-theme="github"] .primary-button,
+:root[data-terminal-theme="github"] .terminal-voice-send {
+  border: 1px solid #f0f6fc1a;
+  background: #238636;
+  box-shadow: none;
+  color: #ffffff;
+}
+:root[data-terminal-theme="github"] .primary-button:hover,
+:root[data-terminal-theme="github"] .terminal-voice-send:hover {
+  background: #2ea043;
+}
+:root[data-terminal-theme="github"] .terminal-voice-send:disabled {
+  border-color: #30363d;
+  background: #21262d;
+  color: #6e7681;
+}
+:root[data-terminal-theme="github"] .danger-button {
+  border-color: #30363d;
+  background: #21262d;
+  color: #f85149;
+}
+:root[data-terminal-theme="github"] .danger-button:hover {
+  border-color: #f85149;
+  background: #da3633;
+  color: #ffffff;
+}
+:root[data-terminal-theme="github"] .remote-entry {
+  border-color: #30363d;
+  background: #21262d;
+  color: #58a6ff;
+}
+:root[data-terminal-theme="github"] .remote-entry:hover {
+  border-color: #58a6ff;
+  background: #1f6feb1f;
+  color: #79c0ff;
+}
+:root[data-terminal-theme="github"] :is(button, input, textarea, .client-options input + span):focus-visible { outline-color: #58a6ff; }
+:root[data-terminal-theme="github"] :is(.session-search input, input[type="text"], input[type="password"], input:not([type]), .session-prefix-input) {
+  border-color: #30363d;
+  background: #010409;
+  color: #e6edf3;
+}
+:root[data-terminal-theme="github"] .session-row.active {
+  border-color: #30363d;
+  background: #161b22;
+  box-shadow: inset 3px 0 0 #58a6ff;
+}
+:root[data-terminal-theme="github"] .session-icon {
+  border-color: #30363d;
+  background: #161b22;
+  color: #8b949e;
+}
+:root[data-terminal-theme="github"] .session-row.active .session-icon {
+  border-color: #388bfd66;
+  background: #1f6feb24;
+  color: #58a6ff;
+}
+:root[data-terminal-theme="github"] .session-visibility-count { border-color: #0d1117; background: #1f6feb; }
+:root[data-terminal-theme="github"] .session-folder.contains-active > .session-folder-summary { color: #58a6ff; }
+:root[data-terminal-theme="github"] .list-empty .visibility-empty-button:hover { border-color: #58a6ff; color: #58a6ff; }
+:root[data-terminal-theme="github"] .prompt-glyph { border-color: #30363d; background: #161b22; box-shadow: none; color: #58a6ff; }
+:root[data-terminal-theme="github"] .terminal-frame { border-color: #30363d; background: #0d1117; box-shadow: none; }
+:root[data-terminal-theme="github"] .terminal-view:has(#terminalVoiceComposer[hidden]) .terminal-frame { border-color: #30363d; box-shadow: none; }
+:root[data-terminal-theme="github"] .terminal-frame.drag-over { border-color: #58a6ff; box-shadow: 0 0 0 3px #388bfd33; }
+:root[data-terminal-theme="github"] .terminal-voice-composer { border-color: #30363d; border-top-color: #30363d; background: #161b22; box-shadow: none; }
+:root[data-terminal-theme="github"] .terminal-voice-composer:focus-within { border-top-color: #58a6ff88; }
+:root[data-terminal-theme="github"] .terminal-voice-prompt { color: #58a6ff; }
+:root[data-terminal-theme="github"] .terminal-voice-composer.handoff .terminal-voice-hint { color: #d29922; }
+:root[data-terminal-theme="github"] .terminal-voice-capture.listening { background: #f8514924; color: #ff7b72; box-shadow: inset 0 0 0 1px #f8514966; }
+:root[data-terminal-theme="github"] .terminal-disconnect { border-color: #f8514966; background: #161b22; color: #ff7b72; }
+:root[data-terminal-theme="github"] .terminal-search-bar { border-color: #30363d; background: #161b22; box-shadow: 0 12px 32px #010409bb; }
+:root[data-terminal-theme="github"] .terminal-scroll-bottom { border-color: #388bfd80; background: #21262d; color: #58a6ff; box-shadow: 0 8px 24px #01040999; }
+:root[data-terminal-theme="github"] .terminal-scroll-bottom:hover { border-color: #58a6ff; background: #30363d; color: #79c0ff; }
+:root[data-terminal-theme="github"] .zen-mode-button[aria-pressed="true"],
+:root[data-terminal-theme="github"] .view-mode-button[aria-pressed="true"] { border-color: #388bfd80; background: #1f6feb24; color: #58a6ff; }
+:root[data-terminal-theme="github"] .exit-zen-button { border-color: #30363d; background: #161b22f0; color: #8b949e; }
+:root[data-terminal-theme="github"] .exit-zen-button:hover,
+:root[data-terminal-theme="github"] .exit-zen-button:focus-visible { border-color: #58a6ff; background: #21262d; color: #e6edf3; }
+:root[data-terminal-theme="github"] :is(.switch-row.active, .client-options input:checked + span) { border-color: #388bfd; background: #1f6feb1f; }
+:root[data-terminal-theme="github"] .mobile-keybar button:active { border-color: #58a6ff; background: #1f6feb24; color: #f0f6fc; }
+:root[data-terminal-theme="github"] dialog { border-color: #30363d; background: #161b22; box-shadow: 0 16px 48px #010409cc; backdrop-filter: none; -webkit-backdrop-filter: none; }
+:root[data-terminal-theme="github"] dialog::backdrop { background: #010409aa; backdrop-filter: none; -webkit-backdrop-filter: none; }
+:root[data-terminal-theme="github"] .presence.done,
+:root[data-terminal-theme="github"] .station-bot-dot.done { background: #3fb950; box-shadow: 0 0 0 3px #3fb95022; }
+:root[data-terminal-theme="github"] .ws-update-dot { background: #3fb950; }
+:root[data-terminal-theme="github"] :is(.presence.working, .presence.background, .station-bot-dot.working, .station-bot-dot.background) { background: #d29922; box-shadow: 0 0 0 3px #d2992226; }
+:root[data-terminal-theme="github"] :is(.presence.problem, .presence.intervention, .station-bot-dot.problem, .station-bot-dot.intervention) { background: #f85149; box-shadow: 0 0 0 3px #f8514926; }
+:root[data-terminal-theme="github"] [data-agent-output-copy][data-copy-state="success"] { border-color: #3fb95066; color: #3fb950; }
+:root[data-terminal-theme="github"] [data-agent-output-copy][data-copy-state="error"] { border-color: #f8514966; color: #f85149; }
+:root[data-terminal-theme="github"] .session-visibility-note code { color: #79c0ff; }
+:root[data-terminal-theme="github"] #terminalSelectionText { background: #0d1117; color: #e6edf3; }
+:root[data-terminal-theme="github"] .xterm .xterm-viewport { scrollbar-color: #30363d transparent; }
+:root[data-terminal-theme="github"] .xterm .xterm-viewport::-webkit-scrollbar-thumb { background: #30363d; }

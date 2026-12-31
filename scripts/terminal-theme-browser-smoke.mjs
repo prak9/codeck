@@ -83,6 +83,18 @@ try {
     assert.ok(xcodeGeometry.width >= geometry.width && xcodeGeometry.height >= geometry.height, 'full-bleed macOS Sequoia layout must not shrink terminal viewport');
     await page.screenshot({ path: path.join(artifacts, `${width}-xcode-terminal.png`) });
     await page.evaluate(() => document.querySelector('#settingsDialog').showModal());
+    await page.selectOption('#terminalThemeSelect', 'github');
+    await page.keyboard.press('Escape');
+    await page.waitForTimeout(180);
+    assert.equal(await page.getAttribute('html', 'data-terminal-theme'), 'github');
+    assert.equal(await page.evaluate(() => window.fixtureTerminal.options.theme.background), '#0d1117');
+    assert.equal(await page.evaluate(() => window.fixtureTerminal.options.theme.foreground), '#e6edf3');
+    assert.equal(await page.evaluate(() => window.fixtureTerminal.options.theme.blue), '#58a6ff');
+    assert.equal(await page.evaluate(() => window.fixtureTerminal.options.theme.green), '#3fb950');
+    assert.equal(await page.locator('.terminal-header').evaluate(el => el.scrollWidth <= el.clientWidth), true);
+    assert.deepEqual(await page.locator('#terminal').boundingBox(), geometry);
+    await page.screenshot({ path: path.join(artifacts, `${width}-github-terminal.png`) });
+    await page.evaluate(() => document.querySelector('#settingsDialog').showModal());
     await page.selectOption('#terminalThemeSelect', 'classic');
     await page.keyboard.press('Escape');
     assert.equal(await page.evaluate(() => window.fixtureTerminal.options.theme.background), '#2e3436');

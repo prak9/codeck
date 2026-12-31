@@ -28,6 +28,16 @@ test('initial and live theme changes update only palette and contrast, preservin
   assert.equal(terminal.options.minimumContrastRatio, 1);
   assert.deepEqual(terminal.buffer.history, ['existing output']);
   assert.equal(terminal.cols, 80);
+  root.dataset.terminalTheme = 'github'; callback();
+  assert.equal(terminal.options.theme.background, '#0d1117');
+  assert.equal(terminal.options.theme.foreground, '#e6edf3');
+  assert.equal(terminal.options.theme.blue, '#58a6ff');
+  assert.equal(terminal.options.theme.green, '#3fb950');
+  assert.equal(terminal.options.theme.yellow, '#d29922');
+  assert.equal(terminal.options.theme.red, '#ff7b72');
+  assert.equal(terminal.options.theme.magenta, '#bc8cff');
+  assert.equal(terminal.options.theme.brightBlack, '#6e7681');
+  assert.equal(terminal.options.minimumContrastRatio, 1);
   root.dataset.terminalTheme = 'mac'; callback();
   assert.equal(terminal.options.theme.foreground, '#24292f');
 });

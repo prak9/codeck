@@ -22,7 +22,15 @@ const xcode = {
   brightBlack: '#6c7986', brightRed: '#ff8170', brightGreen: '#78c2b3', brightYellow: '#d9c97c',
   brightBlue: '#6bdfff', brightMagenta: '#ff7ab2', brightCyan: '#88e2ff', brightWhite: '#ffffff',
 };
-const palettes = { classic, mac, xcode };
+const github = {
+  background: '#0d1117', foreground: '#e6edf3', cursor: '#58a6ff', cursorAccent: '#0d1117',
+  selectionBackground: '#388bfd44', selectionForeground: '#f0f6fc',
+  black: '#484f58', red: '#ff7b72', green: '#3fb950', yellow: '#d29922',
+  blue: '#58a6ff', magenta: '#bc8cff', cyan: '#39c5cf', white: '#b1bac4',
+  brightBlack: '#6e7681', brightRed: '#ffa198', brightGreen: '#56d364', brightYellow: '#e3b341',
+  brightBlue: '#79c0ff', brightMagenta: '#d2a8ff', brightCyan: '#56d4dd', brightWhite: '#f0f6fc',
+};
+const palettes = { classic, mac, xcode, github };
 
 export function bindTerminalPalette(terminal, root = document.documentElement, Observer = MutationObserver) {
   const update = () => {

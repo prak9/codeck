@@ -2,7 +2,7 @@
 (() => {
   const key = 'codeck-terminal-theme';
   const root = document.documentElement;
-  const normalize = value => value === 'mac' || value === 'xcode' ? value : 'classic';
+  const normalize = value => value === 'mac' || value === 'xcode' || value === 'github' ? value : 'classic';
   let saved;
   try { saved = localStorage.getItem(key); } catch { /* Storage may be disabled. */ }
   root.dataset.terminalTheme = normalize(saved);

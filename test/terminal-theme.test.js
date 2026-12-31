@@ -15,20 +15,24 @@ function fixture(saved, blocked = false) {
   });
   return { root, select, listeners, writes };
 }
-test('theme defaults to classic and only recognizes explicit mac and xcode options', () => {
+test('theme defaults to classic and only recognizes explicit mac, xcode, and github options', () => {
   for (const value of [null, 'dark', '<script>']) assert.equal(fixture(value).root.dataset.terminalTheme, 'classic');
   assert.equal(fixture('mac').root.dataset.terminalTheme, 'mac');
   assert.equal(fixture('xcode').root.dataset.terminalTheme, 'xcode');
+  assert.equal(fixture('github').root.dataset.terminalTheme, 'github');
 });
 test('settings restore, apply and persist theme without touching terminal state', () => {
   const f = fixture('mac');
   f.listeners.DOMContentLoaded();
   assert.equal(f.select.value, 'mac');
+  f.select.value = 'github'; f.listeners.change();
+  assert.equal(f.root.dataset.terminalTheme, 'github');
   f.select.value = 'xcode'; f.listeners.change();
   assert.equal(f.root.dataset.terminalTheme, 'xcode');
   f.select.value = 'classic'; f.listeners.change();
   assert.equal(f.root.dataset.terminalTheme, 'classic');
   assert.deepEqual(f.writes, [
+    ['codeck-terminal-theme', 'github'],
     ['codeck-terminal-theme', 'xcode'],
     ['codeck-terminal-theme', 'classic'],
   ]);
