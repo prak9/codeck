@@ -162,7 +162,7 @@ h1 { margin-bottom: 0; font-size: 15px; line-height: 1.25; letter-spacing: -.01e
 .list-empty .visibility-empty-button:hover { border-color: #ff6b3555; color: #ff956f; }
 .new-session-button { margin: 10px 12px; min-height: 42px; border: 1px solid var(--line); border-radius: 10px; background: #ffffff07; color: #d7d7da; cursor: pointer; transition: background 160ms ease, border-color 160ms ease; }
 .new-session-button:hover { border-color: #ff6b3555; background: #ff6b3510; color: #ff956f; }
-.sidebar footer { min-height: 46px; padding: 0 18px; border-top: 1px solid var(--line); display: flex; align-items: center; color: var(--subtle); font-size: 10px; }
+.sidebar footer { min-height: 36px; padding: 0 12px; border-top: 1px solid var(--line); display: flex; align-items: center; color: var(--subtle); font-size: 10px; }
 .sidebar footer button { padding: 8px 0; border: 0; background: transparent; color: inherit; display: flex; align-items: center; gap: 5px; cursor: pointer; }
 .sidebar footer button:hover { color: var(--ink); }
 kbd { padding: 2px 5px; border: 1px solid var(--line-strong); border-radius: 5px; background: #ffffff08; font: 9px "Courier New", Courier, "Noto Sans SC Variable", monospace; }

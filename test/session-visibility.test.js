@@ -256,6 +256,7 @@ test('wildcard rules work for hiding and folder grouping with deterministic spec
 
 test('both sidebars expose accessible browser-local visibility and folder controls', () => {
   for (const html of [appHtml, remoteHtml]) {
+    assert.match(html, /<h1 class="visually-hidden">运行中的会话<\/h1>/);
     assert.match(html, /id="sessionSearchToggle"[^>]*aria-controls="sessionSearchBox"/);
     assert.match(html, /id="sessionSearchCollapseButton"[^>]*aria-label="收起搜索框"/);
     assert.match(html, /codeck-session-search-collapsed-v1/);

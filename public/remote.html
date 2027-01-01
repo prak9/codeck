@@ -26,12 +26,12 @@
   </script>
   <link rel="stylesheet" href="/fonts/inter/wght.css">
   <link rel="stylesheet" href="/fonts/noto-sans-sc/wght.css">
-  <link rel="stylesheet" href="/remote.css?v=68">
+  <link rel="stylesheet" href="/remote.css?v=69">
   <link rel="stylesheet" href="/history-search.css?v=2">
   <link rel="stylesheet" href="/session-progress.css?v=1">
   <link rel="stylesheet" href="/workfiles.css?v=2">
   <link rel="stylesheet" href="/always-on-panel.css?v=2">
-  <link rel="stylesheet" href="/workstation.css?v=27">
+  <link rel="stylesheet" href="/workstation.css?v=28">
 </head>
 <body>
   <a class="skip-link" href="#transcript">跳到对话</a>
@@ -43,7 +43,14 @@
         <span class="remote-label">REMOTE</span>
       </div>
       <div class="drawer-heading">
-        <h1>运行中的会话</h1>
+        <h1 class="visually-hidden">运行中的会话</h1>
+        <div class="session-search" id="sessionSearchBox">
+          <div class="session-search-field">
+            <input id="sessionSearch" type="search" placeholder="搜索会话" aria-label="搜索会话名称" aria-controls="threadList" autocomplete="off" spellcheck="false">
+            <button id="sessionSearchCollapseButton" class="session-search-collapse" type="button" aria-label="收起搜索框" title="收起搜索框">−</button>
+            <button id="historySearchButton" class="history-search-entry" type="button" aria-label="搜索历史内容" title="全局上下文检索（对话历史含 AGY / 项目黑板 / 页面 / 剪贴板）"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11a9 9 0 1 1 2.5 7M3 5v6h6m3-4v5l3 2"/></svg></button>
+          </div>
+        </div>
         <div class="sidebar-heading-actions">
           <button class="icon-button session-search-toggle" id="sessionSearchToggle" type="button" aria-controls="sessionSearchBox" aria-expanded="true" aria-label="展开搜索框" title="展开搜索框">
             <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
@@ -53,12 +60,6 @@
           </button>
           <button class="icon-button" id="drawerNewButton" type="button" aria-label="新建会话">＋</button>
         </div>
-      </div>
-      <div class="session-search" id="sessionSearchBox">
-        <div class="session-search-field"><input id="sessionSearch" type="search" placeholder="搜索会话名称" aria-label="搜索会话名称" aria-controls="threadList" autocomplete="off" spellcheck="false">
-          <button id="historySearchButton" class="history-search-entry" type="button" aria-label="搜索历史内容" title="全局上下文检索（对话历史含 AGY / 项目黑板 / 页面 / 剪贴板）"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11a9 9 0 1 1 2.5 7M3 5v6h6m3-4v5l3 2"/></svg></button>
-        </div>
-        <button id="sessionSearchCollapseButton" class="session-search-collapse" type="button" aria-label="收起搜索框" title="收起搜索框">−</button>
       </div>
       <div id="legacyStationEntry" hidden><button id="legacyStationButton" class="always-on-entry" type="button">个人行动台</button></div>
       <nav id="workstationNav" class="station-nav" aria-label="工作台" hidden>

@@ -1226,7 +1226,7 @@ function applySessionSnapshot(data, previousActiveSession = state.sessionByName.
   // A sole tmux 2.7 client can still resize through the pty. The missing window-size
   // option only affects arbitration between clients, so it must not disable readable mode.
   $('#viewModeButton').hidden = false;
-  for (const id of ['#newButton', '#newButtonBottom', '#emptyNewButton', '#killButton', '#shareButton', '#handoffButton', '#historySearchButton']) $(id).hidden = !state.canManage;
+  for (const id of ['#newButton', '#emptyNewButton', '#killButton', '#shareButton', '#handoffButton', '#historySearchButton']) $(id).hidden = !state.canManage;
   $('#viewModeButton').textContent = state.overview ? '全览' : '可读';
   $('#viewModeButton').setAttribute('aria-pressed', String(state.overview));
   renderSessions();
@@ -2197,7 +2197,7 @@ async function renameSession(currentName) {
     alert(error.message === 'UNAUTHORIZED' ? '令牌已失效' : `重命名失败：${error.message}`);
   }
 }
-['#newButton', '#newButtonBottom', '#emptyNewButton'].forEach((id) => $(id).addEventListener('click', openNewDialog));
+['#newButton', '#emptyNewButton'].forEach((id) => $(id)?.addEventListener('click', openNewDialog));
 $('#sessionVisibilityButton').addEventListener('click', openSessionVisibilityDialog);
 $('#folderSessionPrefixesInput').addEventListener('input', () => updateSessionVisibilitySummary());
 $('#hiddenSessionPrefixesInput').addEventListener('input', () => updateSessionVisibilitySummary());

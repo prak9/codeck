@@ -174,7 +174,7 @@
   -webkit-backdrop-filter: none;
 }
 :root[data-terminal-theme="xcode"] .sidebar-heading {
-  padding: 12px 10px 8px 14px;
+  padding: 8px 10px 6px;
   align-items: center;
 }
 :root[data-terminal-theme="xcode"] .sidebar-heading h1 {
@@ -204,10 +204,10 @@
   right: 0;
   border-color: #19191f;
 }
-:root[data-terminal-theme="xcode"] .session-search { padding: 0 10px 10px; }
+:root[data-terminal-theme="xcode"] .session-search { padding: 0; }
 :root[data-terminal-theme="xcode"] .session-search input {
-  min-height: 32px;
-  padding: 0 34px 0 10px;
+  min-height: 30px;
+  padding: 0 32px 0 10px;
   border-radius: 7px;
   border-color: #ffffff0e;
   background: #ffffff0a;

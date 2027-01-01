@@ -152,7 +152,7 @@ button { cursor: pointer; }
 .thread-empty span { display: block; margin-bottom: 9px; font: 20px "Courier New", Courier, monospace; }
 .thread-empty .visibility-empty-button { min-height: 44px; margin: 10px auto 0; padding: 0 13px; border: 1px solid var(--line); border-radius: 9px; background: #ffffff08; color: var(--muted); display: block; }
 .thread-empty .visibility-empty-button:hover { border-color: #ff6b3555; color: #ff956f; }
-.drawer-footer { min-height: 50px; padding: 0 17px; border-top: 1px solid var(--line); display: flex; align-items: center; justify-content: space-between; color: var(--subtle); font-size: 10px; }
+.drawer-footer { min-height: 40px; padding: 0 14px; border-top: 1px solid var(--line); display: flex; align-items: center; justify-content: space-between; color: var(--subtle); font-size: 10px; }
 .drawer-footer > span { display: flex; align-items: center; gap: 7px; }
 .drawer-footer a { min-width: 44px; color: var(--muted); text-decoration: none; display: inline-flex; justify-content: flex-end; }
 .connection-dot { width: 7px; height: 7px; border-radius: 50%; background: #777; display: inline-block; box-shadow: 0 0 0 3px #ffffff08; }
