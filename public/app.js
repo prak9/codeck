@@ -953,8 +953,8 @@ function renderSessions({ force = false } = {}) {
   }
   list.innerHTML = [
     ...visibleFoldersHtml,
-    minimizedSessionFoldersDockHtml(minimizedFolders),
     ...looseSessionsHtml,
+    minimizedSessionFoldersDockHtml(minimizedFolders),
     minimizedSessionsDockHtml(minimizedLooseSessions),
   ].join('');
   bindSessionListDelegates(list);

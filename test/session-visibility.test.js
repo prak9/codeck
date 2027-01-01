@@ -290,8 +290,8 @@ test('both sidebars expose accessible browser-local visibility and folder contro
     assert.match(source, /session-folder-dock/);
     assert.match(source, /session-item-dock/);
   }
-  assert.match(appJs, /\.\.\.looseSessionsHtml,\s*minimizedSessionsDockHtml\(minimizedLooseSessions\)/s);
-  assert.match(remoteJs, /\.\.\.looseThreadNodes,\s*\.\.\.\(minimizedLooseThreads\.length \? \[minimizedThreadsDock\(minimizedLooseThreads\)\] : \[\]\)/s);
+  assert.match(appJs, /\.\.\.looseSessionsHtml,\s*minimizedSessionFoldersDockHtml\(minimizedFolders\),\s*minimizedSessionsDockHtml\(minimizedLooseSessions\)/s);
+  assert.match(remoteJs, /\.\.\.looseThreadNodes,\s*\.\.\.\(minimizedFolders\.length \? \[minimizedThreadFoldersDock\(minimizedFolders\)\] : \[\]\),\s*\.\.\.\(minimizedLooseThreads\.length \? \[minimizedThreadsDock\(minimizedLooseThreads\)\] : \[\]\)/s);
   for (const css of [appCss, remoteCss]) {
     assert.match(css, /\.sidebar-heading-actions\s*\{[^}]*display:\s*flex/s);
     assert.match(css, /\.session-visibility-button\s*\{[^}]*width:\s*44px;[^}]*height:\s*44px/s);

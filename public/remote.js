@@ -1945,8 +1945,8 @@ function renderThreadList({ force = false } = {}) {
   }
   const rows = [
     ...visibleFolderNodes,
-    ...(minimizedFolders.length ? [minimizedThreadFoldersDock(minimizedFolders)] : []),
     ...looseThreadNodes,
+    ...(minimizedFolders.length ? [minimizedThreadFoldersDock(minimizedFolders)] : []),
     ...(minimizedLooseThreads.length ? [minimizedThreadsDock(minimizedLooseThreads)] : []),
   ];
   list.replaceChildren(...rows);

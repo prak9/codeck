@@ -107,7 +107,8 @@ h1 { margin-bottom: 0; font-size: 15px; line-height: 1.25; letter-spacing: -.01e
 @media (hover: none), (pointer: coarse) {
   .session-folder-collapse { opacity: 0.65; pointer-events: auto; width: 32px; height: 32px; }
 }
-.session-folder-dock { display: flex; flex-wrap: wrap; gap: 4px; padding: 4px 4px 6px; margin-bottom: 2px; border-bottom: 1px solid var(--line); }
+.session-folder-dock { display: flex; flex-wrap: wrap; gap: 4px; padding: 4px 4px 6px; }
+.session-folder-dock:not(:first-child) { margin-top: 4px; padding-top: 6px; border-top: 1px solid var(--line); }
 .session-folder-chip { display: inline-flex; align-items: center; gap: 4px; min-height: 24px; padding: 2px 7px; border: 1px solid var(--line); border-radius: 999px; background: var(--raised); color: var(--muted); font: inherit; font-size: 11.5px; line-height: 16px; font-weight: 550; cursor: pointer; }
 .session-folder-chip svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: none; }
 .session-folder-chip:hover { color: var(--ink); border-color: var(--line-strong, var(--line)); background: var(--selected, #ffffff14); }
@@ -119,6 +120,7 @@ h1 { margin-bottom: 0; font-size: 15px; line-height: 1.25; letter-spacing: -.01e
 .session-folder-children .session-row { min-height: 56px; }
 .session-item-dock { display: flex; flex-wrap: wrap; gap: 4px; padding: 4px 4px 6px; }
 .session-item-dock:not(.in-folder):not(:first-child) { margin-top: 4px; padding-top: 6px; border-top: 1px solid var(--line); }
+.session-folder-dock + .session-item-dock:not(.in-folder) { margin-top: 0; padding-top: 2px; border-top: 0; }
 .session-item-dock.in-folder { padding: 4px 2px 4px 4px; }
 .session-item-chip { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; min-height: 24px; padding: 2px 8px; border: 1px solid var(--line); border-radius: 999px; background: var(--raised); color: var(--muted); font: inherit; font-size: 11.5px; line-height: 16px; font-weight: 550; cursor: pointer; }
 .session-item-chip:hover { color: var(--ink); border-color: var(--line-strong, var(--line)); background: var(--selected, #ffffff14); }
