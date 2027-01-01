@@ -214,7 +214,7 @@ test('Blackboard-Anchored Handoff injects project blackboard anchor automaticall
   assert.match(submitted[0].text, /优先保障协议兼容性/);
 });
 
-test('Docs UI exposes standalone Project Blackboard view and stylesheet cleanly', async () => {
+test('Docs UI mounts read-only Project Blackboard under Drive cleanly', async () => {
   const [wsJs, wsCss, indexHtml, remoteHtml] = await Promise.all([
     fs.readFile(path.resolve('public/workstation.js'), 'utf8'),
     fs.readFile(path.resolve('public/workstation.css'), 'utf8'),
@@ -222,15 +222,25 @@ test('Docs UI exposes standalone Project Blackboard view and stylesheet cleanly'
     fs.readFile(path.resolve('public/remote.html'), 'utf8'),
   ]);
   assert.match(wsJs, /async function renderDocsView\(/);
+  assert.match(wsJs, /function buildDriveSubnav\(/);
+  assert.match(wsJs, /文档库 \(Docs\)/);
+  assert.match(wsJs, /只读挂载 · 不改动业务仓库/);
   assert.match(wsJs, /\/api\/blackboards/);
   assert.match(wsJs, /复制 llms\.txt/);
   assert.match(wsJs, /复制交接锚点/);
   assert.match(wsJs, /对抗 Review/);
   assert.match(wsCss, /\.ws-bb-workspace/);
-  assert.match(indexHtml, /id="docsButton"[^>]*hidden[^>]*>[\s\S]*?Docs/);
-  assert.match(remoteHtml, /id="docsButton"[^>]*hidden[^>]*>[\s\S]*?Docs/);
-  assert.match(indexHtml, /workstation\.css\?v=48/);
-  assert.match(remoteHtml, /workstation\.css\?v=48/);
+  assert.match(wsCss, /\.ws-drive-subnav/);
+  assert.doesNotMatch(indexHtml, /id="docsButton"/);
+  assert.doesNotMatch(remoteHtml, /id="docsButton"/);
+  assert.match(indexHtml, /id="driveSection"[^>]*hidden/);
+  assert.match(remoteHtml, /id="driveSection"[^>]*hidden/);
+  assert.match(indexHtml, /id="driveButton"[^>]*hidden[^>]*>[\s\S]*?Drive/);
+  assert.match(remoteHtml, /id="driveButton"[^>]*hidden[^>]*>[\s\S]*?Drive/);
+  assert.match(indexHtml, /id="drivePreviewToggle"[^>]*aria-controls="stationDrivePreview"/);
+  assert.match(remoteHtml, /id="drivePreviewToggle"[^>]*aria-controls="stationDrivePreview"/);
+  assert.match(indexHtml, /workstation\.css\?v=49/);
+  assert.match(remoteHtml, /workstation\.css\?v=49/);
 });
 
 test('Project Blackboard fair quota prevents a huge docs directory from starving sibling journal/plan directories', async (t) => {

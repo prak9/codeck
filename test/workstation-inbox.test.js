@@ -423,11 +423,11 @@ test('both terminal and remote views wire Inbox navigation and owner-only defaul
     fs.readFile(new URL('../public/workstation.css', import.meta.url), 'utf8'),
   ]);
   for (const [name, html] of [['index.html', indexHtml], ['remote.html', remoteHtml]]) {
-    assert.doesNotMatch(html, /id="stationSpacesSection"/, `${name} keeps Inbox/Outbox/Docs/Drive/Bots flat at first level`);
+    assert.doesNotMatch(html, /id="stationSpacesSection"/, `${name} keeps Inbox/Outbox/Drive/Bots flat at first level`);
     assert.match(html, /id="stationCollapsedDock"[^>]*hidden/, `${name} hides collapsed nav dock by default for non-owner isolation`);
     assert.match(html, /data-collapse-nav="inbox"/, `${name} supports collapsing Inbox individually`);
     assert.match(html, /data-collapse-nav="pages"/, `${name} supports collapsing Outbox individually`);
-    assert.match(html, /data-collapse-nav="docs"/, `${name} supports collapsing Docs individually`);
+    assert.doesNotMatch(html, /data-collapse-nav="docs"/, `${name} mounts Docs under Drive instead of a separate top-level nav row`);
     assert.match(html, /data-collapse-nav="drive"/, `${name} supports collapsing Drive individually`);
     assert.match(html, /data-collapse-nav="bots"/, `${name} supports collapsing Bots individually`);
     assert.match(html, /id="inboxButton"[^>]*hidden/, `${name} hides inboxButton by default for non-owner isolation`);
@@ -436,12 +436,11 @@ test('both terminal and remote views wire Inbox navigation and owner-only defaul
     assert.match(html, /id="pagesButton"[^>]*hidden/, `${name} hides pagesButton by default for non-owner isolation`);
     assert.match(html, /id="pagesPreviewToggle"[^>]*aria-controls="stationPagesPreview"/, `${name} wires Outbox inline preview toggle`);
     assert.match(html, /id="stationPagesPreview"[^>]*hidden/, `${name} hides Outbox inline preview by default`);
-    assert.match(html, /id="docsButton"[^>]*hidden/, `${name} hides docsButton by default for non-owner isolation`);
-    assert.match(html, /id="docsPreviewToggle"[^>]*aria-controls="stationDocsPreview"/, `${name} wires Docs inline preview toggle`);
-    assert.match(html, /id="stationDocsPreview"[^>]*hidden/, `${name} hides Docs inline preview by default`);
+    assert.doesNotMatch(html, /id="docsButton"/, `${name} mounts Docs inside Drive instead of a top-level docsButton`);
     assert.match(html, /class="mode-switch"/, `${name} renders unified mode switch in sidebar brand`);
-    assert.match(html, /id="docsCountBadge"[^>]*hidden/, `${name} includes docs count badge`);
     assert.match(html, /id="driveButton"[^>]*hidden/, `${name} hides driveButton by default for non-owner isolation`);
+    assert.match(html, /id="drivePreviewToggle"[^>]*aria-controls="stationDrivePreview"/, `${name} wires Drive inline preview toggle (files, clipboards, read-only Docs)`);
+    assert.match(html, /id="stationDrivePreview"[^>]*hidden/, `${name} hides Drive inline preview by default`);
     assert.match(html, /id="driveCountBadge"[^>]*hidden/, `${name} includes drive count badge`);
     assert.match(html, /id="botsSection"[^>]*hidden/, `${name} promotes Bots to a top-level owner-only section`);
     assert.match(html, /id="botsCountBadge"[^>]*hidden/, `${name} includes bots count badge`);

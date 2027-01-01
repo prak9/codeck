@@ -619,7 +619,7 @@ export function bindWorkstation({
     if (toggleBtn) { toggleBtn.click(); return; }
     openDrawer?.();
   });
-  let tasks = [], bots = [], inboxPreviewData = null, outboxPreviewPages = null, docsBlackboards = [], sidebarSearchQuery = '', authenticated = '', timer, generation = 0, lastBotLiveSignature = '', lastBotSessionsKey = '', lastCollapsedSignature = '';
+  let tasks = [], bots = [], inboxPreviewData = null, outboxPreviewPages = null, docsBlackboards = [], driveFileCount = 0, driveClipboardCount = 0, sidebarSearchQuery = '', authenticated = '', timer, generation = 0, lastBotLiveSignature = '', lastBotSessionsKey = '', lastCollapsedSignature = '';
   let route = null, opener = null, revision = 0, inflight, loaded = false, pendingRead = 0, cleanupCurrentView = null, activeInboxHandle = null, activePageHandle = null;
   const pageDetailCache = new Map();
   const MAX_PAGE_CACHE = 30;
@@ -686,13 +686,11 @@ export function bindWorkstation({
   const pagesCountBadge = document.getElementById('pagesCountBadge');
   const pagesPreviewToggle = document.getElementById('pagesPreviewToggle');
   const pagesPreviewList = document.getElementById('stationPagesPreview');
-  const docsButton = document.getElementById('docsButton');
-  const docsCountBadge = document.getElementById('docsCountBadge');
-  const docsPreviewToggle = document.getElementById('docsPreviewToggle');
-  const docsPreviewList = document.getElementById('stationDocsPreview');
   const bindBotButton = document.getElementById('bindBotButton');
   const driveButton = document.getElementById('driveButton');
   const driveCountBadge = document.getElementById('driveCountBadge');
+  const drivePreviewToggle = document.getElementById('drivePreviewToggle');
+  const drivePreviewList = document.getElementById('stationDrivePreview');
   const stationInboxBadge = document.getElementById('stationInboxBadge');
   const workstationGroup = document.getElementById('workstationGroup') || nav.querySelector('.station-group');
   const showWorkstationToggle = document.getElementById('showWorkstationToggle');
@@ -704,7 +702,7 @@ export function bindWorkstation({
   const outboxPreviewOpenStorageKey = 'codeck-outbox-preview-open';
   const outboxExpandedGroupsStorageKey = 'codeck-outbox-expanded-groups-v1';
   const outboxCollapsedGroupsStorageKey = 'codeck-outbox-collapsed-groups-v1';
-  const docsPreviewOpenStorageKey = 'codeck-docs-preview-open';
+  const drivePreviewOpenStorageKey = 'codeck-drive-preview-open';
   function loadStringSet(storageKey) {
     try {
       const raw = JSON.parse(localStorage.getItem(storageKey) || '[]');
@@ -731,12 +729,11 @@ export function bindWorkstation({
   const NAV_ITEMS = [
     { key: 'inbox', label: 'Inbox', button: () => inboxButton, icon: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 13V6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v7m-16 0h5l1.5 2h3L15 13h5m-16 0v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5"/></svg>' },
     { key: 'pages', label: 'Outbox', button: () => pagesButton, icon: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 13v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5m-16 0h5l1.5 2h3L15 13h5M12 11V4m0 0-3 3m3-3 3 3"/></svg>' },
-    { key: 'docs', label: 'Docs', button: () => docsButton, icon: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v17H6.5A2.5 2.5 0 0 0 4 22V5.5Z"/><path d="M4 18.5A2.5 2.5 0 0 1 6.5 16H20"/></svg>' },
     { key: 'drive', label: 'Drive', button: () => driveButton, icon: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M3 13h18M7 16h.01M10.5 16h.01"/></svg>' },
     { key: 'bots', label: 'Bots', button: () => botsToggle, icon: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="7" width="16" height="12" rx="3"/><path d="M9 12h.01M15 12h.01M12 7V4M9 16h6"/></svg>' },
   ];
   const VALID_NAV_KEYS = new Set(NAV_ITEMS.map(item => item.key));
-  const navCounts = { inbox: 0, pages: 0, docs: 0, drive: 0, bots: 0 };
+  const navCounts = { inbox: 0, pages: 0, drive: 0, bots: 0 };
   function loadCollapsedNavItems() {
     try {
       const raw = JSON.parse(localStorage.getItem(collapsedNavItemsStorageKey) || '[]');
@@ -782,7 +779,9 @@ export function bindWorkstation({
           ? (route?.view === 'inbox' || route?.view === 'inbox-item')
           : (item.key === 'pages'
             ? (route?.view === 'pages' || route?.view === 'page-item')
-            : route?.view === item.key));
+            : (item.key === 'drive'
+              ? (route?.view === 'drive' || route?.view === 'docs')
+              : route?.view === item.key)));
       let alertStatus = '';
       if (item.key === 'inbox' && count > 0) alertStatus = 'problem';
       else if (item.key === 'bots') {
@@ -855,7 +854,7 @@ export function bindWorkstation({
     }
     renderInboxPreview();
     renderOutboxPreview();
-    renderDocsPreview();
+    renderDrivePreview();
     renderCollapsedDock();
   }
   function focusCollapsedRootOr(selector) {
@@ -1209,62 +1208,109 @@ export function bindWorkstation({
     }
     pagesPreviewList.replaceChildren(...nodes);
   }
-  function renderDocsPreview() {
-    if (!docsPreviewList || !docsPreviewToggle) return;
-    const activeOwner = Boolean(authenticated && !legacy && !collapsedNavItems.has('docs'));
-    const allItems = (Array.isArray(docsBlackboards) ? docsBlackboards : []).map(bb => ({
+  function renderDrivePreview() {
+    if (!drivePreviewList || !drivePreviewToggle) return;
+    const activeOwner = Boolean(authenticated && !legacy && !collapsedNavItems.has('drive'));
+    const subEntries = [
+      { key: 'files', title: '文件', fullTitle: 'Drive · 文件（可读写）', meta: driveFileCount > 0 ? String(driveFileCount) : '' },
+      { key: 'clipboards', title: '剪贴板', fullTitle: 'Drive · 系统剪贴板（可读写）', meta: driveClipboardCount > 0 ? String(driveClipboardCount) : '' },
+    ];
+    const allDocs = (Array.isArray(docsBlackboards) ? docsBlackboards : []).map(bb => ({
       id: String(bb?.id || ''),
       title: trimCleanTitle(bb?.name || bb?.id || '项目黑板', 42),
-      fullTitle: [bb?.name || bb?.id, bb?.rootPath || bb?.root].filter(Boolean).join(' · '),
+      fullTitle: [bb?.name || bb?.id, bb?.rootPath || bb?.root, '只读挂载'].filter(Boolean).join(' · '),
       meta: Number(bb?.docCount) > 0 ? String(bb.docCount) : '',
     }));
     const searching = Boolean(sidebarSearchQuery);
-    const items = searching ? allItems.filter(matchesSidebarSearch) : allItems;
-    const open = activeOwner && (isPreviewOpen(docsPreviewOpenStorageKey) || (searching && items.length > 0));
-    docsPreviewToggle.setAttribute('aria-expanded', String(open));
-    const toggleLabel = open ? '收起 Docs 预览' : '展开 Docs 预览';
-    docsPreviewToggle.setAttribute('aria-label', toggleLabel);
-    docsPreviewToggle.title = toggleLabel;
-    docsPreviewList.hidden = !open;
+    const matchedSubs = searching ? subEntries.filter(matchesSidebarSearch) : subEntries;
+    const matchedDocs = searching ? allDocs.filter(matchesSidebarSearch) : allDocs;
+    const open = activeOwner && (isPreviewOpen(drivePreviewOpenStorageKey) || (searching && (matchedSubs.length > 0 || matchedDocs.length > 0)));
+    drivePreviewToggle.setAttribute('aria-expanded', String(open));
+    const toggleLabel = open ? '收起 Drive 预览' : '展开 Drive 预览';
+    drivePreviewToggle.setAttribute('aria-label', toggleLabel);
+    drivePreviewToggle.title = toggleLabel;
+    drivePreviewList.hidden = !open;
     if (!open) {
-      docsPreviewList.replaceChildren();
+      drivePreviewList.replaceChildren();
       return;
     }
     const nodes = [];
-    if (!items.length) {
-      nodes.push(el('p', searching ? '没有匹配的项目黑板' : '暂无已挂载黑板', 'station-preview-empty'));
-    } else {
-      for (const item of items) {
-        const row = el('button', null, 'station-preview-row');
-        row.type = 'button';
-        row.dataset.docBbId = item.id;
-        row.title = item.fullTitle || item.title;
-        if (route?.view === 'docs' && route.bbId === item.id) {
-          row.setAttribute('aria-current', 'page');
+    for (const sub of matchedSubs) {
+      const row = el('button', null, 'station-preview-row');
+      row.type = 'button';
+      row.dataset.driveSub = sub.key;
+      row.title = sub.fullTitle;
+      const isActive = route?.view === 'drive' && (route.tab || 'files') === sub.key;
+      if (isActive) row.setAttribute('aria-current', 'page');
+      const dot = el('span', '', 'station-preview-dot is-muted');
+      dot.setAttribute('aria-hidden', 'true');
+      row.append(dot, el('span', sub.title, 'station-preview-title'));
+      if (sub.meta) row.append(el('span', sub.meta, 'station-preview-meta'));
+      row.onclick = () => {
+        if (route?.view === 'drive' && (route.tab || 'files') === sub.key) {
+          closeDrawer?.();
+          return;
         }
+        navigate({ view: 'drive', tab: sub.key }, row);
+      };
+      nodes.push(row);
+    }
+    if (!searching || matchedDocs.length > 0) {
+      const divider = el('div', null, 'ws-drive-preview-divider');
+      divider.append(el('span', '文档库 (Docs)'), el('span', '只读', 'ws-drive-readonly-tag'));
+      nodes.push(divider);
+      if (!matchedDocs.length) {
+        const emptyRow = el('button', null, 'station-preview-row');
+        emptyRow.type = 'button';
+        emptyRow.dataset.driveSub = 'docs';
+        emptyRow.title = '打开项目文档库（只读挂载）';
+        if (route?.view === 'docs' && !route.bbId) emptyRow.setAttribute('aria-current', 'page');
         const dot = el('span', '', 'station-preview-dot is-accent');
         dot.setAttribute('aria-hidden', 'true');
-        row.append(dot, el('span', item.title, 'station-preview-title'));
-        if (item.meta) row.append(el('span', item.meta, 'station-preview-meta'));
-        row.onclick = () => {
-          if (route?.view === 'docs' && route.bbId === item.id) {
-            closeDrawer?.();
-            return;
-          }
-          navigate({ view: 'docs', bbId: item.id }, row);
+        emptyRow.append(dot, el('span', '挂载项目文档…', 'station-preview-title'));
+        emptyRow.onclick = () => {
+          if (route?.view === 'docs') { closeDrawer?.(); return; }
+          navigate({ view: 'docs' }, emptyRow);
         };
-        nodes.push(row);
+        nodes.push(emptyRow);
+      } else {
+        for (const item of matchedDocs) {
+          const row = el('button', null, 'station-preview-row');
+          row.type = 'button';
+          row.dataset.docBbId = item.id;
+          row.title = item.fullTitle || item.title;
+          if (route?.view === 'docs' && route.bbId === item.id) {
+            row.setAttribute('aria-current', 'page');
+          }
+          const dot = el('span', '', 'station-preview-dot is-accent');
+          dot.setAttribute('aria-hidden', 'true');
+          row.append(dot, el('span', item.title, 'station-preview-title'));
+          if (item.meta) row.append(el('span', item.meta, 'station-preview-meta'));
+          row.onclick = () => {
+            if (route?.view === 'docs' && route.bbId === item.id) {
+              closeDrawer?.();
+              return;
+            }
+            navigate({ view: 'docs', bbId: item.id }, row);
+          };
+          nodes.push(row);
+        }
       }
+    } else if (!matchedSubs.length) {
+      nodes.push(el('p', '没有匹配的 Drive 内容', 'station-preview-empty'));
     }
-    docsPreviewList.replaceChildren(...nodes);
+    drivePreviewList.replaceChildren(...nodes);
   }
-  if (docsPreviewToggle) {
-    docsPreviewToggle.onclick = (event) => {
+  if (drivePreviewToggle) {
+    drivePreviewToggle.onclick = (event) => {
       event.stopPropagation();
-      const next = !isPreviewOpen(docsPreviewOpenStorageKey);
-      setPreviewOpen(docsPreviewOpenStorageKey, next);
-      renderDocsPreview();
-      if (next) void refreshDocsCount();
+      const next = !isPreviewOpen(drivePreviewOpenStorageKey);
+      setPreviewOpen(drivePreviewOpenStorageKey, next);
+      renderDrivePreview();
+      if (next) {
+        void refreshDriveCount();
+        void refreshDocsCount();
+      }
     };
   }
   if (inboxPreviewToggle) {
@@ -1443,27 +1489,36 @@ export function bindWorkstation({
     if (collapsedNavItems.has('pages')) renderCollapsedDock();
   }
 
-  function updateDocsBadge(count, blackboards = undefined) {
-    if (Array.isArray(blackboards)) docsBlackboards = blackboards;
-    else if (count === 0 && blackboards === null) docsBlackboards = [];
-    const total = Number(count) || 0;
-    navCounts.docs = total;
-    if (docsCountBadge) {
-      docsCountBadge.hidden = total <= 0;
-      docsCountBadge.textContent = total > 99 ? '99+' : (total > 0 ? String(total) : '');
-    }
-    renderDocsPreview();
-    if (collapsedNavItems.has('docs')) renderCollapsedDock();
-  }
-
-  function updateDriveBadge(count) {
-    const total = Number(count) || 0;
+  function syncDriveSummaryCounts() {
+    const docsCount = Array.isArray(docsBlackboards) ? docsBlackboards.length : 0;
+    const total = driveFileCount + driveClipboardCount + docsCount;
     navCounts.drive = total;
     if (driveCountBadge) {
       driveCountBadge.hidden = total <= 0;
       driveCountBadge.textContent = total > 99 ? '99+' : (total > 0 ? String(total) : '');
     }
+    for (const node of panel.querySelectorAll('[data-drive-subtab-count]')) {
+      const key = node.dataset.driveSubtabCount;
+      if (key === 'files') node.textContent = String(driveFileCount);
+      else if (key === 'clipboards') node.textContent = String(driveClipboardCount);
+      else if (key === 'docs') node.textContent = String(docsCount);
+    }
+    renderDrivePreview();
     if (collapsedNavItems.has('drive')) renderCollapsedDock();
+  }
+
+  function updateDocsBadge(count, blackboards = undefined) {
+    if (Array.isArray(blackboards)) docsBlackboards = blackboards;
+    else if (count === 0 && blackboards === null) docsBlackboards = [];
+    syncDriveSummaryCounts();
+  }
+
+  function updateDriveBadge(fileCount, clipCount = undefined) {
+    driveFileCount = Math.max(0, Number(fileCount) || 0);
+    if (clipCount !== undefined) {
+      driveClipboardCount = Math.max(0, Number(clipCount) || 0);
+    }
+    syncDriveSummaryCounts();
   }
 
   let pagesCountInflight = null;
@@ -1503,7 +1558,7 @@ export function bindWorkstation({
       if (owner !== generation) return;
       const fileCount = Number(driveData?.stats?.totalFiles) || 0;
       const clipCount = Array.isArray(clipData?.clipboards) ? clipData.clipboards.length : 0;
-      updateDriveBadge(fileCount + clipCount);
+      updateDriveBadge(fileCount, clipCount);
     }).finally(() => { if (driveCountInflight === job) driveCountInflight = null; });
     driveCountInflight = job;
     return job;
@@ -1741,12 +1796,20 @@ export function bindWorkstation({
       }
     } else if (route.view === 'docs') {
       const matched = route.bbId
-        ? docsPreviewList?.querySelector(`[data-doc-bb-id="${CSS.escape(route.bbId)}"]`)
-        : null;
+        ? drivePreviewList?.querySelector(`[data-doc-bb-id="${CSS.escape(route.bbId)}"]`)
+        : drivePreviewList?.querySelector('[data-drive-sub="docs"]');
+      if (matched) {
+        matched.setAttribute('aria-current', 'page');
+        driveButton?.setAttribute('aria-current', 'location');
+      } else {
+        driveButton?.setAttribute('aria-current', 'page');
+      }
+    } else if (route.view === 'drive') {
+      const subKey = route.tab === 'clipboards' ? 'clipboards' : 'files';
+      const matched = drivePreviewList?.querySelector(`[data-drive-sub="${subKey}"]`);
       if (matched) matched.setAttribute('aria-current', 'page');
-      else docsButton?.setAttribute('aria-current', 'page');
-    } else if (route.view === 'drive') driveButton?.setAttribute('aria-current', 'page');
-    else if (route.view === 'automations') automationButton.setAttribute('aria-current', 'page');
+      driveButton?.setAttribute('aria-current', 'page');
+    } else if (route.view === 'automations') automationButton.setAttribute('aria-current', 'page');
     else {
       botsToggle.setAttribute('aria-current', 'location');
       const control = route.view === 'bind' ? document.getElementById('bindBotButton')
@@ -1761,8 +1824,12 @@ export function bindWorkstation({
         collapsedDock?.querySelector('[data-expand-nav="bots"]')?.setAttribute('aria-current', 'location');
       }
     }
-    const navKey = route.view === 'inbox-item' ? 'inbox' : (route.view === 'page-item' ? 'pages' : route.view);
-    if (['inbox', 'pages', 'docs', 'drive'].includes(navKey) && collapsedNavItems.has(navKey)) {
+    const navKey = route.view === 'inbox-item'
+      ? 'inbox'
+      : (route.view === 'page-item'
+        ? 'pages'
+        : (route.view === 'docs' ? 'drive' : route.view));
+    if (['inbox', 'pages', 'drive'].includes(navKey) && collapsedNavItems.has(navKey)) {
       collapsedDock?.querySelector(`[data-expand-nav="${CSS.escape(navKey)}"]`)?.setAttribute('aria-current', 'page');
     }
     notifyCollapsedChange();
@@ -3058,8 +3125,53 @@ export function bindWorkstation({
     return { openPage, refreshTopbar, dispose };
   }
 
+  function buildDriveSubnav(activeSub, { onSelect } = {}) {
+    const bar = el('div', null, 'ws-drive-subnav');
+    const tabsEl = el('div', null, 'ws-drive-subnav-tabs');
+    tabsEl.setAttribute('role', 'tablist');
+    tabsEl.setAttribute('aria-label', 'Drive 分区');
+    const docsCount = Array.isArray(docsBlackboards) ? docsBlackboards.length : 0;
+    const defs = [
+      { key: 'files', label: '文件', count: driveFileCount },
+      { key: 'clipboards', label: '剪贴板', count: driveClipboardCount },
+      { key: 'docs', label: '文档库 (Docs)', count: docsCount, readonly: true },
+    ];
+    for (const def of defs) {
+      const btn = el('button', null, 'ws-drive-subnav-btn' + (activeSub === def.key ? ' active' : ''));
+      btn.type = 'button';
+      btn.dataset.driveSubtab = def.key;
+      btn.setAttribute('role', 'tab');
+      btn.setAttribute('aria-selected', String(activeSub === def.key));
+      const countNode = el('span', String(def.count), 'ws-drive-subnav-count');
+      countNode.dataset.driveSubtabCount = def.key;
+      btn.append(el('span', def.label), countNode);
+      if (def.readonly) {
+        btn.append(el('span', '只读', 'ws-drive-readonly-tag'));
+      }
+      btn.onclick = () => {
+        if (def.key === 'docs') {
+          if (activeSub === 'docs') return;
+          navigate({ view: 'docs' }, btn);
+          return;
+        }
+        if (typeof onSelect === 'function') {
+          onSelect(def.key);
+          return;
+        }
+        navigate({ view: 'drive', tab: def.key }, btn);
+      };
+      tabsEl.append(btn);
+    }
+    bar.append(tabsEl);
+    if (activeSub === 'docs') {
+      bar.append(el('span', '只读挂载 · 不改动业务仓库', 'ws-drive-readonly-note'));
+    }
+    return bar;
+  }
+
   async function renderDocsView(hostNode, currentRevision, initialBbId = '') {
     const view = el('section', null, 'ws-pages ws-docs');
+    const driveSubnav = buildDriveSubnav('docs');
     const bbPane = el('div', null, 'ws-pages-pane');
 
     // Project Blackboard pane (zero-copy local doc mounting + llms.txt + adversarial review + sidecar notes)
@@ -3074,7 +3186,7 @@ export function bindWorkstation({
     const bbWorkspace = el('div', null, 'ws-bb-workspace');
     bbPane.append(bbMountHost, bbPickerBar, bbHeaderHost, bbReviewHost, bbDispatchHost, bbWorkspace);
 
-    view.append(bbPane);
+    view.append(driveSubnav, bbPane);
     hostNode.replaceChildren(view);
 
     let allBlackboards = [];
@@ -3788,6 +3900,7 @@ export function bindWorkstation({
         if (history.state?.stationKey === pageKey) {
           history.replaceState({ ...history.state, stationRoute: route }, '');
         }
+        recordCurrentRouteTab(route, { preserveOrder: true });
         syncNavigation();
       }
       paintBlackboards();
@@ -3805,11 +3918,14 @@ export function bindWorkstation({
     await loadBlackboards();
   }
 
-  async function renderDriveView(hostNode, currentRevision) {
+  async function renderDriveView(hostNode, currentRevision, initialTab = 'files') {
     const view = el('section', null, 'ws-pages ws-drive');
+    let activeTab = initialTab === 'clipboards' ? 'clipboards' : 'files';
+    const subnavHost = el('div', null, 'ws-drive-subnav-host');
 
     // Tab 1: Personal Drive files
     const filesPane = el('div', null, 'ws-drive-pane');
+    filesPane.hidden = activeTab !== 'files';
     const driveSummary = el('p', '正在加载 Drive…', 'station-meta ws-sub-summary');
     const driveFileInput = document.createElement('input');
     driveFileInput.type = 'file';
@@ -3832,7 +3948,7 @@ export function bindWorkstation({
 
     // Tab 2: System Clipboard (moved under Drive)
     const clipPane = el('div', null, 'ws-clip-pane');
-    clipPane.hidden = true;
+    clipPane.hidden = activeTab !== 'clipboards';
     const clipSummary = el('p', '正在加载剪贴板…', 'station-meta ws-sub-summary');
     const clipQuickFileInput = document.createElement('input');
     clipQuickFileInput.type = 'file';
@@ -3849,10 +3965,9 @@ export function bindWorkstation({
     const clipListHost = el('div', null, 'ws-clip-list');
     clipPane.append(clipQuickFileInput, clipSummary, clipSearch, clipEditorHost, clipListHost);
 
-    view.append(filesPane, clipPane);
+    view.append(subnavHost, filesPane, clipPane);
     hostNode.replaceChildren(view);
 
-    let activeTab = 'files';
     let driveState = { rootPath: '', dir: '', breadcrumbs: [{ name: 'Drive', path: '' }], entries: [], stats: { totalFiles: 0, totalDirs: 0, totalBytes: 0 } };
     let driveQuery = '';
     let driveUploadCount = 0;
@@ -3871,7 +3986,7 @@ export function bindWorkstation({
 
     function syncDriveBadge() {
       const filesTotal = Number(driveState?.stats?.totalFiles) || 0;
-      updateDriveBadge(filesTotal + allClipboards.length);
+      updateDriveBadge(filesTotal, allClipboards.length);
     }
 
     function clearDraftImage(target) {
@@ -5071,9 +5186,16 @@ export function bindWorkstation({
     }
 
     function switchTab(next) {
-      activeTab = next;
+      activeTab = next === 'clipboards' ? 'clipboards' : 'files';
       filesPane.hidden = activeTab !== 'files';
       clipPane.hidden = activeTab !== 'clipboards';
+      if (route?.view === 'drive' && route.tab !== activeTab) {
+        route = { view: 'drive', tab: activeTab };
+        if (history.state?.stationKey === pageKey) {
+          history.replaceState({ ...history.state, stationRoute: route }, '');
+        }
+        syncNavigation();
+      }
       paintTabs();
       if (activeTab === 'files') {
         paintDriveToolbar();
@@ -5086,20 +5208,9 @@ export function bindWorkstation({
     }
 
     function paintTabs() {
-      if (currentRevision !== revision || !headTabs) return;
-      const fileCount = Number(driveState?.stats?.totalFiles) || 0;
-      const filesBtn = el('button', `文件 (${fileCount})`, 'ws-topbar-tab' + (activeTab === 'files' ? ' active' : ''));
-      filesBtn.type = 'button';
-      filesBtn.setAttribute('aria-pressed', String(activeTab === 'files'));
-      filesBtn.onclick = () => switchTab('files');
-
-      const clipBtn = el('button', `剪贴板 (${allClipboards.length})`, 'ws-topbar-tab' + (activeTab === 'clipboards' ? ' active' : ''));
-      clipBtn.type = 'button';
-      clipBtn.setAttribute('aria-pressed', String(activeTab === 'clipboards'));
-      clipBtn.onclick = () => switchTab('clipboards');
-
-      headTabs.hidden = false;
-      headTabs.replaceChildren(filesBtn, clipBtn);
+      if (currentRevision !== revision || !subnavHost.isConnected) return;
+      if (headTabs) { headTabs.hidden = true; headTabs.replaceChildren(); }
+      subnavHost.replaceChildren(buildDriveSubnav(activeTab, { onSelect: switchTab }));
     }
 
     driveSearch.addEventListener('input', () => {
@@ -5302,7 +5413,7 @@ export function bindWorkstation({
       });
     } else if (view === 'drive') {
       const content = el('div'); body.append(content);
-      void renderDriveView(content, current).catch(e => {
+      void renderDriveView(content, current, route.tab || 'files').catch(e => {
         if (current === revision) { showError(e.message); body.append(button('重试', () => paint())); }
       });
     } else if (view === 'automations') {
@@ -5324,8 +5435,7 @@ export function bindWorkstation({
 
   if (inboxButton) inboxButton.onclick = () => { if (route?.view !== 'inbox') navigate({ view: 'inbox' }, inboxButton); else closeDrawer(); };
   if (pagesButton) pagesButton.onclick = () => { if (route?.view !== 'pages') navigate({ view: 'pages' }, pagesButton); else closeDrawer(); };
-  if (docsButton) docsButton.onclick = () => { if (route?.view !== 'docs') navigate({ view: 'docs' }, docsButton); else closeDrawer(); };
-  if (driveButton) driveButton.onclick = () => { if (route?.view !== 'drive') navigate({ view: 'drive' }, driveButton); else closeDrawer(); };
+  if (driveButton) driveButton.onclick = () => { if (route?.view !== 'drive') navigate({ view: 'drive', tab: 'files' }, driveButton); else closeDrawer(); };
   automationButton.onclick = () => { if (route?.view !== 'automations') navigate({ view: 'automations' }, automationButton); else closeDrawer(); };
 
   botsToggle.onclick = () => {
@@ -5355,7 +5465,7 @@ export function bindWorkstation({
     updateInboxBadges(null, null);
     updatePagesBadge(0, null);
     updateDocsBadge(0, null);
-    updateDriveBadge(0);
+    updateDriveBadge(0, 0);
     renderBots(); clearInterval(timer);
     nav.hidden = !owner || legacy;
     applyWorkstationGroupVisibility(owner);
@@ -5457,7 +5567,7 @@ export function bindWorkstation({
       for (const key of loadStringSet(outboxCollapsedGroupsStorageKey)) collapsedOutboxGroups.add(key);
       return;
     }
-    if (event.key === docsPreviewOpenStorageKey) { renderDocsPreview(); return; }
+    if (event.key === drivePreviewOpenStorageKey) { renderDrivePreview(); return; }
     if (event.key !== null && event.key !== collapsedNavItemsStorageKey && event.key !== collapsedBotsStorageKey) return;
     collapsedNavItems.clear();
     for (const key of loadCollapsedNavItems()) collapsedNavItems.add(key);
@@ -5473,7 +5583,7 @@ export function bindWorkstation({
     sidebarSearchQuery = next;
     renderInboxPreview();
     renderOutboxPreview();
-    renderDocsPreview();
+    renderDrivePreview();
   }
 
   function quickSwitchItems() {
@@ -5509,10 +5619,10 @@ export function bindWorkstation({
       const rootLabel = bb?.rootPath || bb?.root || '项目黑板';
       entries.push({
         kind: 'docs',
-        badge: 'Docs',
+        badge: 'Drive · Docs',
         title: name,
         subtitle: rootLabel,
-        searchText: `docs 黑板 文档 ${name} ${rootLabel}`,
+        searchText: `drive docs 黑板 文档 ${name} ${rootLabel}`,
         open: () => navigate({ view: 'docs', bbId: bb.id }),
       });
     }
