@@ -71,7 +71,7 @@
   <link rel="stylesheet" href="/session-progress.css?v=2">
   <link rel="stylesheet" href="/workfiles.css?v=2">
   <link rel="stylesheet" href="/always-on-panel.css?v=2">
-  <link rel="stylesheet" href="/workstation.css?v=42">
+  <link rel="stylesheet" href="/workstation.css?v=43">
 </head>
 <body>
   <a class="skip-link" href="#transcript">跳到对话</a>
@@ -130,13 +130,6 @@
             </div>
           </details>
         </nav>
-        <section id="recentSessionsSection" class="station-recent-section" aria-label="Recent" hidden>
-          <div class="station-section-head">
-            <button id="recentToggle" class="station-entry station-top-entry" type="button" aria-controls="recentSessionList" aria-expanded="true"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5v4.5l3 2"/></svg>Recent<span id="recentCountBadge" class="station-badge station-badge-muted" hidden></span><span class="station-chevron" aria-hidden="true"></span></button>
-            <button id="recentCollapseBtn" class="station-collapse-btn" type="button" data-minimize-recent-section aria-label="收起 Recent" title="收起 Recent">−</button>
-          </div>
-          <div class="recent-session-list" id="recentSessionList" aria-live="polite" aria-label="最近交互的会话"></div>
-        </section>
         <section id="sessionsSection" class="station-sessions-section" aria-label="Sessions">
           <div class="station-section-head">
             <button id="sessionsToggle" class="station-entry station-top-entry" type="button" aria-controls="threadList" aria-expanded="true"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="m7.5 9.5 3 2.5-3 2.5M12.5 14.5h4"/></svg>Sessions<span id="sessionsCountBadge" class="station-badge station-badge-muted" hidden></span><span class="station-chevron" aria-hidden="true"></span></button>
@@ -158,7 +151,8 @@
           <svg viewBox="0 0 24 24" aria-hidden="true"><rect class="sidebar-toggle-pane" x="4.5" y="5.5" width="4.5" height="13" rx="1.2"/><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M9.5 4.5v15"/></svg>
         </button>
         <div class="conversation-heading">
-          <h2 id="threadTitle">新对话</h2>
+          <div class="recent-tabs" id="recentTabs" role="tablist" aria-label="最近会话" hidden></div>
+          <button class="recent-title-trigger" id="recentTitleTrigger" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="recentDropdown" aria-label="切换最近会话" data-has-recent="0"><h2 id="threadTitle">新对话</h2><span class="recent-title-caret" aria-hidden="true">▾</span></button>
           <button class="provider-trigger" id="providerButton" type="button" aria-haspopup="dialog">
             <span id="providerGlyph">C›</span><span id="providerName">Codex</span><i></i><span id="hostLabel">服务器</span>
           </button>
@@ -175,6 +169,7 @@
             <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="19" cy="12" r="1.4"/></svg>
           </button>
         </div>
+        <div class="recent-dropdown" id="recentDropdown" role="menu" aria-label="最近交互的会话" hidden></div>
       </header>
 
       <div class="reconnect-strip" id="connectionBanner" role="status" aria-live="polite" hidden><i class="connection-dot busy" aria-hidden="true"></i><span id="connectionBannerText">正在重新连接…</span></div>
@@ -400,6 +395,6 @@
     <p class="switch-help"><kbd>⌘K</kbd> / <kbd>Ctrl+K</kbd> 打开，输入过滤，<kbd>↑</kbd><kbd>↓</kbd> 选择，<kbd>Enter</kbd> 切换，<kbd>Esc</kbd> 关闭</p>
   </dialog>
 
-  <script type="module" src="/remote.js?v=267"></script>
+  <script type="module" src="/remote.js?v=268"></script>
 </body>
 </html>

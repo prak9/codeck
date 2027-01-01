@@ -3,14 +3,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   DEFAULT_RECENT_SESSIONS_LIMIT,
+  DEFAULT_RECENT_TABS_LIMIT,
   SESSION_COLLAPSED_DRAWER_OPEN_STORAGE_KEY,
   SESSION_FOLDER_EXPANSION_STORAGE_KEY,
   SESSION_FOLDER_MINIMIZED_STORAGE_KEY,
   SESSION_FOLDER_PREFIXES_STORAGE_KEY,
   SESSION_MINIMIZED_STORAGE_KEY,
-  SESSION_RECENT_COLLAPSED_STORAGE_KEY,
   SESSION_RECENT_INTERACTIONS_STORAGE_KEY,
-  SESSION_RECENT_MINIMIZED_STORAGE_KEY,
   SESSION_SEARCH_COLLAPSED_STORAGE_KEY,
   SESSION_SECTION_COLLAPSED_STORAGE_KEY,
   SESSION_SECTION_MINIMIZED_STORAGE_KEY,
@@ -22,8 +21,6 @@ import {
   loadHiddenSessionPrefixes,
   loadMinimizedSessionFolders,
   loadMinimizedSessions,
-  loadRecentSectionCollapsed,
-  loadRecentSectionMinimized,
   loadRecentSessions,
   loadSessionFolderPrefixes,
   loadSessionSearchCollapsed,
@@ -40,8 +37,6 @@ import {
   saveHiddenSessionPrefixes,
   saveMinimizedSessionFolders,
   saveMinimizedSessions,
-  saveRecentSectionCollapsed,
-  saveRecentSectionMinimized,
   saveRecentSessions,
   saveSessionFolderPrefixes,
   saveSessionSearchCollapsed,
@@ -332,7 +327,7 @@ test('both sidebars expose accessible browser-local visibility and folder contro
     assert.match(source, /Folded/);
   }
   assert.match(appJs, /renderCollapsedHost\(searching \? '' : minimizedSessionsDrawerHtml\(minimizedFolders, minimizedLooseSessions, \{[\s\S]*station: stationCollapsed/s);
-  assert.match(remoteJs, /renderCollapsedHost\(hasCollapsedDrawer \? minimizedThreadsDrawer\(minimizedFolders, minimizedLooseThreads, \{ station: drawerStation, recentSummary: foldedRecent, sessionsSummary: foldedSessions \}\) : null\)/);
+  assert.match(remoteJs, /renderCollapsedHost\(hasCollapsedDrawer \? minimizedThreadsDrawer\(minimizedFolders, minimizedLooseThreads, \{ station: drawerStation, sessionsSummary: foldedSessions \}\) : null\)/);
   for (const css of [appCss, remoteCss]) {
     assert.match(css, /\.session-collapsed-host\s*\{/);
     assert.match(css, /\.sidebar-heading-actions\s*\{[^}]*display:\s*flex/s);
@@ -400,9 +395,10 @@ test('both sidebars expose accessible browser-local visibility and folder contro
   assert.equal(storage.getItem(SESSION_SEARCH_COLLAPSED_STORAGE_KEY), null);
 });
 
-test('Recent sidebar section ranks by local MRU + server interactionAt, caps at 5, and wires both Terminal & Remote', () => {
+test('Topbar Recent tabs (desktop) and title dropdown (mobile) rank by MRU + server interactionAt, pin active session, and avoid sidebar clutter', () => {
   const storage = memoryStorage();
   assert.equal(DEFAULT_RECENT_SESSIONS_LIMIT, 5);
+  assert.equal(DEFAULT_RECENT_TABS_LIMIT, 4);
   assert.deepEqual(loadRecentSessions(storage), []);
 
   let rec = saveRecentSessions(storage, recordRecentSession([], 'alpha', 1_000));
@@ -429,40 +425,38 @@ test('Recent sidebar section ranks by local MRU + server interactionAt, caps at 
     'merges cross-device server interactionAt with local MRU and caps at 5',
   );
 
+  // Active session pinning keeps the currently viewed session visible in the 4-tab bar even if older
+  const top4Pinned = selectRecentSessions(liveSessions, rec, { limit: DEFAULT_RECENT_TABS_LIMIT, activeName: 'epsilon' });
+  assert.deepEqual(
+    top4Pinned.map((entry) => entry.name),
+    ['phone-active', 'alpha-v2', 'beta', 'epsilon'],
+    'pins the active session inside the 4-tab limit',
+  );
+
   // Dead sessions recorded in storage are filtered out automatically
   const withDead = recordRecentSession(rec, 'deleted-session', 9_999);
   assert.equal(selectRecentSessions(liveSessions, withDead, { limit: 5 }).some((e) => e.name === 'deleted-session'), false);
 
-  assert.equal(loadRecentSectionCollapsed(storage), false);
-  assert.equal(saveRecentSectionCollapsed(storage, true), true);
-  assert.equal(storage.getItem(SESSION_RECENT_COLLAPSED_STORAGE_KEY), '1');
-  assert.equal(loadRecentSectionCollapsed(storage), true);
-  assert.equal(saveRecentSectionCollapsed(storage, false), false);
-  assert.equal(storage.getItem(SESSION_RECENT_COLLAPSED_STORAGE_KEY), null);
-
-  assert.equal(loadRecentSectionMinimized(storage), false);
-  assert.equal(saveRecentSectionMinimized(storage, true), true);
-  assert.equal(storage.getItem(SESSION_RECENT_MINIMIZED_STORAGE_KEY), '1');
-  assert.equal(loadRecentSectionMinimized(storage), true);
-  assert.equal(saveRecentSectionMinimized(storage, false), false);
-  assert.equal(storage.getItem(SESSION_RECENT_MINIMIZED_STORAGE_KEY), null);
-
   for (const html of [appHtml, remoteHtml]) {
-    assert.match(html, /id="recentSessionsSection"/);
-    assert.match(html, /id="recentToggle"/);
-    assert.match(html, /id="recentSessionList"/);
-    assert.match(html, /id="recentCollapseBtn"/);
-    assert.ok(html.indexOf('id="recentSessionsSection"') < html.indexOf('id="sessionsSection"'), 'Recent sits right above Sessions');
+    assert.doesNotMatch(html, /id="recentSessionsSection"/, 'sidebar must not carry a duplicate Recent section');
+    assert.match(html, /id="recentTabs"[^>]*role="tablist"/);
+    assert.match(html, /id="recentTitleTrigger"[^>]*aria-haspopup="menu"[^>]*aria-controls="recentDropdown"/);
+    assert.match(html, /id="recentDropdown"[^>]*role="menu"[^>]*hidden/);
   }
   for (const source of [appJs, remoteJs]) {
     assert.match(source, /SESSION_RECENT_INTERACTIONS_STORAGE_KEY/);
+    assert.match(source, /DEFAULT_RECENT_TABS_LIMIT/);
     assert.match(source, /selectRecentSessions/);
     assert.match(source, /recordRecentSessionInteraction/);
-    assert.match(source, /data-restore-recent-section|restoreRecentSection/);
-    assert.match(source, /recentRenderDeferred/);
+    assert.match(source, /renderRecentTopbar/);
+    assert.match(source, /recentTabsDeferred/);
+    assert.match(source, /closeRecentDropdown/);
   }
   const wsCss = fs.readFileSync(new URL('../public/workstation.css', import.meta.url), 'utf8');
-  assert.match(wsCss, /\.station-recent-section/);
-  assert.match(wsCss, /\.recent-session-list\s*\{/);
-  assert.match(wsCss, /\.recent-session-row\s*\{/);
+  assert.doesNotMatch(wsCss, /\.station-recent-section/);
+  assert.match(wsCss, /\.recent-tabs\s*\{/);
+  assert.match(wsCss, /\.recent-tab\s*\{/);
+  assert.match(wsCss, /\.recent-title-trigger\s*\{/);
+  assert.match(wsCss, /\.recent-dropdown\s*\{/);
+  assert.match(wsCss, /\.recent-dropdown-item\s*\{/);
 });

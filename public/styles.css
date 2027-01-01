@@ -256,7 +256,7 @@ kbd { padding: 2px 5px; border: 1px solid var(--line-strong); border-radius: 5px
 .terminal-header .sidebar-toggle:hover { background: var(--raised); border-color: transparent; color: var(--ink); }
 #connectionState { flex: none; padding: 2px 8px; border-radius: 999px; background: #ffd45a1a; color: #e2ba67; font-size: 11px; white-space: nowrap; }
 #connectionState[data-quiet="true"] { display: none; }
-.workspace:has(#terminalView[hidden]) :is(#terminalTitle, #sessionProgressToggle, #workfilesButton, #terminalSearchButton, #connectionState, .terminal-agent-controls, #shareButton, #handoffButton, #copyLatestOutputButton, [data-output-history], #killButton) { display: none; }
+.workspace:has(#terminalView[hidden]) :is(#terminalTitle, #recentTitleTrigger, #sessionProgressToggle, #workfilesButton, #terminalSearchButton, #connectionState, .terminal-agent-controls, #shareButton, #handoffButton, #copyLatestOutputButton, [data-output-history], #killButton) { display: none; }
 .terminal-actions { position: relative; display: flex; align-items: center; gap: 4px; margin-left: auto; color: var(--muted); font-size: 11px; flex: none; }
 .terminal-header-icon { width: 32px; height: 32px; padding: 0; border: 1px solid transparent; border-radius: 7px; background: transparent; color: var(--muted); display: inline-grid; place-items: center; cursor: pointer; transition: background 140ms ease, color 140ms ease; }
 .terminal-header-icon svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }

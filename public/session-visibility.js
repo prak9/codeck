@@ -8,12 +8,11 @@ export const SESSION_SECTION_COLLAPSED_STORAGE_KEY = 'codeck-sessions-section-co
 export const SESSION_SECTION_MINIMIZED_STORAGE_KEY = 'codeck-sessions-section-minimized-v1';
 export const SESSION_SEARCH_COLLAPSED_STORAGE_KEY = 'codeck-session-search-collapsed-v1';
 export const SESSION_RECENT_INTERACTIONS_STORAGE_KEY = 'codeck-recent-sessions-v1';
-export const SESSION_RECENT_COLLAPSED_STORAGE_KEY = 'codeck-recent-section-collapsed-v1';
-export const SESSION_RECENT_MINIMIZED_STORAGE_KEY = 'codeck-recent-section-minimized-v1';
 
 const MAX_PREFIX_RULES = 100;
 const MAX_MINIMIZED_SESSIONS = 200;
 const MAX_RECENT_SESSIONS = 30;
+export const DEFAULT_RECENT_TABS_LIMIT = 4;
 export const DEFAULT_RECENT_SESSIONS_LIMIT = 5;
 
 function normalizeStoredList(values, limit = MAX_PREFIX_RULES) {
@@ -429,49 +428,12 @@ export function saveRecentSessions(storage, entries) {
   return normalized;
 }
 
-export function loadRecentSectionCollapsed(storage) {
-  try {
-    return storage?.getItem(SESSION_RECENT_COLLAPSED_STORAGE_KEY) === '1';
-  } catch {
-    return false;
-  }
-}
-
-export function saveRecentSectionCollapsed(storage, collapsed) {
-  const value = Boolean(collapsed);
-  try {
-    if (value) storage?.setItem(SESSION_RECENT_COLLAPSED_STORAGE_KEY, '1');
-    else storage?.removeItem(SESSION_RECENT_COLLAPSED_STORAGE_KEY);
-  } catch {
-    // Ignore storage write denial in private browsing modes.
-  }
-  return value;
-}
-
-export function loadRecentSectionMinimized(storage) {
-  try {
-    return storage?.getItem(SESSION_RECENT_MINIMIZED_STORAGE_KEY) === '1';
-  } catch {
-    return false;
-  }
-}
-
-export function saveRecentSectionMinimized(storage, minimized) {
-  const value = Boolean(minimized);
-  try {
-    if (value) storage?.setItem(SESSION_RECENT_MINIMIZED_STORAGE_KEY, '1');
-    else storage?.removeItem(SESSION_RECENT_MINIMIZED_STORAGE_KEY);
-  } catch {
-    // Ignore storage write denial in private browsing modes.
-  }
-  return value;
-}
-
 export function selectRecentSessions(
   items,
   recentRecords,
   {
     limit = DEFAULT_RECENT_SESSIONS_LIMIT,
+    activeName = '',
     getName = (item) => item?.name ?? item?.tmux?.name,
     getInteractionAt = defaultSessionInteractionTime,
     getCreatedAt = defaultSessionCreatedTime,
@@ -490,14 +452,22 @@ export function selectRecentSessions(
     const effectiveAt = Math.max(localAt, serverAt);
     ranked.push({ item, name, at: effectiveAt, localAt, createdAt, index });
   }
-  return ranked
-    .sort((left, right) => (
-      right.at - left.at
-      || right.localAt - left.localAt
-      || right.createdAt - left.createdAt
-      || left.name.localeCompare(right.name)
-      || left.index - right.index
-    ))
-    .slice(0, Math.max(0, Number(limit) || 0))
-    .map(({ item, name, at }) => ({ item, name, at }));
+  const sorted = ranked.sort((left, right) => (
+    right.at - left.at
+    || right.localAt - left.localAt
+    || right.createdAt - left.createdAt
+    || left.name.localeCompare(right.name)
+    || left.index - right.index
+  ));
+  const cap = Math.max(0, Number(limit) || 0);
+  if (!cap) return [];
+  const top = sorted.slice(0, cap);
+  const pinnedName = String(activeName || '').trim();
+  if (pinnedName && !top.some((entry) => entry.name === pinnedName)) {
+    const activeEntry = sorted.find((entry) => entry.name === pinnedName);
+    if (activeEntry) {
+      top.splice(cap - 1, 1, activeEntry);
+    }
+  }
+  return top.map(({ item, name, at }) => ({ item, name, at }));
 }
