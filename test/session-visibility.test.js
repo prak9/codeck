@@ -5,12 +5,14 @@ import {
   SESSION_FOLDER_EXPANSION_STORAGE_KEY,
   SESSION_FOLDER_MINIMIZED_STORAGE_KEY,
   SESSION_FOLDER_PREFIXES_STORAGE_KEY,
+  SESSION_MINIMIZED_STORAGE_KEY,
   SESSION_VISIBILITY_STORAGE_KEY,
   groupSessionsByPrefix,
   loadExpandedSessionFolders,
   isSessionVisible,
   loadHiddenSessionPrefixes,
   loadMinimizedSessionFolders,
+  loadMinimizedSessions,
   loadSessionFolderPrefixes,
   matchesSessionRule,
   normalizeSessionPrefixes,
@@ -19,9 +21,11 @@ import {
   saveExpandedSessionFolders,
   saveHiddenSessionPrefixes,
   saveMinimizedSessionFolders,
+  saveMinimizedSessions,
   saveSessionFolderPrefixes,
   setSessionFolderExpanded,
   setSessionFolderMinimized,
+  setSessionMinimized,
 } from '../public/session-visibility.js';
 
 const appHtml = fs.readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
@@ -263,14 +267,18 @@ test('both sidebars expose accessible browser-local visibility and folder contro
     assert.match(source, /loadSessionFolderPrefixes/);
     assert.match(source, /loadExpandedSessionFolders/);
     assert.match(source, /loadMinimizedSessionFolders/);
+    assert.match(source, /loadMinimizedSessions/);
     assert.match(source, /partitionSessionsByPrefix/);
     assert.match(source, /groupSessionsByPrefix/);
     assert.match(source, /setSessionFolderExpanded/);
     assert.match(source, /setSessionFolderMinimized/);
+    assert.match(source, /setSessionMinimized/);
     assert.match(source, /SESSION_FOLDER_PREFIXES_STORAGE_KEY/);
     assert.match(source, /SESSION_FOLDER_EXPANSION_STORAGE_KEY/);
     assert.match(source, /SESSION_FOLDER_MINIMIZED_STORAGE_KEY/);
+    assert.match(source, /SESSION_MINIMIZED_STORAGE_KEY/);
     assert.match(source, /session-folder-dock/);
+    assert.match(source, /session-item-dock/);
   }
   for (const css of [appCss, remoteCss]) {
     assert.match(css, /\.sidebar-heading-actions\s*\{[^}]*display:\s*flex/s);
@@ -280,6 +288,9 @@ test('both sidebars expose accessible browser-local visibility and folder contro
     assert.match(css, /\.session-folder-children\s*\{[^}]*border-left:/s);
     assert.match(css, /\.session-folder-collapse\s*\{/);
     assert.match(css, /\.session-folder-chip\s*\{/);
+    assert.match(css, /\.session-collapse\s*\{/);
+    assert.match(css, /\.session-item-dock\s*\{/);
+    assert.match(css, /\.session-item-chip\s*\{/);
   }
 
   const storage = memoryStorage();
@@ -289,4 +300,16 @@ test('both sidebars expose accessible browser-local visibility and folder contro
   const min2 = saveMinimizedSessionFolders(storage, setSessionFolderMinimized(min1, 'work-', false));
   assert.deepEqual(min2, []);
   assert.equal(storage.getItem(SESSION_FOLDER_MINIMIZED_STORAGE_KEY), null);
+
+  const s1 = saveMinimizedSessions(storage, setSessionMinimized([], 'research', true));
+  assert.deepEqual(s1, ['research']);
+  assert.deepEqual(loadMinimizedSessions(storage), ['research']);
+  const s2 = saveMinimizedSessions(storage, setSessionMinimized(s1, 'codeck', true));
+  assert.deepEqual(s2, ['research', 'codeck']);
+  const s3 = saveMinimizedSessions(storage, setSessionMinimized(s2, 'research', false));
+  assert.deepEqual(s3, ['codeck']);
+  assert.deepEqual(loadMinimizedSessions(storage), ['codeck']);
+  const s4 = saveMinimizedSessions(storage, setSessionMinimized(s3, 'codeck', false));
+  assert.deepEqual(s4, []);
+  assert.equal(storage.getItem(SESSION_MINIMIZED_STORAGE_KEY), null);
 });

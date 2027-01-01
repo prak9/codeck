@@ -72,22 +72,26 @@ import {
   SESSION_FOLDER_EXPANSION_STORAGE_KEY,
   SESSION_FOLDER_MINIMIZED_STORAGE_KEY,
   SESSION_FOLDER_PREFIXES_STORAGE_KEY,
+  SESSION_MINIMIZED_STORAGE_KEY,
   SESSION_VISIBILITY_STORAGE_KEY,
   groupSessionsByPrefix,
   loadExpandedSessionFolders,
   loadHiddenSessionPrefixes,
   loadMinimizedSessionFolders,
+  loadMinimizedSessions,
   loadSessionFolderPrefixes,
   parseSessionPrefixInput,
   partitionSessionsByPrefix,
   saveExpandedSessionFolders,
   saveHiddenSessionPrefixes,
   saveMinimizedSessionFolders,
+  saveMinimizedSessions,
   saveSessionFolderPrefixes,
   setSessionFolderExpanded,
   setSessionFolderMinimized,
+  setSessionMinimized,
   sortSessionsStable,
-} from './session-visibility.js?v=6';
+} from './session-visibility.js?v=7';
 import {
   SIDEBAR_HIDDEN_STORAGE_KEY,
   applySidebarHidden,
@@ -174,6 +178,7 @@ const state = {
   folderSessionPrefixes: loadSessionFolderPrefixes(localStorage),
   expandedSessionFolders: loadExpandedSessionFolders(localStorage),
   minimizedSessionFolders: loadMinimizedSessionFolders(localStorage),
+  minimizedSessions: loadMinimizedSessions(localStorage),
   sidebarHidden: loadSidebarHidden(localStorage),
   activeThreadId: null,
   thread: null,
@@ -1583,6 +1588,7 @@ function computeThreadListSignature(visible, hiddenCount, query, botCount = 0) {
       String(state.sessionClosePending),
       state.expandedSessionFolders.join('\u001f'),
       state.minimizedSessionFolders.join('\u001f'),
+      state.minimizedSessions.join('\u001f'),
       state.folderSessionPrefixes.join('\u001f'),
       state.hiddenSessionPrefixes.join('\u001f'),
     ].join('\u0001'),
@@ -1611,6 +1617,15 @@ function setSessionFolderMinimizedState(prefix, minimized) {
   state.minimizedSessionFolders = saveMinimizedSessionFolders(
     localStorage,
     setSessionFolderMinimized(state.minimizedSessionFolders, prefix, minimized),
+  );
+  renderThreadList({ force: true });
+}
+
+function setSessionMinimizedState(sessionName, minimized) {
+  if (state.minimizedSessions.includes(sessionName) === minimized) return;
+  state.minimizedSessions = saveMinimizedSessions(
+    localStorage,
+    setSessionMinimized(state.minimizedSessions, sessionName, minimized),
   );
   renderThreadList({ force: true });
 }
@@ -1686,28 +1701,47 @@ function threadRow(thread, index) {
     if (currentTmux.checkpoint?.attention?.id) fetch(`/api/sessions/${encodeURIComponent(currentTmux.name)}/attention/read`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${state.token}` }, body: JSON.stringify({ id: currentTmux.checkpoint.attention.id }) }).catch(() => {});
     openListedThread(current).catch((error) => setLiveMessage(error.message));
   });
-  if (!summary) return button;
-  const entry = element('div', 'thread-entry has-progress');
-  const progress = element('button', 'thread-progress-button', decision ? '待回答' : '便签');
-  progress.type = 'button';
-  progress.disabled = state.sessionClosePending;
-  progress.dataset.threadId = thread.id;
-  progress.dataset.tmuxSession = tmux.name || '';
-  progress.title = decision ? `查看 ${title} 的待回答问题：${decision}` : `查看 ${title} 的进度便签`;
-  progress.setAttribute('aria-label', progress.title);
-  progress.addEventListener('click', async () => {
-    const current = currentListedThread();
-    const currentTmux = current.tmux || {};
-    if (workstation?.visible() || workstation?.closing()) await workstation.close();
-    openListedThread(current).then(() => {
-      if (state.provider === current.provider && state.thread?.id === current.id
-        && state.thread.tmux?.name === currentTmux.name && state.thread.tmux?.createdAt === currentTmux.createdAt) {
-        const details = $('#sessionProgress details'); if (details) details.open = true;
-        if (!$('#progressDialog').open) $('#progressDialog').showModal();
-      }
-    }).catch((error) => setLiveMessage(error.message));
-  });
-  entry.append(button, progress);
+  if (!summary && !tmux.name) return button;
+  const entry = element('div', `thread-entry${summary ? ' has-progress' : ''}`);
+  entry.append(button);
+  if (tmux.name) {
+    const collapseBtn = element('button', 'session-collapse', '−');
+    collapseBtn.type = 'button';
+    collapseBtn.disabled = state.sessionClosePending;
+    collapseBtn.dataset.minimizeSession = tmux.name;
+    collapseBtn.title = `收起 ${title}`;
+    collapseBtn.setAttribute('aria-label', `收起 ${title}`);
+    collapseBtn.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      setSessionMinimizedState(tmux.name, true);
+      [...$('#threadList').querySelectorAll('[data-restore-session]')]
+        .find((chip) => chip.dataset.restoreSession === tmux.name)?.focus({ preventScroll: true });
+    });
+    entry.append(collapseBtn);
+  }
+  if (summary) {
+    const progress = element('button', 'thread-progress-button', decision ? '待回答' : '便签');
+    progress.type = 'button';
+    progress.disabled = state.sessionClosePending;
+    progress.dataset.threadId = thread.id;
+    progress.dataset.tmuxSession = tmux.name || '';
+    progress.title = decision ? `查看 ${title} 的待回答问题：${decision}` : `查看 ${title} 的进度便签`;
+    progress.setAttribute('aria-label', progress.title);
+    progress.addEventListener('click', async () => {
+      const current = currentListedThread();
+      const currentTmux = current.tmux || {};
+      if (workstation?.visible() || workstation?.closing()) await workstation.close();
+      openListedThread(current).then(() => {
+        if (state.provider === current.provider && state.thread?.id === current.id
+          && state.thread.tmux?.name === currentTmux.name && state.thread.tmux?.createdAt === currentTmux.createdAt) {
+          const details = $('#sessionProgress details'); if (details) details.open = true;
+          if (!$('#progressDialog').open) $('#progressDialog').showModal();
+        }
+      }).catch((error) => setLiveMessage(error.message));
+    });
+    entry.append(progress);
+  }
   return entry;
 }
 
@@ -1720,6 +1754,38 @@ function sessionFolderIcon() {
   path.setAttribute('d', 'M3.5 7.5h6l1.8 2H20.5v8.8a1.7 1.7 0 0 1-1.7 1.7H5.2a1.7 1.7 0 0 1-1.7-1.7V7.5Z');
   svg.append(path);
   return svg;
+}
+
+function minimizedThreadsDock(threads, { inFolder = false } = {}) {
+  const dock = element('div', `session-item-dock${inFolder ? ' in-folder' : ''}`);
+  dock.setAttribute('aria-label', '已收起的会话');
+  for (const thread of threads) {
+    const tmux = thread.tmux || {};
+    const sessionName = tmux.name || '';
+    const title = sessionName || thread.name || thread.preview || '未命名会话';
+    const execution = threadExecutionState(thread);
+    const status = execution === 'idle' ? 'done' : execution;
+    const statusText = executionLabel(execution);
+    const active = isThreadActive(thread);
+    const label = `展开 ${title}（${statusText}）`;
+    const chip = element('button', `session-item-chip${active ? ' active' : ''}`);
+    chip.type = 'button';
+    chip.disabled = state.sessionClosePending;
+    chip.dataset.restoreSession = sessionName;
+    chip.title = label;
+    chip.setAttribute('aria-label', label);
+    const dot = element('span', `presence ${status} session-chip-dot`);
+    dot.setAttribute('aria-hidden', 'true');
+    chip.append(dot, element('span', 'session-item-chip-name', title));
+    chip.addEventListener('click', () => {
+      if (!sessionName) return;
+      setSessionMinimizedState(sessionName, false);
+      [...$('#threadList').querySelectorAll('.thread-row[data-tmux-session]')]
+        .find((row) => row.dataset.tmuxSession === sessionName)?.focus({ preventScroll: true });
+    });
+    dock.append(chip);
+  }
+  return dock;
 }
 
 function threadFolder(entry, indexByThread) {
@@ -1749,7 +1815,14 @@ function threadFolder(entry, indexByThread) {
   );
   summary.querySelector('.session-folder-chevron').setAttribute('aria-hidden', 'true');
   const children = element('div', 'session-folder-children');
-  children.append(...entry.items.map((thread) => threadRow(thread, indexByThread.get(thread))));
+  const visibleItems = [];
+  const minimizedItems = [];
+  for (const thread of entry.items) {
+    if (thread.tmux?.name && state.minimizedSessions.includes(thread.tmux.name)) minimizedItems.push(thread);
+    else visibleItems.push(thread);
+  }
+  children.append(...visibleItems.map((thread) => threadRow(thread, indexByThread.get(thread))));
+  if (minimizedItems.length) children.append(minimizedThreadsDock(minimizedItems, { inFolder: true }));
   folder.append(summary, children);
   folder.addEventListener('toggle', () => setSessionFolderOpen(entry.prefix, folder.open));
   return folder;
@@ -1816,6 +1889,8 @@ function renderThreadList({ force = false } = {}) {
   const focusedThreadId = focusedThread?.dataset.threadId;
   const focusedTmuxSession = focusedThread?.dataset.tmuxSession;
   const focusedProgress = Boolean(document.activeElement?.closest?.('.thread-progress-button'));
+  const focusedMinimizeSession = document.activeElement?.closest?.('[data-minimize-session]')?.dataset.minimizeSession;
+  const focusedSessionChip = document.activeElement?.closest?.('[data-restore-session]')?.dataset.restoreSession;
   const focusedFolder = document.activeElement?.closest?.('[data-session-folder]')?.dataset.sessionFolder;
   const focusedFolderChip = document.activeElement?.closest?.('[data-restore-folder]')?.dataset.restoreFolder;
   if (!query.trim() && !visible.length) {
@@ -1828,14 +1903,18 @@ function renderThreadList({ force = false } = {}) {
     list.textContent = '没有匹配的会话，请更换关键词';
     return;
   }
-  const entries = query.trim() ? matches.map(item => ({ type: 'session', item })) : groupSessionsByPrefix(matches, state.folderSessionPrefixes, (thread) => thread.tmux?.name);
+  const searching = Boolean(query.trim());
+  const entries = searching ? matches.map(item => ({ type: 'session', item })) : groupSessionsByPrefix(matches, state.folderSessionPrefixes, (thread) => thread.tmux?.name);
   const visibleFolderNodes = [];
   const minimizedFolders = [];
+  const minimizedLooseThreads = [];
   const looseThreadNodes = [];
   for (const entry of entries) {
     if (entry.type === 'folder') {
       if (state.minimizedSessionFolders.includes(entry.prefix)) minimizedFolders.push(entry);
       else visibleFolderNodes.push(threadFolder(entry, indexByThread));
+    } else if (!searching && entry.item.tmux?.name && state.minimizedSessions.includes(entry.item.tmux.name)) {
+      minimizedLooseThreads.push(entry.item);
     } else {
       looseThreadNodes.push(threadRow(entry.item, indexByThread.has(entry.item) ? indexByThread.get(entry.item) : -1));
     }
@@ -1843,6 +1922,7 @@ function renderThreadList({ force = false } = {}) {
   const rows = [
     ...visibleFolderNodes,
     ...(minimizedFolders.length ? [minimizedThreadFoldersDock(minimizedFolders)] : []),
+    ...(minimizedLooseThreads.length ? [minimizedThreadsDock(minimizedLooseThreads)] : []),
     ...looseThreadNodes,
   ];
   list.replaceChildren(...rows);
@@ -1851,6 +1931,12 @@ function renderThreadList({ force = false } = {}) {
       .find((row) => row.dataset.threadId === focusedThreadId && row.dataset.tmuxSession === focusedTmuxSession
         && row.classList.contains('thread-progress-button') === focusedProgress)
       ?.focus({ preventScroll: true });
+  } else if (focusedMinimizeSession) {
+    [...list.querySelectorAll('[data-minimize-session]')]
+      .find((btn) => btn.dataset.minimizeSession === focusedMinimizeSession)?.focus({ preventScroll: true });
+  } else if (focusedSessionChip) {
+    [...list.querySelectorAll('[data-restore-session]')]
+      .find((chip) => chip.dataset.restoreSession === focusedSessionChip)?.focus({ preventScroll: true });
   } else if (focusedFolder) {
     [...list.querySelectorAll('[data-session-folder]')]
       .find((folder) => folder.dataset.sessionFolder === focusedFolder)
@@ -4530,12 +4616,14 @@ window.addEventListener('storage', (event) => {
     SESSION_FOLDER_PREFIXES_STORAGE_KEY,
     SESSION_FOLDER_EXPANSION_STORAGE_KEY,
     SESSION_FOLDER_MINIMIZED_STORAGE_KEY,
+    SESSION_MINIMIZED_STORAGE_KEY,
   ]);
   if (event.key !== null && !displayKeys.has(event.key)) return;
   state.hiddenSessionPrefixes = loadHiddenSessionPrefixes(localStorage);
   state.folderSessionPrefixes = loadSessionFolderPrefixes(localStorage);
   state.expandedSessionFolders = loadExpandedSessionFolders(localStorage);
   state.minimizedSessionFolders = loadMinimizedSessionFolders(localStorage);
+  state.minimizedSessions = loadMinimizedSessions(localStorage);
   renderThreadList();
   if ($('#sessionVisibilityDialog').open) {
     $('#folderSessionPrefixesInput').value = state.folderSessionPrefixes.join('\n');

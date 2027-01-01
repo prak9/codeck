@@ -117,15 +117,39 @@ h1 { margin-bottom: 0; font-size: 15px; line-height: 1.25; letter-spacing: -.01e
 .session-folder.contains-active > .session-folder-summary { color: #ff956f; }
 .session-folder-children { margin-left: 15px; padding-left: 4px; border-left: 1px solid var(--line); }
 .session-folder-children .session-row { min-height: 56px; }
+.session-item-dock { display: flex; flex-wrap: wrap; gap: 4px; padding: 4px 4px 6px; }
+.session-item-dock:not(.in-folder):not(:last-child) { margin-bottom: 2px; border-bottom: 1px solid var(--line); }
+.session-item-dock.in-folder { padding: 4px 2px 4px 4px; }
+.session-item-chip { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; min-height: 24px; padding: 2px 8px; border: 1px solid var(--line); border-radius: 999px; background: var(--raised); color: var(--muted); font: inherit; font-size: 11.5px; line-height: 16px; font-weight: 550; cursor: pointer; }
+.session-item-chip:hover { color: var(--ink); border-color: var(--line-strong, var(--line)); background: var(--selected, #ffffff14); }
+.session-item-chip.active { color: var(--ink); border-color: var(--accent); background: var(--selected, #ffffff14); }
+.session-item-chip-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.presence.session-chip-dot { flex: none; width: 6px; height: 6px; }
 .session-entry { position: relative; }
 .session-row { width: 100%; min-height: 60px; padding: 9px 38px 9px 10px; border: 1px solid transparent; border-radius: 10px; background: transparent; display: grid; grid-template-columns: 22px 32px minmax(0, 1fr) 8px; align-items: center; gap: 9px; text-align: left; cursor: pointer; transition: background 140ms ease, border-color 140ms ease; }
 .session-entry:hover .session-row,
 .session-row:hover { background: var(--raised); }
 .session-row.active { border-color: var(--line); background: var(--selected); box-shadow: 0 6px 18px #00000018; }
-.rename-session { position: absolute; top: 50%; right: 7px; width: 30px; height: 30px; padding: 0; border: 0; border-radius: 7px; background: transparent; color: var(--subtle); cursor: pointer; opacity: 0; transform: translateY(-50%); transition: opacity 140ms ease, color 140ms ease, background 140ms ease; pointer-events: none; }
-.session-entry:hover .rename-session,
-.rename-session:focus-visible { opacity: 1; pointer-events: auto; }
-.rename-session:hover { background: #ffffff10; color: var(--ink); }
+.session-entry-actions { position: absolute; top: 50%; right: 5px; transform: translateY(-50%); display: flex; align-items: center; gap: 2px; opacity: 0; pointer-events: none; transition: opacity 140ms ease; }
+.session-entry:hover .session-entry-actions,
+.session-entry:focus-within .session-entry-actions { opacity: 1; pointer-events: auto; }
+.session-entry:hover .session-row .presence,
+.session-entry:focus-within .session-row .presence { opacity: 0; }
+.rename-session,
+.session-collapse { display: grid; place-items: center; width: 24px; height: 26px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--subtle); font: inherit; cursor: pointer; transition: color 140ms ease, background 140ms ease; }
+.session-collapse { font-size: 15px; font-weight: 600; line-height: 1; color: var(--muted); }
+.rename-session:hover,
+.session-collapse:hover { background: var(--selected, #ffffff14); color: var(--ink); }
+@media (hover: none), (pointer: coarse) {
+  .session-entry-actions { opacity: 1; pointer-events: auto; right: 4px; }
+  .session-entry:hover .session-row .presence,
+  .session-entry:focus-within .session-row .presence { opacity: 1; }
+  .rename-session,
+  .session-collapse { width: 32px; height: 32px; }
+  .session-collapse { opacity: 0.72; }
+  .session-row { padding-right: 42px; }
+  .session-entry:has(.rename-session) .session-row { padding-right: 76px; }
+}
 .session-icon { width: 30px; height: 30px; display: grid; place-items: center; border: 1px solid var(--line-strong); border-radius: 8px; background: #ffffff07; color: #d9d9dc; font: 11px "Courier New", Courier, "Noto Sans SC Variable", monospace; }
 .session-row.active .session-icon { border-color: #ff6b3566; background: #ff6b3514; color: #ff8a61; }
 .session-index { color: var(--subtle); font-size: 9px; font-family: "Courier New", Courier, "Noto Sans SC Variable", monospace; text-align: right; }
@@ -377,8 +401,13 @@ fieldset { margin: 0; padding: 0; border: 0; }
   .server-state { margin-right: 6px; padding: 5px 8px; }
   .mobile-only { display: block; width: 44px; height: 44px; margin-right: 8px; }
   .primary-button, .secondary-button { min-height: 44px; }
-  .rename-session { width: 44px; height: 44px; right: 0; opacity: 1; pointer-events: auto; }
-  .session-row { padding-right: 48px; }
+  .session-entry-actions { opacity: 1; pointer-events: auto; right: 2px; gap: 0; }
+  .session-entry:hover .session-row .presence,
+  .session-entry:focus-within .session-row .presence { opacity: 1; }
+  .rename-session,
+  .session-collapse { width: 36px; height: 40px; }
+  .session-row { padding-right: 44px; }
+  .session-entry:has(.rename-session) .session-row { padding-right: 80px; }
   .sidebar { position: fixed; z-index: 8; inset: calc(50px + env(safe-area-inset-top)) auto 0 0; width: min(86vw, 320px); padding: 0 0 env(safe-area-inset-bottom) env(safe-area-inset-left); transform: translateX(-101%); transition: transform 180ms cubic-bezier(.2, .8, .2, 1); box-shadow: 18px 0 50px #00000070; }
   .sidebar.dragging { transition: none !important; }
   :root[data-sidebar="hidden"] .sidebar { display: flex; }

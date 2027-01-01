@@ -2,22 +2,28 @@ export const SESSION_VISIBILITY_STORAGE_KEY = 'codeck-hidden-session-prefixes-v1
 export const SESSION_FOLDER_PREFIXES_STORAGE_KEY = 'codeck-session-folder-prefixes-v1';
 export const SESSION_FOLDER_EXPANSION_STORAGE_KEY = 'codeck-expanded-session-folders-v1';
 export const SESSION_FOLDER_MINIMIZED_STORAGE_KEY = 'codeck-minimized-session-folders-v1';
+export const SESSION_MINIMIZED_STORAGE_KEY = 'codeck-minimized-sessions-v1';
 
 const MAX_PREFIX_RULES = 100;
+const MAX_MINIMIZED_SESSIONS = 200;
 
-export function normalizeSessionPrefixes(prefixes) {
+function normalizeStoredList(values, limit = MAX_PREFIX_RULES) {
   const normalized = [];
   const seen = new Set();
-  if (!Array.isArray(prefixes)) return normalized;
-  for (const value of prefixes) {
+  if (!Array.isArray(values)) return normalized;
+  for (const value of values) {
     if (value == null) continue;
-    const prefix = String(value).trim();
-    if (!prefix || seen.has(prefix)) continue;
-    seen.add(prefix);
-    normalized.push(prefix);
-    if (normalized.length >= MAX_PREFIX_RULES) break;
+    const item = String(value).trim();
+    if (!item || seen.has(item)) continue;
+    seen.add(item);
+    normalized.push(item);
+    if (normalized.length >= limit) break;
   }
   return normalized;
+}
+
+export function normalizeSessionPrefixes(prefixes) {
+  return normalizeStoredList(prefixes, MAX_PREFIX_RULES);
 }
 
 export function parseSessionPrefixInput(value) {
@@ -207,18 +213,29 @@ export function setSessionFolderMinimized(minimizedPrefixes, prefix, minimized) 
   return setSessionFolderExpanded(minimizedPrefixes, prefix, minimized);
 }
 
-function loadSessionPrefixes(storage, key) {
+export function setSessionMinimized(minimizedSessions, sessionName, minimized) {
+  const normalized = normalizeStoredList(minimizedSessions, MAX_MINIMIZED_SESSIONS);
+  const selected = normalizeStoredList([sessionName], 1)[0];
+  if (!selected) return normalized;
+  if (minimized && !normalized.includes(selected)) {
+    return normalized.length >= MAX_MINIMIZED_SESSIONS ? normalized : [...normalized, selected];
+  }
+  if (!minimized) return normalized.filter((candidate) => candidate !== selected);
+  return normalized;
+}
+
+function loadStoredList(storage, key, limit = MAX_PREFIX_RULES) {
   try {
     const raw = storage?.getItem(key);
     if (!raw) return [];
-    return normalizeSessionPrefixes(JSON.parse(raw));
+    return normalizeStoredList(JSON.parse(raw), limit);
   } catch {
     return [];
   }
 }
 
-function saveSessionPrefixes(storage, key, prefixes) {
-  const normalized = normalizeSessionPrefixes(prefixes);
+function saveStoredList(storage, key, items, limit = MAX_PREFIX_RULES) {
+  const normalized = normalizeStoredList(items, limit);
   try {
     if (normalized.length) storage?.setItem(key, JSON.stringify(normalized));
     else storage?.removeItem(key);
@@ -230,33 +247,41 @@ function saveSessionPrefixes(storage, key, prefixes) {
 }
 
 export function loadHiddenSessionPrefixes(storage) {
-  return loadSessionPrefixes(storage, SESSION_VISIBILITY_STORAGE_KEY);
+  return loadStoredList(storage, SESSION_VISIBILITY_STORAGE_KEY);
 }
 
 export function saveHiddenSessionPrefixes(storage, prefixes) {
-  return saveSessionPrefixes(storage, SESSION_VISIBILITY_STORAGE_KEY, prefixes);
+  return saveStoredList(storage, SESSION_VISIBILITY_STORAGE_KEY, prefixes);
 }
 
 export function loadSessionFolderPrefixes(storage) {
-  return loadSessionPrefixes(storage, SESSION_FOLDER_PREFIXES_STORAGE_KEY);
+  return loadStoredList(storage, SESSION_FOLDER_PREFIXES_STORAGE_KEY);
 }
 
 export function saveSessionFolderPrefixes(storage, prefixes) {
-  return saveSessionPrefixes(storage, SESSION_FOLDER_PREFIXES_STORAGE_KEY, prefixes);
+  return saveStoredList(storage, SESSION_FOLDER_PREFIXES_STORAGE_KEY, prefixes);
 }
 
 export function loadExpandedSessionFolders(storage) {
-  return loadSessionPrefixes(storage, SESSION_FOLDER_EXPANSION_STORAGE_KEY);
+  return loadStoredList(storage, SESSION_FOLDER_EXPANSION_STORAGE_KEY);
 }
 
 export function saveExpandedSessionFolders(storage, prefixes) {
-  return saveSessionPrefixes(storage, SESSION_FOLDER_EXPANSION_STORAGE_KEY, prefixes);
+  return saveStoredList(storage, SESSION_FOLDER_EXPANSION_STORAGE_KEY, prefixes);
 }
 
 export function loadMinimizedSessionFolders(storage) {
-  return loadSessionPrefixes(storage, SESSION_FOLDER_MINIMIZED_STORAGE_KEY);
+  return loadStoredList(storage, SESSION_FOLDER_MINIMIZED_STORAGE_KEY);
 }
 
 export function saveMinimizedSessionFolders(storage, prefixes) {
-  return saveSessionPrefixes(storage, SESSION_FOLDER_MINIMIZED_STORAGE_KEY, prefixes);
+  return saveStoredList(storage, SESSION_FOLDER_MINIMIZED_STORAGE_KEY, prefixes);
+}
+
+export function loadMinimizedSessions(storage) {
+  return loadStoredList(storage, SESSION_MINIMIZED_STORAGE_KEY, MAX_MINIMIZED_SESSIONS);
+}
+
+export function saveMinimizedSessions(storage, sessions) {
+  return saveStoredList(storage, SESSION_MINIMIZED_STORAGE_KEY, sessions, MAX_MINIMIZED_SESSIONS);
 }

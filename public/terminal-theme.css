@@ -225,7 +225,7 @@
 }
 :root[data-terminal-theme="xcode"] .session-row {
   min-height: 46px;
-  padding: 6px 32px 6px 8px;
+  padding: 6px 36px 6px 8px;
   border-radius: 7px;
   grid-template-columns: 18px 24px minmax(0, 1fr) 8px;
   gap: 8px;
