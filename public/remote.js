@@ -1374,7 +1374,10 @@ async function loadThreads({ quiet = false } = {}) {
     if (requestedTmuxSession && !state.thread) {
       const target = state.threads.find((thread) => thread.tmux?.name === requestedTmuxSession);
       requestedTmuxSession = '';
-      if (target) await openListedThread(target, { quiet: true });
+      if (target) {
+        if (target.tmux?.name) workspaceTabs.open(makeSessionTab(target.tmux.name));
+        await openListedThread(target, { quiet: true });
+      }
     }
     renderThreadList();
     updateTerminalActivity();
@@ -2767,6 +2770,7 @@ function renderHeader() {
   const cwd = state.thread?.cwd || state.cwd || state.defaultCwd || '工作目录';
   $('#cwdLabel').textContent = compactPath(cwd);
   $('#cwdButton').title = cwd;
+  renderRecentTopbar();
   renderComposerState();
 }
 
@@ -4831,6 +4835,7 @@ async function closeCurrentSession() {
   const staleThreadLoad = state.threadLoad;
   state.sessionSnapshot = null;
   state.threads = state.threads.filter((thread) => thread.tmux?.name !== sessionName);
+  workspaceTabs.close(`session:${sessionName}`, '');
   startNewThread({ focus: false });
   abortSpeechInput();
   const input = $('#composerInput');
@@ -4857,6 +4862,7 @@ async function closeCurrentSession() {
   let openError = '';
   if (replacement) {
     try {
+      if (replacement.tmux?.name) workspaceTabs.open(makeSessionTab(replacement.tmux.name));
       await openListedThread(replacement, { quiet: true });
     } catch (error) {
       openError = error.message;
