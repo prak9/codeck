@@ -43,7 +43,8 @@
 :root[data-terminal-theme="mac"] .session-item-chip[data-status="background"] .session-item-chip-name { color: #9a6700; }
 :root[data-terminal-theme="mac"] .session-item-chip[data-status="problem"] .session-item-chip-name,
 :root[data-terminal-theme="mac"] .session-item-chip[data-status="intervention"] .session-item-chip-name { color: #b42318; }
-:root[data-terminal-theme="mac"] .session-list { scrollbar-color: #00000030 transparent; }
+:root[data-terminal-theme="mac"] .session-list,
+:root[data-terminal-theme="mac"] .session-collapsed-host .session-collapsed-body { scrollbar-color: #00000030 transparent; }
 :root[data-terminal-theme="mac"] .session-visibility-count { border-color: #f9f9f9; }
 :root[data-terminal-theme="mac"] :is(.session-visibility-summary, label, legend) { color: var(--ink); }
 :root[data-terminal-theme="mac"] .prompt-glyph { background: transparent; color: var(--accent); border-color: transparent; box-shadow: none; }

@@ -937,15 +937,15 @@ function minimizedSessionsDrawerHtml(folders, sessions, { folderPrefix = '', sta
   }
   const drawerAttr = inFolder ? ` data-collapsed-drawer-folder="${escapeHtml(folderPrefix)}"` : ' data-collapsed-drawer="root"';
   const restoreAllAttr = inFolder ? ` data-restore-all-collapsed="${escapeHtml(folderPrefix)}"` : ' data-restore-all-collapsed=""';
-  const summaryLabel = `已收起，共 ${count} 项`;
+  const summaryLabel = `Folded，共 ${count} 项`;
   return `
     <details class="session-collapsed-drawer${inFolder ? ' in-folder' : ''}${containsActive ? ' contains-active' : ''}"${drawerAttr}${open ? ' open' : ''}>
       <summary class="session-collapsed-summary" aria-label="${escapeHtml(summaryLabel)}">
         <span class="session-collapsed-chevron" aria-hidden="true">›</span>
-        <span class="session-collapsed-label">已收起</span>
+        <span class="session-collapsed-label">Folded</span>
         <span class="session-collapsed-count">${count}</span>
         ${alertStatus ? `<span class="presence ${alertStatus} session-collapsed-alert" aria-hidden="true"></span>` : ''}
-        <button type="button" class="session-collapsed-restore-all"${restoreAllAttr} title="全部展开" aria-label="全部展开已收起项">全部展开</button>
+        <button type="button" class="session-collapsed-restore-all"${restoreAllAttr} title="全部展开" aria-label="全部展开 Folded 项">全部展开</button>
       </summary>
       <div class="session-collapsed-body">${collapsedStationDockHtml(inFolder ? null : station)}${minimizedSessionFoldersDockHtml(folders)}${minimizedSessionsDockHtml(sessions, { inFolder })}</div>
     </details>`;
@@ -954,76 +954,77 @@ function minimizedSessionsDrawerHtml(folders, sessions, { folderPrefix = '', sta
 
 // 一次性的事件委托。原来每轮渲染都要给每一行重新 addEventListener, 会话越多越贵,
 // 而 innerHTML 重建后旧监听器本就随节点一起丢弃 —— 委托到容器上只需绑一次。
-let sessionListDelegated = false;
+const delegatedSessionContainers = new WeakSet();
 
-function bindSessionListDelegates(list) {
-  if (sessionListDelegated) return;
-  sessionListDelegated = true;
-  list.addEventListener('click', (event) => {
+function bindSessionListDelegates(container) {
+  if (!container || delegatedSessionContainers.has(container)) return;
+  delegatedSessionContainers.add(container);
+  container.addEventListener('click', (event) => {
+    const scope = $('#sidebar') || container;
     const restoreAllBtn = event.target.closest?.('[data-restore-all-collapsed]');
-    if (restoreAllBtn && list.contains(restoreAllBtn)) {
+    if (restoreAllBtn && container.contains(restoreAllBtn)) {
       event.preventDefault();
       event.stopPropagation();
       restoreAllCollapsedItems({ folderPrefix: restoreAllBtn.dataset.restoreAllCollapsed || '' });
       return;
     }
     const restoreNavBtn = event.target.closest?.('[data-restore-collapsed-nav]');
-    if (restoreNavBtn && list.contains(restoreNavBtn)) {
+    if (restoreNavBtn && container.contains(restoreNavBtn)) {
       event.preventDefault();
       event.stopPropagation();
       workstation?.restoreCollapsedNav?.(restoreNavBtn.dataset.restoreCollapsedNav);
       return;
     }
     const openNavBtn = event.target.closest?.('[data-open-collapsed-nav]');
-    if (openNavBtn && list.contains(openNavBtn)) {
+    if (openNavBtn && container.contains(openNavBtn)) {
       event.preventDefault();
       workstation?.openCollapsedNav?.(openNavBtn.dataset.openCollapsedNav, openNavBtn);
       return;
     }
     const restoreBotBtn = event.target.closest?.('[data-restore-collapsed-bot]');
-    if (restoreBotBtn && list.contains(restoreBotBtn)) {
+    if (restoreBotBtn && container.contains(restoreBotBtn)) {
       event.preventDefault();
       event.stopPropagation();
       workstation?.restoreCollapsedBot?.(restoreBotBtn.dataset.restoreCollapsedBot);
       return;
     }
     const openBotBtn = event.target.closest?.('[data-open-collapsed-bot]');
-    if (openBotBtn && list.contains(openBotBtn)) {
+    if (openBotBtn && container.contains(openBotBtn)) {
       event.preventDefault();
       void workstation?.openCollapsedBot?.(openBotBtn.dataset.openCollapsedBot, openBotBtn);
       return;
     }
     const minimizeBtn = event.target.closest?.('[data-minimize-folder]');
-    if (minimizeBtn && list.contains(minimizeBtn)) {
+    if (minimizeBtn && container.contains(minimizeBtn)) {
       event.preventDefault();
       event.stopPropagation();
       const prefix = minimizeBtn.dataset.minimizeFolder;
       if (prefix) {
         setSessionFolderMinimizedState(prefix, true);
         if (state.collapsedSessionsDrawerOpen) {
-          [...list.querySelectorAll('[data-restore-folder]')]
+          [...scope.querySelectorAll('[data-restore-folder]')]
             .find((chip) => chip.dataset.restoreFolder === prefix)?.focus({ preventScroll: true });
         } else {
-          list.querySelector('[data-collapsed-drawer="root"] > .session-collapsed-summary')?.focus({ preventScroll: true });
+          scope.querySelector('[data-collapsed-drawer="root"] > .session-collapsed-summary')?.focus({ preventScroll: true });
         }
       }
       return;
     }
     const restoreBtn = event.target.closest?.('[data-restore-folder]');
-    if (restoreBtn && list.contains(restoreBtn)) {
+    if (restoreBtn && container.contains(restoreBtn)) {
       event.preventDefault();
       event.stopPropagation();
       const prefix = restoreBtn.dataset.restoreFolder;
       if (prefix) {
         setSessionFolderMinimizedState(prefix, false);
-        [...list.querySelectorAll('[data-session-folder]')]
+        [...scope.querySelectorAll('[data-session-folder]')]
           .find((folder) => folder.dataset.sessionFolder === prefix)
           ?.querySelector('.session-folder-summary')?.focus({ preventScroll: true });
       }
       return;
     }
     const minimizeSessionBtn = event.target.closest?.('[data-minimize-session]');
-    if (minimizeSessionBtn && list.contains(minimizeSessionBtn)) {
+    if (minimizeSessionBtn && container.contains(minimizeSessionBtn)) {
       event.preventDefault();
       event.stopPropagation();
       const name = minimizeSessionBtn.dataset.minimizeSession;
@@ -1032,45 +1033,45 @@ function bindSessionListDelegates(list) {
         setSessionMinimizedState(name, true);
         const drawerOpen = parentFolder ? state.openInFolderCollapsedDrawers.has(parentFolder) : state.collapsedSessionsDrawerOpen;
         if (drawerOpen) {
-          [...list.querySelectorAll('[data-switch-collapsed-session]')]
+          [...scope.querySelectorAll('[data-switch-collapsed-session]')]
             .find((chip) => chip.dataset.switchCollapsedSession === name)?.focus({ preventScroll: true });
         } else {
           const summary = parentFolder
-            ? [...list.querySelectorAll('[data-collapsed-drawer-folder]')].find((el) => el.dataset.collapsedDrawerFolder === parentFolder)?.querySelector('.session-collapsed-summary')
-            : list.querySelector('[data-collapsed-drawer="root"] > .session-collapsed-summary');
+            ? [...scope.querySelectorAll('[data-collapsed-drawer-folder]')].find((el) => el.dataset.collapsedDrawerFolder === parentFolder)?.querySelector('.session-collapsed-summary')
+            : scope.querySelector('[data-collapsed-drawer="root"] > .session-collapsed-summary');
           summary?.focus({ preventScroll: true });
         }
       }
       return;
     }
     const restoreSessionBtn = event.target.closest?.('[data-restore-session]');
-    if (restoreSessionBtn && list.contains(restoreSessionBtn)) {
+    if (restoreSessionBtn && container.contains(restoreSessionBtn)) {
       event.preventDefault();
       event.stopPropagation();
       const name = restoreSessionBtn.dataset.restoreSession;
       if (name) {
         setSessionMinimizedState(name, false);
-        [...list.querySelectorAll('.session-row[data-session]')]
+        [...scope.querySelectorAll('.session-row[data-session]')]
           .find((row) => row.dataset.session === name)?.focus({ preventScroll: true });
       }
       return;
     }
     const switchCollapsedBtn = event.target.closest?.('[data-switch-collapsed-session]');
-    if (switchCollapsedBtn && list.contains(switchCollapsedBtn)) {
+    if (switchCollapsedBtn && container.contains(switchCollapsedBtn)) {
       event.preventDefault();
       const name = switchCollapsedBtn.dataset.switchCollapsedSession;
       if (name) switchToSession(name, { forceReconnect: true });
       return;
     }
     const rename = event.target.closest?.('.rename-session');
-    if (rename && list.contains(rename)) {
+    if (rename && container.contains(rename)) {
       event.preventDefault();
       event.stopPropagation();
       if (rename.dataset.renameSession) renameSession(rename.dataset.renameSession);
       return;
     }
     const row = event.target.closest?.('.session-row');
-    if (row && list.contains(row)) {
+    if (row && container.contains(row)) {
       event.preventDefault();
       if (row.dataset.session) {
         switchToSession(row.dataset.session, { forceReconnect: true });
@@ -1078,14 +1079,14 @@ function bindSessionListDelegates(list) {
     }
   });
   // toggle 不冒泡, 只能在捕获阶段代理。
-  list.addEventListener('toggle', (event) => {
+  container.addEventListener('toggle', (event) => {
     const drawer = event.target.closest?.('.session-collapsed-drawer');
-    if (drawer && drawer === event.target && list.contains(drawer)) {
+    if (drawer && drawer === event.target && container.contains(drawer)) {
       setCollapsedSessionsDrawerOpen(drawer.open, drawer.dataset.collapsedDrawerFolder || '');
       return;
     }
     const folder = event.target.closest?.('.session-folder');
-    if (folder && folder === event.target && list.contains(folder)) setSessionFolderOpen(folder.dataset.sessionFolder, folder.open);
+    if (folder && folder === event.target && container.contains(folder)) setSessionFolderOpen(folder.dataset.sessionFolder, folder.open);
   }, true);
 }
 
@@ -1140,6 +1141,9 @@ function renderSessions({ force = false } = {}) {
   if (!force && signature === sessionRenderSignature) return;
   sessionRenderSignature = signature;
   const scrollTop = list.scrollTop;
+  const collapsedHost = $('#collapsedSessionsHost');
+  const collapsedBodyScrollTop = collapsedHost?.querySelector('.session-collapsed-body')?.scrollTop || 0;
+  const scope = $('#sidebar') || list;
   const focusedSession = document.activeElement?.closest?.('[data-session]')?.dataset.session;
   const focusedMinimizeSession = document.activeElement?.closest?.('[data-minimize-session]')?.dataset.minimizeSession;
   const focusedSessionChip = document.activeElement?.closest?.('[data-restore-session]')?.dataset.restoreSession;
@@ -1147,21 +1151,26 @@ function renderSessions({ force = false } = {}) {
   const focusedFolderChip = document.activeElement?.closest?.('[data-restore-folder]')?.dataset.restoreFolder;
   const focusedCollapsedNav = document.activeElement?.closest?.('[data-open-collapsed-nav]')?.dataset.openCollapsedNav;
   const focusedCollapsedBot = document.activeElement?.closest?.('[data-open-collapsed-bot]')?.dataset.openCollapsedBot;
+  const renderCollapsedHost = (html) => {
+    if (!collapsedHost) return;
+    if (html) {
+      collapsedHost.innerHTML = html;
+      collapsedHost.hidden = false;
+      bindSessionListDelegates(collapsedHost);
+      const body = collapsedHost.querySelector('.session-collapsed-body');
+      if (body) body.scrollTop = collapsedBodyScrollTop;
+    } else {
+      collapsedHost.replaceChildren();
+      collapsedHost.hidden = true;
+    }
+  };
   const visible = sortSessionsStable(rawVisible);
   syncSessionVisibilityButton(hidden.length);
   if ($('#sessionVisibilityDialog').open) updateSessionVisibilitySummary();
   const query = $('#sessionSearch')?.value || '';
   if (!query.trim() && !visible.length) {
-    const emptyNode = sessionListEmpty(hidden.length, botCount);
-    const stationDrawerHtml = minimizedSessionsDrawerHtml([], [], { station: stationCollapsed });
-    if (stationDrawerHtml) {
-      const tpl = document.createElement('template');
-      tpl.innerHTML = stationDrawerHtml;
-      list.replaceChildren(emptyNode, tpl.content);
-      bindSessionListDelegates(list);
-    } else {
-      list.replaceChildren(emptyNode);
-    }
+    list.replaceChildren(sessionListEmpty(hidden.length, botCount));
+    renderCollapsedHost(minimizedSessionsDrawerHtml([], [], { station: stationCollapsed }));
     return;
   }
   const indexByName = new Map(visible.map((session, index) => [session.name, index]));
@@ -1169,6 +1178,7 @@ function renderSessions({ force = false } = {}) {
   const matches = filterSessionNames(searchPool, query);
   if (!matches.length) {
     list.textContent = '没有匹配的会话，请更换关键词';
+    renderCollapsedHost('');
     return;
   }
   const searching = Boolean(query.trim());
@@ -1190,29 +1200,29 @@ function renderSessions({ force = false } = {}) {
   list.innerHTML = [
     ...visibleFoldersHtml,
     ...looseSessionsHtml,
-    minimizedSessionsDrawerHtml(minimizedFolders, minimizedLooseSessions, { station: searching ? null : stationCollapsed }),
   ].join('');
   bindSessionListDelegates(list);
+  renderCollapsedHost(searching ? '' : minimizedSessionsDrawerHtml(minimizedFolders, minimizedLooseSessions, { station: stationCollapsed }));
   if (focusedSession) {
-    [...list.querySelectorAll('[data-session]')].find((row) => row.dataset.session === focusedSession)?.focus({ preventScroll: true });
+    [...scope.querySelectorAll('[data-session]')].find((row) => row.dataset.session === focusedSession)?.focus({ preventScroll: true });
   } else if (focusedMinimizeSession) {
-    [...list.querySelectorAll('[data-minimize-session]')]
+    [...scope.querySelectorAll('[data-minimize-session]')]
       .find((btn) => btn.dataset.minimizeSession === focusedMinimizeSession)?.focus({ preventScroll: true });
   } else if (focusedSessionChip) {
-    [...list.querySelectorAll('[data-restore-session]')]
+    [...scope.querySelectorAll('[data-restore-session]')]
       .find((chip) => chip.dataset.restoreSession === focusedSessionChip)?.focus({ preventScroll: true });
   } else if (focusedFolder) {
-    [...list.querySelectorAll('[data-session-folder]')]
+    [...scope.querySelectorAll('[data-session-folder]')]
       .find((folder) => folder.dataset.sessionFolder === focusedFolder)
       ?.querySelector('.session-folder-summary')?.focus({ preventScroll: true });
   } else if (focusedFolderChip) {
-    [...list.querySelectorAll('[data-restore-folder]')]
+    [...scope.querySelectorAll('[data-restore-folder]')]
       .find((chip) => chip.dataset.restoreFolder === focusedFolderChip)?.focus({ preventScroll: true });
   } else if (focusedCollapsedNav) {
-    [...list.querySelectorAll('[data-open-collapsed-nav]')]
+    [...scope.querySelectorAll('[data-open-collapsed-nav]')]
       .find((btn) => btn.dataset.openCollapsedNav === focusedCollapsedNav)?.focus({ preventScroll: true });
   } else if (focusedCollapsedBot) {
-    [...list.querySelectorAll('[data-open-collapsed-bot]')]
+    [...scope.querySelectorAll('[data-open-collapsed-bot]')]
       .find((btn) => btn.dataset.openCollapsedBot === focusedCollapsedBot)?.focus({ preventScroll: true });
   }
   list.scrollTop = scrollTop;
@@ -2100,17 +2110,19 @@ function fitTerminalView({ suppressResize = false } = {}) {
 }
 
 function markActiveSession(session) {
-  for (const row of $('#sessionList').querySelectorAll('[data-session]')) {
+  const scope = $('#sidebar') || $('#sessionList');
+  for (const row of scope.querySelectorAll('[data-session]')) {
     row.classList.toggle('active', row.dataset.session === session);
   }
-  for (const folder of $('#sessionList').querySelectorAll('[data-session-folder]')) {
+  for (const folder of scope.querySelectorAll('[data-session-folder]')) {
     folder.classList.toggle('contains-active', Boolean(
       [...folder.querySelectorAll('[data-session]')].find((row) => row.dataset.session === session),
     ));
   }
-  for (const drawer of $('#sessionList').querySelectorAll('.session-collapsed-drawer')) {
+  for (const drawer of scope.querySelectorAll('.session-collapsed-drawer')) {
     drawer.classList.toggle('contains-active', Boolean(
-      [...drawer.querySelectorAll('[data-session]')].find((row) => row.dataset.session === session),
+      [...drawer.querySelectorAll('[data-session]')].find((row) => row.dataset.session === session)
+      || drawer.querySelector('.session-folder-chip.contains-active, .session-nav-chip.active, .session-bot-chip.active'),
     ));
   }
   syncSessionProgressBanner(state.sessions.find((item) => item.name === session));

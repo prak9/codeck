@@ -259,6 +259,7 @@ test('wildcard rules work for hiding and folder grouping with deterministic spec
 
 test('both sidebars expose accessible browser-local visibility and folder controls', () => {
   for (const html of [appHtml, remoteHtml]) {
+    assert.match(html, /id="collapsedSessionsHost"[^>]*hidden/);
     assert.match(html, /<h1 class="visually-hidden">运行中的会话<\/h1>/);
     assert.match(html, /id="sessionSearchToggle"[^>]*aria-controls="sessionSearchBox"/);
     assert.match(html, /id="sessionSearchCollapseButton"[^>]*aria-label="收起搜索框"/);
@@ -302,10 +303,13 @@ test('both sidebars expose accessible browser-local visibility and folder contro
     assert.match(source, /openCollapsedNav/);
     assert.match(source, /openCollapsedBot/);
     assert.match(source, /restoreAllCollapsedStation/);
+    assert.match(source, /collapsedSessionsHost/);
+    assert.match(source, /Folded/);
   }
-  assert.match(appJs, /\.\.\.looseSessionsHtml,\s*minimizedSessionsDrawerHtml\(minimizedFolders,\s*minimizedLooseSessions,\s*\{\s*station:/s);
-  assert.match(remoteJs, /\.\.\.looseThreadNodes,\s*\.\.\.\(hasCollapsedDrawer \? \[minimizedThreadsDrawer\(minimizedFolders, minimizedLooseThreads, \{ station: drawerStation \}\)\] : \[\]\)/s);
+  assert.match(appJs, /renderCollapsedHost\(searching \? '' : minimizedSessionsDrawerHtml\(minimizedFolders, minimizedLooseSessions, \{ station: stationCollapsed \}\)\)/);
+  assert.match(remoteJs, /renderCollapsedHost\(hasCollapsedDrawer \? minimizedThreadsDrawer\(minimizedFolders, minimizedLooseThreads, \{ station: drawerStation \}\) : null\)/);
   for (const css of [appCss, remoteCss]) {
+    assert.match(css, /\.session-collapsed-host\s*\{/);
     assert.match(css, /\.sidebar-heading-actions\s*\{[^}]*display:\s*flex/s);
     assert.match(css, /\.session-visibility-button\s*\{[^}]*width:\s*44px;[^}]*height:\s*44px/s);
     assert.match(css, /\.session-prefix-input\s*\{[^}]*font-size:\s*16px/s);

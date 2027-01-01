@@ -90,6 +90,11 @@ button { cursor: pointer; }
 @media (hover: none), (pointer: coarse) {
   .session-folder-collapse { opacity: 0.65; pointer-events: auto; width: 32px; height: 32px; }
 }
+.session-collapsed-host { flex: none; padding: 4px 9px max(6px, env(safe-area-inset-bottom)); border-top: 1px solid var(--line); }
+.session-collapsed-host[hidden] { display: none; }
+.session-collapsed-host > .session-collapsed-drawer { margin: 0; padding-top: 0; border-top: 0; }
+.session-collapsed-host .session-collapsed-body { max-height: min(44vh, 320px); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: #ffffff20 transparent; }
+:root[data-theme="light"] .session-collapsed-host .session-collapsed-body { scrollbar-color: #00000026 transparent; }
 .session-collapsed-drawer { margin: 8px 0 2px; padding-top: 6px; border-top: 1px solid var(--line); }
 .session-collapsed-drawer:first-child { margin-top: 2px; padding-top: 0; border-top: 0; }
 .session-collapsed-drawer.in-folder { margin: 3px 0 2px; padding-top: 2px; border-top: 0; }
