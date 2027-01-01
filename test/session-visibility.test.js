@@ -294,13 +294,17 @@ test('both sidebars expose accessible browser-local visibility and folder contro
     assert.match(source, /SESSION_FOLDER_MINIMIZED_STORAGE_KEY/);
     assert.match(source, /SESSION_MINIMIZED_STORAGE_KEY/);
     assert.match(source, /session-collapsed-drawer/);
+    assert.match(source, /session-station-dock/);
     assert.match(source, /session-folder-dock/);
     assert.match(source, /session-item-dock/);
     assert.match(source, /data-restore-all-collapsed|restoreAllCollapsed/);
     assert.match(source, /data-switch-collapsed-session|switchCollapsedSession/);
+    assert.match(source, /openCollapsedNav/);
+    assert.match(source, /openCollapsedBot/);
+    assert.match(source, /restoreAllCollapsedStation/);
   }
-  assert.match(appJs, /\.\.\.looseSessionsHtml,\s*minimizedSessionsDrawerHtml\(minimizedFolders,\s*minimizedLooseSessions\)/s);
-  assert.match(remoteJs, /\.\.\.looseThreadNodes,\s*\.\.\.\(\(minimizedFolders\.length \|\| minimizedLooseThreads\.length\) \? \[minimizedThreadsDrawer\(minimizedFolders, minimizedLooseThreads\)\] : \[\]\)/s);
+  assert.match(appJs, /\.\.\.looseSessionsHtml,\s*minimizedSessionsDrawerHtml\(minimizedFolders,\s*minimizedLooseSessions,\s*\{\s*station:/s);
+  assert.match(remoteJs, /\.\.\.looseThreadNodes,\s*\.\.\.\(hasCollapsedDrawer \? \[minimizedThreadsDrawer\(minimizedFolders, minimizedLooseThreads, \{ station: drawerStation \}\)\] : \[\]\)/s);
   for (const css of [appCss, remoteCss]) {
     assert.match(css, /\.sidebar-heading-actions\s*\{[^}]*display:\s*flex/s);
     assert.match(css, /\.session-visibility-button\s*\{[^}]*width:\s*44px;[^}]*height:\s*44px/s);

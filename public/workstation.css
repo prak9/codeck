@@ -84,6 +84,7 @@
 :root:not([data-session-search="collapsed"]) .session-search-toggle { display: none; }
 
 .station-nav { flex: none; padding: 0 10px 6px; margin-bottom: 3px; border-bottom: 1px solid var(--line); color: var(--ink); }
+.station-nav.is-empty { display: none; }
 .station-nav[hidden], .station-group[hidden], .station-nav-row[hidden], .station-bots-section[hidden], .station-bots[hidden], .station-collapsed-dock[hidden], .station-panel[hidden] { display: none; }
 .station-nav button, .station-panel button { font: inherit; color: inherit; cursor: pointer; }
 .station-nav button { background: transparent; border: 0; border-radius: 6px; text-align: left; }

@@ -122,6 +122,17 @@ h1 { margin-bottom: 0; font-size: 15px; line-height: 1.25; letter-spacing: -.01e
 .session-collapsed-summary:focus-within .session-collapsed-restore-all { opacity: 1; pointer-events: auto; }
 .session-collapsed-restore-all:hover { background: var(--selected, #ffffff14); color: var(--ink); }
 .session-collapsed-body { padding: 2px 0 4px; display: flex; flex-direction: column; gap: 1px; }
+.session-station-dock { display: flex; flex-direction: column; gap: 1px; }
+.session-station-dock:not(:last-child) { margin-bottom: 4px; padding-bottom: 4px; border-bottom: 1px solid var(--line); }
+.session-nav-chip > svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; flex: none; opacity: .82; }
+.session-nav-chip.active > svg,
+.session-nav-chip.contains-active > svg { opacity: 1; }
+.session-collapsed-badge { margin-left: auto; flex: none; font-size: 10.5px; line-height: 14px; color: var(--subtle); font-variant-numeric: tabular-nums; }
+.session-folder-chip .session-collapsed-badge { margin-left: 0; }
+.session-collapsed-badge.is-alert { padding: 1px 5px; border-radius: 999px; background: var(--accent); color: #fff; font-size: 9.5px; font-weight: 700; line-height: 13px; }
+.session-collapsed-role { flex: none; padding: 0 4px; border-radius: 4px; background: var(--raised); color: var(--subtle); font-size: 9.5px; line-height: 15px; font-weight: 600; }
+.session-bot-chip.is-offline { opacity: .64; }
+.presence.offline { background: var(--subtle); opacity: .45; box-shadow: none; }
 .session-folder-dock { display: flex; flex-direction: column; gap: 1px; }
 .session-folder-chip { width: 100%; min-height: 28px; padding: 0 7px 0 10px; border: 0; border-radius: 6px; background: transparent; color: var(--muted); display: flex; align-items: center; gap: 7px; font: inherit; font-size: 12px; line-height: 18px; font-weight: 500; text-align: left; cursor: pointer; transition: background 120ms ease, color 120ms ease; }
 .session-folder-chip > svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; flex: none; opacity: .82; }

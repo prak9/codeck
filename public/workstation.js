@@ -96,7 +96,7 @@ export function liveBotSessionNames(bots, liveSessions = []) {
   return names;
 }
 
-export function bindWorkstation({ host, token, enabled, active, sessions, openSession, openDrawer, closeDrawer, newSession, openLegacy, onBotsChange }) {
+export function bindWorkstation({ host, token, enabled, active, sessions, openSession, openDrawer, closeDrawer, newSession, openLegacy, onBotsChange, onCollapsedChange }) {
   const nav = document.getElementById('workstationNav');
   const botsSection = document.getElementById('botsSection');
   const botsCountBadge = document.getElementById('botsCountBadge');
@@ -106,7 +106,7 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
   panel.innerHTML = '<div class="station-inner"><header class="station-heading"><h2 id="stationTitle" tabindex="-1"></h2><div class="station-actions" data-tools></div></header><p class="station-error" role="status" hidden></p><div data-body></div></div>';
   host.append(panel);
   const heading = panel.querySelector('h2'), tools = panel.querySelector('[data-tools]'), body = panel.querySelector('[data-body]'), error = panel.querySelector('[role=status]');
-  let tasks = [], bots = [], authenticated = '', timer, generation = 0, lastBotLiveSignature = '', lastBotSessionsKey = '';
+  let tasks = [], bots = [], authenticated = '', timer, generation = 0, lastBotLiveSignature = '', lastBotSessionsKey = '', lastCollapsedSignature = '';
   let route = null, opener = null, revision = 0, inflight, loaded = false, pendingRead = 0, cleanupCurrentView = null;
   function disposeCurrentView() {
     const fn = cleanupCurrentView;
@@ -159,41 +159,90 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
       else localStorage.removeItem(collapsedNavItemsStorageKey);
     } catch {}
   }
-  function renderCollapsedDock() {
-    if (!collapsedDock) return;
+  function syncEmptyNavState() {
     const activeOwner = Boolean(authenticated && !legacy);
-    if (!activeOwner || !collapsedNavItems.size) {
-      collapsedDock.hidden = true;
-      collapsedDock.replaceChildren();
-      return;
-    }
-    const chips = [];
+    const hasVisibleNavRow = NAV_ITEMS.some(item => !collapsedNavItems.has(item.key));
+    const hasGroup = Boolean(workstationGroup && !workstationGroup.hidden);
+    nav.classList.toggle('is-empty', activeOwner && !hasVisibleNavRow && !hasGroup);
+  }
+  function buildCollapsedState() {
+    const activeOwner = Boolean(authenticated && !legacy);
+    if (!activeOwner) return { signature: '', navItems: [], bots: [] };
+    const currentTarget = typeof active === 'function' ? active()?.target : null;
+    const liveSessions = typeof sessions === 'function' ? (sessions() || []) : [];
+    const ordered = sortWorkstationBots(bots, liveSessions);
+    const ownerBotId = route?.view === 'bot' ? route.id
+      : (route?.view === 'detail' ? tasks.find(item => item.id === route.id)?.botId : '');
+    const navItems = [];
     for (const item of NAV_ITEMS) {
       if (!collapsedNavItems.has(item.key)) continue;
-      const chip = document.createElement('button');
-      chip.type = 'button';
-      chip.className = 'station-collapsed-chip';
-      chip.dataset.expandNav = item.key;
-      chip.title = `展开 ${item.label}`;
-      chip.setAttribute('aria-label', `展开 ${item.label}`);
-      chip.innerHTML = item.icon;
-      chip.append(el('span', item.label));
       const count = navCounts[item.key] || 0;
-      if (count > 0) {
-        const badge = el('span', count > 99 ? '99+' : String(count), 'station-chip-count' + (item.key === 'inbox' ? ' is-alert' : ''));
-        chip.append(badge);
+      const isBotsActive = item.key === 'bots' && (
+        Boolean(ownerBotId)
+        || route?.view === 'bind'
+        || Boolean(currentTarget && bots.some(bot => bot?.target && sameWorkstationTarget(bot.target, currentTarget)))
+      );
+      const isActive = item.key === 'bots' ? isBotsActive : route?.view === item.key;
+      let alertStatus = '';
+      if (item.key === 'inbox' && count > 0) alertStatus = 'problem';
+      else if (item.key === 'bots') {
+        for (const entry of ordered) {
+          if (!entry.live) continue;
+          if (entry.presence.tone === 'intervention' || entry.presence.tone === 'problem') { alertStatus = 'problem'; break; }
+          if (entry.presence.tone === 'working' || entry.presence.tone === 'background') alertStatus = 'working';
+        }
       }
-      chip.onclick = () => {
-        collapsedNavItems.delete(item.key);
-        saveCollapsedNavItems();
-        syncCollapsedNav();
-        item.button()?.focus({ preventScroll: true });
-      };
-      chips.push(chip);
+      navItems.push({
+        key: item.key,
+        label: item.label,
+        icon: item.icon,
+        count,
+        isAlert: item.key === 'inbox' && count > 0,
+        alertStatus,
+        active: Boolean(isActive),
+      });
     }
-    collapsedDock.replaceChildren(...chips);
-    collapsedDock.hidden = chips.length === 0;
+    const collapsedBots = [];
+    if (!collapsedNavItems.has('bots')) {
+      for (const { bot, live, presence } of ordered) {
+        if (!collapsedBotIds.has(bot.id)) continue;
+        const isActive = Boolean(
+          (currentTarget && bot?.target && sameWorkstationTarget(bot.target, currentTarget))
+          || ownerBotId === bot.id,
+        );
+        collapsedBots.push({
+          id: bot.id,
+          name: bot.name,
+          roleLabel: BOT_ROLE_LABELS[bot.role] || '',
+          live,
+          tone: presence.tone,
+          status: presence.state,
+          label: live ? presence.label : '离线',
+          session: bot.target?.session || '',
+          active: isActive,
+        });
+      }
+    }
+    const signature = [
+      navItems.map(i => `${i.key}:${i.count}:${i.alertStatus}:${i.active ? 1 : 0}`).join(','),
+      collapsedBots.map(b => `${b.id}:${b.name}:${b.live ? 1 : 0}:${b.tone}:${b.active ? 1 : 0}`).join(','),
+    ].join('|');
+    return { signature, navItems, bots: collapsedBots };
+  }
+  function notifyCollapsedChange() {
+    const next = buildCollapsedState();
+    if (next.signature === lastCollapsedSignature) return;
+    lastCollapsedSignature = next.signature;
+    if (typeof onCollapsedChange === 'function') queueMicrotask(() => onCollapsedChange(next));
+  }
+  function renderCollapsedDock() {
+    if (collapsedDock) {
+      collapsedDock.hidden = true;
+      collapsedDock.replaceChildren();
+    }
+    syncEmptyNavState();
     syncNavigation();
+    notifyCollapsedChange();
   }
   function syncCollapsedNav() {
     const activeOwner = Boolean(authenticated && !legacy);
@@ -206,6 +255,16 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
     }
     renderCollapsedDock();
   }
+  function focusCollapsedRootOr(selector) {
+    queueMicrotask(() => {
+      const drawer = document.querySelector('[data-collapsed-drawer="root"]');
+      if (drawer?.open && selector) {
+        const target = drawer.querySelector(selector);
+        if (target) { target.focus({ preventScroll: true }); return; }
+      }
+      drawer?.querySelector('.session-collapsed-summary')?.focus({ preventScroll: true });
+    });
+  }
   for (const collapseBtn of nav.querySelectorAll('[data-collapse-nav]')) {
     collapseBtn.addEventListener('click', (event) => {
       event.stopPropagation();
@@ -214,7 +273,7 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
       collapsedNavItems.add(key);
       saveCollapsedNavItems();
       syncCollapsedNav();
-      collapsedDock?.querySelector(`[data-expand-nav="${CSS.escape(key)}"]`)?.focus({ preventScroll: true });
+      focusCollapsedRootOr(`[data-open-collapsed-nav="${CSS.escape(key)}"]`);
     });
   }
   function isBotsCollapsed() {
@@ -243,7 +302,8 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
     } catch {}
   }
   function syncBotsDisclosure() {
-    const showList = bots.length > 0 && !isBotsCollapsed();
+    const visibleBotCount = bots.filter(bot => !collapsedBotIds.has(bot.id)).length;
+    const showList = visibleBotCount > 0 && !isBotsCollapsed();
     botsList.hidden = !showList;
     botsToggle.setAttribute('aria-expanded', String(showList));
   }
@@ -255,6 +315,7 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
     if (workstationGroup) workstationGroup.hidden = !visible;
     if (automationButton) automationButton.hidden = !visible;
     if (showWorkstationToggle) showWorkstationToggle.checked = isWorkstationGroupEnabled();
+    syncEmptyNavState();
   }
   if (showWorkstationToggle) {
     showWorkstationToggle.checked = isWorkstationGroupEnabled();
@@ -567,6 +628,7 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
           }
         }
       }
+      notifyCollapsedChange();
       return;
     }
     if (route.view === 'inbox') inboxButton?.setAttribute('aria-current', 'page');
@@ -591,6 +653,7 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
     if (['inbox', 'pages', 'docs', 'drive'].includes(route.view) && collapsedNavItems.has(route.view)) {
       collapsedDock?.querySelector(`[data-expand-nav="${CSS.escape(route.view)}"]`)?.setAttribute('aria-current', 'page');
     }
+    notifyCollapsedChange();
   }
 
   function botSessionNames() {
@@ -672,7 +735,7 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
         collapsedBotIds.add(bot.id);
         saveCollapsedBots();
         renderBots();
-        botsList.querySelector(`[data-expand-bot="${CSS.escape(bot.id)}"]`)?.focus({ preventScroll: true });
+        focusCollapsedRootOr(`[data-open-collapsed-bot="${CSS.escape(bot.id)}"]`);
       };
       row.append(arrow, home, collapseBotBtn); nodes.push(row);
       if (opened) {
@@ -685,37 +748,11 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
         manage.dataset.focusKey = 'manage:' + bot.id; children.append(manage); nodes.push(children);
       }
     }
-    if (collapsedEntries.length) {
-      const botDock = el('div', null, 'station-collapsed-dock station-collapsed-bots-dock');
-      botDock.setAttribute('aria-label', '已收起的 Bot');
-      for (const { bot, live, presence } of collapsedEntries) {
-        const chip = el('button', null, `station-collapsed-chip station-collapsed-bot-chip${live ? '' : ' is-offline'}`);
-        chip.type = 'button';
-        chip.dataset.expandBot = bot.id;
-        chip.dataset.focusKey = 'bot-chip:' + bot.id;
-        chip.title = `展开 ${bot.name}（${live ? presence.label : '离线'}）`;
-        chip.setAttribute('aria-label', `展开 ${bot.name}`);
-        if (live) {
-          const dot = el('span', '', `station-bot-dot station-chip-dot ${presence.tone}`);
-          dot.dataset.state = presence.state;
-          dot.setAttribute('aria-hidden', 'true');
-          chip.append(dot);
-        }
-        chip.append(el('span', bot.name));
-        chip.onclick = () => {
-          collapsedBotIds.delete(bot.id);
-          saveCollapsedBots();
-          renderBots();
-          botsList.querySelector(`[data-focus-key="bot:${CSS.escape(bot.id)}"]`)?.focus({ preventScroll: true });
-        };
-        botDock.append(chip);
-      }
-      nodes.push(botDock);
-    }
     botsList.replaceChildren(...nodes);
     syncBotsDisclosure();
     syncNavigation();
     notifyBotSessionsChange(liveSessions);
+    notifyCollapsedChange();
     if (focusKey) [...botsList.querySelectorAll('button')].find(node => node.dataset.focusKey === focusKey)?.focus({ preventScroll: true });
   }
 
@@ -3655,5 +3692,90 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
     poll(); timer = setInterval(poll, 30_000);
   }
 
-  return { sync, close, visible: () => Boolean(route), closing: () => Boolean(pendingClose), botSessionNames };
+  function restoreCollapsedNav(key) {
+    if (!VALID_NAV_KEYS.has(key) || !collapsedNavItems.has(key)) return;
+    collapsedNavItems.delete(key);
+    saveCollapsedNavItems();
+    syncCollapsedNav();
+    const item = NAV_ITEMS.find(entry => entry.key === key);
+    item?.button()?.focus({ preventScroll: true });
+  }
+
+  function openCollapsedNav(key, trigger) {
+    if (!VALID_NAV_KEYS.has(key)) return;
+    if (key === 'bots') {
+      collapsedNavItems.delete('bots');
+      saveCollapsedNavItems();
+      setBotsCollapsed(false);
+      syncCollapsedNav();
+      syncBotsDisclosure();
+      botsToggle?.focus({ preventScroll: true });
+      return;
+    }
+    if (route?.view !== key) navigate({ view: key }, trigger || null);
+    else closeDrawer?.();
+  }
+
+  async function openCollapsedBot(botId, trigger) {
+    const bot = bots.find(item => item.id === botId);
+    if (!bot) return;
+    const current = revision;
+    try {
+      await jump(bot.target);
+    } catch (e) {
+      if (current === revision) {
+        if (!route) navigate({ view: 'bot', id: bot.id }, trigger || null);
+        showError(e.message);
+      }
+    }
+  }
+
+  function restoreCollapsedBot(botId) {
+    if (!collapsedBotIds.has(botId)) return;
+    collapsedBotIds.delete(botId);
+    saveCollapsedBots();
+    renderBots();
+    botsList.querySelector(`[data-focus-key="bot:${CSS.escape(botId)}"]`)?.focus({ preventScroll: true });
+  }
+
+  function restoreAllCollapsedStation() {
+    let changed = false;
+    if (collapsedNavItems.size) {
+      collapsedNavItems.clear();
+      saveCollapsedNavItems();
+      changed = true;
+    }
+    if (collapsedBotIds.size) {
+      collapsedBotIds.clear();
+      saveCollapsedBots();
+      changed = true;
+    }
+    if (!changed) return;
+    syncCollapsedNav();
+    renderBots();
+  }
+
+  window.addEventListener('storage', (event) => {
+    if (event.key !== null && event.key !== collapsedNavItemsStorageKey && event.key !== collapsedBotsStorageKey) return;
+    collapsedNavItems.clear();
+    for (const key of loadCollapsedNavItems()) collapsedNavItems.add(key);
+    collapsedBotIds.clear();
+    for (const id of loadCollapsedBots()) collapsedBotIds.add(id);
+    syncCollapsedNav();
+    renderBots();
+  });
+
+  return {
+    sync,
+    close,
+    visible: () => Boolean(route),
+    closing: () => Boolean(pendingClose),
+    botSessionNames,
+    collapsedState: buildCollapsedState,
+    openCollapsedNav,
+    restoreCollapsedNav,
+    openCollapsedBot,
+    restoreCollapsedBot,
+    restoreAllCollapsedStation,
+  };
 }

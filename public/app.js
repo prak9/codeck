@@ -2,7 +2,7 @@ import { bindWorkfiles, uploadWorkContext } from './workfiles.js?v=5';
 import { renderSessionProgress } from './session-progress.js?v=2';
 import { bindHistorySearch } from './history-search.js?v=4';
 import { bindAlwaysOnPanel } from './always-on-panel.js?v=8';
-import { bindWorkstation, workstationTarget } from './workstation.js?v=45';
+import { bindWorkstation, workstationTarget } from './workstation.js?v=46';
 import { sessionExecutionState, executionLabel, checkpointLabel } from './execution-status.js?v=3';
 import { createTerminalStream, decodeTerminalSocketMessage } from './terminal-stream.js?v=2';
 import { bindMobileScroll } from './mobile-scroll.js?v=3';
@@ -761,6 +761,7 @@ function restoreAllCollapsedItems({ folderPrefix = '' } = {}) {
     localStorage,
     state.minimizedSessions.filter((name) => !looseToRestore.has(name)),
   );
+  workstation?.restoreAllCollapsedStation?.();
   renderSessions({ force: true });
 }
 
@@ -875,14 +876,65 @@ function minimizedSessionFoldersDockHtml(folders) {
   return `<div class="session-folder-dock" aria-label="已收起的会话文件夹">${items}</div>`;
 }
 
-function minimizedSessionsDrawerHtml(folders, sessions, { folderPrefix = '' } = {}) {
-  const count = folders.length + sessions.length;
+function collapsedStationDockHtml(station) {
+  const navItems = station?.navItems || [];
+  const bots = station?.bots || [];
+  if (!navItems.length && !bots.length) return '';
+  const parts = [];
+  for (const item of navItems) {
+    const countHtml = item.count > 0
+      ? `<span class="session-collapsed-badge${item.isAlert ? ' is-alert' : ''}">${item.count > 99 ? '99+' : item.count}</span>`
+      : '';
+    if (item.key === 'bots') {
+      const label = `展开 ${item.label}${item.count > 0 ? `（${item.count}）` : ''}`;
+      parts.push(`<button type="button" class="session-folder-chip session-nav-chip${item.active ? ' contains-active' : ''}" data-open-collapsed-nav="${escapeHtml(item.key)}" title="${escapeHtml(label)}" aria-label="${escapeHtml(label)}">${item.icon}<span class="session-folder-chip-name">${escapeHtml(item.label)}</span>${item.alertStatus ? `<span class="presence ${item.alertStatus} session-chip-dot" aria-hidden="true"></span>` : ''}${countHtml}<span class="session-folder-chip-restore" aria-hidden="true">${RESTORE_ICON_SVG}</span></button>`);
+      continue;
+    }
+    const openLabel = `打开 ${item.label}${item.count > 0 ? `（${item.count}）` : ''}`;
+    const restoreLabel = `将 ${item.label} 恢复到顶部导航`;
+    parts.push(`<div class="session-collapsed-item">
+      <button type="button" class="session-item-chip session-nav-chip${item.active ? ' active' : ''}" data-open-collapsed-nav="${escapeHtml(item.key)}" title="${escapeHtml(openLabel)}" aria-label="${escapeHtml(openLabel)}">${item.icon}<span class="session-item-chip-name">${escapeHtml(item.label)}</span>${countHtml}</button>
+      <button type="button" class="session-collapsed-restore" data-restore-collapsed-nav="${escapeHtml(item.key)}" title="恢复到顶部导航" aria-label="${escapeHtml(restoreLabel)}">${RESTORE_ICON_SVG}</button>
+    </div>`);
+  }
+  for (const bot of bots) {
+    const openLabel = `打开 ${bot.name}（${bot.label}）`;
+    const restoreLabel = `将 ${bot.name} 恢复到 Bots`;
+    const dotClass = bot.live ? `presence ${bot.tone} session-chip-dot` : 'presence offline session-chip-dot';
+    const roleHtml = bot.roleLabel ? `<span class="session-collapsed-role">${escapeHtml(bot.roleLabel)}</span>` : '';
+    parts.push(`<div class="session-collapsed-item">
+      <button type="button" class="session-item-chip session-bot-chip${bot.active ? ' active' : ''}${bot.live ? '' : ' is-offline'}" data-open-collapsed-bot="${escapeHtml(bot.id)}" data-status="${escapeHtml(bot.live ? bot.tone : 'offline')}" title="${escapeHtml(openLabel)}" aria-label="${escapeHtml(openLabel)}"><span class="${dotClass}" aria-hidden="true"></span><span class="session-item-chip-name">${escapeHtml(bot.name)}</span>${roleHtml}</button>
+      <button type="button" class="session-collapsed-restore" data-restore-collapsed-bot="${escapeHtml(bot.id)}" title="恢复到 Bots" aria-label="${escapeHtml(restoreLabel)}">${RESTORE_ICON_SVG}</button>
+    </div>`);
+  }
+  return `<div class="session-station-dock" aria-label="已收起的导航与 Bot">${parts.join('')}</div>`;
+}
+
+function minimizedSessionsDrawerHtml(folders, sessions, { folderPrefix = '', station = null } = {}) {
+  const navItems = folderPrefix ? [] : (station?.navItems || []);
+  const bots = folderPrefix ? [] : (station?.bots || []);
+  const count = navItems.length + bots.length + folders.length + sessions.length;
   if (!count) return '';
   const inFolder = Boolean(folderPrefix);
   const open = inFolder ? state.openInFolderCollapsedDrawers.has(folderPrefix) : state.collapsedSessionsDrawerOpen;
   const allSessions = [...sessions, ...folders.flatMap((entry) => entry.items)];
-  const containsActive = allSessions.some((session) => session.name === state.active);
-  const alertStatus = collapsedDrawerAlertStatus(allSessions);
+  const containsActive = allSessions.some((session) => session.name === state.active)
+    || navItems.some((item) => item.active)
+    || bots.some((bot) => bot.active);
+  let alertStatus = collapsedDrawerAlertStatus(allSessions);
+  if (alertStatus !== 'problem') {
+    for (const item of navItems) {
+      if (item.alertStatus === 'problem') { alertStatus = 'problem'; break; }
+      if (item.alertStatus === 'working') alertStatus = 'working';
+    }
+  }
+  if (alertStatus !== 'problem') {
+    for (const bot of bots) {
+      if (!bot.live) continue;
+      if (bot.tone === 'problem' || bot.tone === 'intervention') { alertStatus = 'problem'; break; }
+      if (bot.tone === 'working' || bot.tone === 'background') alertStatus = 'working';
+    }
+  }
   const drawerAttr = inFolder ? ` data-collapsed-drawer-folder="${escapeHtml(folderPrefix)}"` : ' data-collapsed-drawer="root"';
   const restoreAllAttr = inFolder ? ` data-restore-all-collapsed="${escapeHtml(folderPrefix)}"` : ' data-restore-all-collapsed=""';
   const summaryLabel = `已收起，共 ${count} 项`;
@@ -893,9 +945,9 @@ function minimizedSessionsDrawerHtml(folders, sessions, { folderPrefix = '' } = 
         <span class="session-collapsed-label">已收起</span>
         <span class="session-collapsed-count">${count}</span>
         ${alertStatus ? `<span class="presence ${alertStatus} session-collapsed-alert" aria-hidden="true"></span>` : ''}
-        <button type="button" class="session-collapsed-restore-all"${restoreAllAttr} title="全部展开回主列表" aria-label="全部展开已收起的会话">全部展开</button>
+        <button type="button" class="session-collapsed-restore-all"${restoreAllAttr} title="全部展开" aria-label="全部展开已收起项">全部展开</button>
       </summary>
-      <div class="session-collapsed-body">${minimizedSessionFoldersDockHtml(folders)}${minimizedSessionsDockHtml(sessions, { inFolder })}</div>
+      <div class="session-collapsed-body">${collapsedStationDockHtml(inFolder ? null : station)}${minimizedSessionFoldersDockHtml(folders)}${minimizedSessionsDockHtml(sessions, { inFolder })}</div>
     </details>`;
 }
 
@@ -913,6 +965,32 @@ function bindSessionListDelegates(list) {
       event.preventDefault();
       event.stopPropagation();
       restoreAllCollapsedItems({ folderPrefix: restoreAllBtn.dataset.restoreAllCollapsed || '' });
+      return;
+    }
+    const restoreNavBtn = event.target.closest?.('[data-restore-collapsed-nav]');
+    if (restoreNavBtn && list.contains(restoreNavBtn)) {
+      event.preventDefault();
+      event.stopPropagation();
+      workstation?.restoreCollapsedNav?.(restoreNavBtn.dataset.restoreCollapsedNav);
+      return;
+    }
+    const openNavBtn = event.target.closest?.('[data-open-collapsed-nav]');
+    if (openNavBtn && list.contains(openNavBtn)) {
+      event.preventDefault();
+      workstation?.openCollapsedNav?.(openNavBtn.dataset.openCollapsedNav, openNavBtn);
+      return;
+    }
+    const restoreBotBtn = event.target.closest?.('[data-restore-collapsed-bot]');
+    if (restoreBotBtn && list.contains(restoreBotBtn)) {
+      event.preventDefault();
+      event.stopPropagation();
+      workstation?.restoreCollapsedBot?.(restoreBotBtn.dataset.restoreCollapsedBot);
+      return;
+    }
+    const openBotBtn = event.target.closest?.('[data-open-collapsed-bot]');
+    if (openBotBtn && list.contains(openBotBtn)) {
+      event.preventDefault();
+      void workstation?.openCollapsedBot?.(openBotBtn.dataset.openCollapsedBot, openBotBtn);
       return;
     }
     const minimizeBtn = event.target.closest?.('[data-minimize-folder]');
@@ -1042,6 +1120,7 @@ function renderSessions({ force = false } = {}) {
   // 变。侧栏显示的相对时间是分桶的, 多数帧渲染结果完全一样 —— 没变就别重建 DOM,
   // 那是和 xterm 抢主线程、让打字发涩的原因。
   const { visible: rawVisible, hidden, botCount, botKey } = sidebarSessionPartition();
+  const stationCollapsed = workstation?.collapsedState?.() || { signature: '', navItems: [], bots: [] };
   const signature = sessionsRenderSignature(state.sessions, {
     status: session => `${resolveSessionStatus(session)}:${sessionExecutionLabel(session)}`,
     timeLabel: timeAgo,
@@ -1054,6 +1133,7 @@ function renderSessions({ force = false } = {}) {
       state.minimizedSessions.join(','),
       state.collapsedSessionsDrawerOpen ? '1' : '0',
       [...state.openInFolderCollapsedDrawers].sort().join(','),
+      stationCollapsed.signature,
       state.folderSessionPrefixes.join(','), state.hiddenSessionPrefixes.join(','), botKey,
     ].join('|'),
   });
@@ -1065,12 +1145,23 @@ function renderSessions({ force = false } = {}) {
   const focusedSessionChip = document.activeElement?.closest?.('[data-restore-session]')?.dataset.restoreSession;
   const focusedFolder = document.activeElement?.closest?.('[data-session-folder]')?.dataset.sessionFolder;
   const focusedFolderChip = document.activeElement?.closest?.('[data-restore-folder]')?.dataset.restoreFolder;
+  const focusedCollapsedNav = document.activeElement?.closest?.('[data-open-collapsed-nav]')?.dataset.openCollapsedNav;
+  const focusedCollapsedBot = document.activeElement?.closest?.('[data-open-collapsed-bot]')?.dataset.openCollapsedBot;
   const visible = sortSessionsStable(rawVisible);
   syncSessionVisibilityButton(hidden.length);
   if ($('#sessionVisibilityDialog').open) updateSessionVisibilitySummary();
   const query = $('#sessionSearch')?.value || '';
   if (!query.trim() && !visible.length) {
-    list.replaceChildren(sessionListEmpty(hidden.length, botCount));
+    const emptyNode = sessionListEmpty(hidden.length, botCount);
+    const stationDrawerHtml = minimizedSessionsDrawerHtml([], [], { station: stationCollapsed });
+    if (stationDrawerHtml) {
+      const tpl = document.createElement('template');
+      tpl.innerHTML = stationDrawerHtml;
+      list.replaceChildren(emptyNode, tpl.content);
+      bindSessionListDelegates(list);
+    } else {
+      list.replaceChildren(emptyNode);
+    }
     return;
   }
   const indexByName = new Map(visible.map((session, index) => [session.name, index]));
@@ -1099,7 +1190,7 @@ function renderSessions({ force = false } = {}) {
   list.innerHTML = [
     ...visibleFoldersHtml,
     ...looseSessionsHtml,
-    minimizedSessionsDrawerHtml(minimizedFolders, minimizedLooseSessions),
+    minimizedSessionsDrawerHtml(minimizedFolders, minimizedLooseSessions, { station: searching ? null : stationCollapsed }),
   ].join('');
   bindSessionListDelegates(list);
   if (focusedSession) {
@@ -1117,6 +1208,12 @@ function renderSessions({ force = false } = {}) {
   } else if (focusedFolderChip) {
     [...list.querySelectorAll('[data-restore-folder]')]
       .find((chip) => chip.dataset.restoreFolder === focusedFolderChip)?.focus({ preventScroll: true });
+  } else if (focusedCollapsedNav) {
+    [...list.querySelectorAll('[data-open-collapsed-nav]')]
+      .find((btn) => btn.dataset.openCollapsedNav === focusedCollapsedNav)?.focus({ preventScroll: true });
+  } else if (focusedCollapsedBot) {
+    [...list.querySelectorAll('[data-open-collapsed-bot]')]
+      .find((btn) => btn.dataset.openCollapsedBot === focusedCollapsedBot)?.focus({ preventScroll: true });
   }
   list.scrollTop = scrollTop;
 }
@@ -3373,5 +3470,6 @@ workstation = bindWorkstation({
   closeDrawer: () => { setMobileSidebarOpen(false); },
   openLegacy: (tab, opener) => alwaysOnPanel.open(tab, opener),
   onBotsChange: () => renderSessions(),
+  onCollapsedChange: () => renderSessions(),
 });
 workstation.sync();

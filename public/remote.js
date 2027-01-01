@@ -2,7 +2,7 @@ import { bindWorkfiles, uploadWorkContext } from './workfiles.js?v=5';
 import { renderSessionProgress } from './session-progress.js?v=2';
 import { bindHistorySearch } from './history-search.js?v=4';
 import { bindAlwaysOnPanel } from './always-on-panel.js?v=8';
-import { bindWorkstation, sameWorkstationTarget, workstationTarget } from './workstation.js?v=45';
+import { bindWorkstation, sameWorkstationTarget, workstationTarget } from './workstation.js?v=46';
 import { turnStatusLabel, executionLabel, checkpointLabel } from './execution-status.js?v=3';
 import { filterSessionNames } from './session-search.js?v=1';
 import { filterQuickSwitchSessions } from './terminal-ux.js?v=2';
@@ -1600,6 +1600,7 @@ function computeThreadListSignature(visible, hiddenCount, query, botCount = 0) {
       state.minimizedSessions.join('\u001f'),
       state.collapsedSessionsDrawerOpen ? '1' : '0',
       [...state.openInFolderCollapsedDrawers].sort().join('\u001f'),
+      workstation?.collapsedState?.()?.signature || '',
       state.folderSessionPrefixes.join('\u001f'),
       state.hiddenSessionPrefixes.join('\u001f'),
     ].join('\u0001'),
@@ -1690,6 +1691,7 @@ function restoreAllCollapsedThreads({ folderPrefix = '' } = {}) {
     localStorage,
     state.minimizedSessions.filter((name) => !looseToRestore.has(name)),
   );
+  workstation?.restoreAllCollapsedStation?.();
   renderThreadList({ force: true });
 }
 
@@ -1994,12 +1996,120 @@ function minimizedThreadFoldersDock(folders) {
   return dock;
 }
 
-function minimizedThreadsDrawer(folders, threads, { folderPrefix = '' } = {}) {
-  const count = folders.length + threads.length;
+function collapsedStationDock(station) {
+  const navItems = station?.navItems || [];
+  const bots = station?.bots || [];
+  if (!navItems.length && !bots.length) return null;
+  const dock = element('div', 'session-station-dock');
+  dock.setAttribute('aria-label', '已收起的导航与 Bot');
+  for (const item of navItems) {
+    const countNode = item.count > 0
+      ? element('span', `session-collapsed-badge${item.isAlert ? ' is-alert' : ''}`, item.count > 99 ? '99+' : String(item.count))
+      : null;
+    if (item.key === 'bots') {
+      const label = `展开 ${item.label}${item.count > 0 ? `（${item.count}）` : ''}`;
+      const chip = element('button', `session-folder-chip session-nav-chip${item.active ? ' contains-active' : ''}`);
+      chip.type = 'button';
+      chip.dataset.openCollapsedNav = item.key;
+      chip.title = label;
+      chip.setAttribute('aria-label', label);
+      chip.innerHTML = item.icon;
+      chip.append(element('span', 'session-folder-chip-name', item.label));
+      if (item.alertStatus) {
+        const dot = element('span', `presence ${item.alertStatus} session-chip-dot`);
+        dot.setAttribute('aria-hidden', 'true');
+        chip.append(dot);
+      }
+      if (countNode) chip.append(countNode);
+      const restoreMark = element('span', 'session-folder-chip-restore');
+      restoreMark.setAttribute('aria-hidden', 'true');
+      restoreMark.append(restoreSessionIcon());
+      chip.append(restoreMark);
+      chip.addEventListener('click', () => workstation?.openCollapsedNav?.(item.key, chip));
+      dock.append(chip);
+      continue;
+    }
+    const openLabel = `打开 ${item.label}${item.count > 0 ? `（${item.count}）` : ''}`;
+    const restoreLabel = `将 ${item.label} 恢复到顶部导航`;
+    const row = element('div', 'session-collapsed-item');
+    const btn = element('button', `session-item-chip session-nav-chip${item.active ? ' active' : ''}`);
+    btn.type = 'button';
+    btn.dataset.openCollapsedNav = item.key;
+    btn.title = openLabel;
+    btn.setAttribute('aria-label', openLabel);
+    btn.innerHTML = item.icon;
+    btn.append(element('span', 'session-item-chip-name', item.label));
+    if (countNode) btn.append(countNode);
+    btn.addEventListener('click', () => workstation?.openCollapsedNav?.(item.key, btn));
+    const restoreBtn = element('button', 'session-collapsed-restore');
+    restoreBtn.type = 'button';
+    restoreBtn.dataset.restoreCollapsedNav = item.key;
+    restoreBtn.title = '恢复到顶部导航';
+    restoreBtn.setAttribute('aria-label', restoreLabel);
+    restoreBtn.append(restoreSessionIcon());
+    restoreBtn.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      workstation?.restoreCollapsedNav?.(item.key);
+    });
+    row.append(btn, restoreBtn);
+    dock.append(row);
+  }
+  for (const bot of bots) {
+    const openLabel = `打开 ${bot.name}（${bot.label}）`;
+    const restoreLabel = `将 ${bot.name} 恢复到 Bots`;
+    const row = element('div', 'session-collapsed-item');
+    const btn = element('button', `session-item-chip session-bot-chip${bot.active ? ' active' : ''}${bot.live ? '' : ' is-offline'}`);
+    btn.type = 'button';
+    btn.dataset.openCollapsedBot = bot.id;
+    btn.dataset.status = bot.live ? bot.tone : 'offline';
+    btn.title = openLabel;
+    btn.setAttribute('aria-label', openLabel);
+    const dot = element('span', `presence ${bot.live ? bot.tone : 'offline'} session-chip-dot`);
+    dot.setAttribute('aria-hidden', 'true');
+    btn.append(dot, element('span', 'session-item-chip-name', bot.name));
+    if (bot.roleLabel) btn.append(element('span', 'session-collapsed-role', bot.roleLabel));
+    btn.addEventListener('click', () => { void workstation?.openCollapsedBot?.(bot.id, btn); });
+    const restoreBtn = element('button', 'session-collapsed-restore');
+    restoreBtn.type = 'button';
+    restoreBtn.dataset.restoreCollapsedBot = bot.id;
+    restoreBtn.title = '恢复到 Bots';
+    restoreBtn.setAttribute('aria-label', restoreLabel);
+    restoreBtn.append(restoreSessionIcon());
+    restoreBtn.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      workstation?.restoreCollapsedBot?.(bot.id);
+    });
+    row.append(btn, restoreBtn);
+    dock.append(row);
+  }
+  return dock;
+}
+
+function minimizedThreadsDrawer(folders, threads, { folderPrefix = '', station = null } = {}) {
+  const navItems = folderPrefix ? [] : (station?.navItems || []);
+  const bots = folderPrefix ? [] : (station?.bots || []);
+  const count = navItems.length + bots.length + folders.length + threads.length;
   const inFolder = Boolean(folderPrefix);
   const allThreads = [...threads, ...folders.flatMap((entry) => entry.items)];
-  const containsActive = allThreads.some(isThreadActive);
-  const alertStatus = collapsedThreadsAlertStatus(allThreads);
+  const containsActive = allThreads.some(isThreadActive)
+    || navItems.some((item) => item.active)
+    || bots.some((bot) => bot.active);
+  let alertStatus = collapsedThreadsAlertStatus(allThreads);
+  if (alertStatus !== 'problem') {
+    for (const item of navItems) {
+      if (item.alertStatus === 'problem') { alertStatus = 'problem'; break; }
+      if (item.alertStatus === 'working') alertStatus = 'working';
+    }
+  }
+  if (alertStatus !== 'problem') {
+    for (const bot of bots) {
+      if (!bot.live) continue;
+      if (bot.tone === 'problem' || bot.tone === 'intervention') { alertStatus = 'problem'; break; }
+      if (bot.tone === 'working' || bot.tone === 'background') alertStatus = 'working';
+    }
+  }
   const drawer = element('details', `session-collapsed-drawer${inFolder ? ' in-folder' : ''}${containsActive ? ' contains-active' : ''}`);
   if (inFolder) drawer.dataset.collapsedDrawerFolder = folderPrefix;
   else drawer.dataset.collapsedDrawer = 'root';
@@ -2012,8 +2122,8 @@ function minimizedThreadsDrawer(folders, threads, { folderPrefix = '' } = {}) {
   restoreAll.type = 'button';
   restoreAll.disabled = state.sessionClosePending;
   restoreAll.dataset.restoreAllCollapsed = folderPrefix;
-  restoreAll.title = '全部展开回主列表';
-  restoreAll.setAttribute('aria-label', '全部展开已收起的会话');
+  restoreAll.title = '全部展开';
+  restoreAll.setAttribute('aria-label', '全部展开已收起项');
   restoreAll.addEventListener('click', (event) => {
     event.preventDefault();
     event.stopPropagation();
@@ -2031,6 +2141,8 @@ function minimizedThreadsDrawer(folders, threads, { folderPrefix = '' } = {}) {
   }
   summary.append(restoreAll);
   const body = element('div', 'session-collapsed-body');
+  const stationNode = inFolder ? null : collapsedStationDock(station);
+  if (stationNode) body.append(stationNode);
   if (folders.length) body.append(minimizedThreadFoldersDock(folders));
   if (threads.length) body.append(minimizedThreadsDock(threads, { inFolder }));
   drawer.append(summary, body);
@@ -2096,8 +2208,14 @@ function renderThreadList({ force = false } = {}) {
   const focusedSessionChip = document.activeElement?.closest?.('[data-restore-session]')?.dataset.restoreSession;
   const focusedFolder = document.activeElement?.closest?.('[data-session-folder]')?.dataset.sessionFolder;
   const focusedFolderChip = document.activeElement?.closest?.('[data-restore-folder]')?.dataset.restoreFolder;
+  const focusedCollapsedNav = document.activeElement?.closest?.('[data-open-collapsed-nav]')?.dataset.openCollapsedNav;
+  const focusedCollapsedBot = document.activeElement?.closest?.('[data-open-collapsed-bot]')?.dataset.openCollapsedBot;
+  const stationCollapsed = workstation?.collapsedState?.() || { signature: '', navItems: [], bots: [] };
+  const hasStationCollapsed = Boolean(stationCollapsed.navItems.length || stationCollapsed.bots.length);
   if (!query.trim() && !visible.length) {
-    list.replaceChildren(threadListEmpty(hidden.length, botCount));
+    const nodes = [threadListEmpty(hidden.length, botCount)];
+    if (hasStationCollapsed) nodes.push(minimizedThreadsDrawer([], [], { station: stationCollapsed }));
+    list.replaceChildren(...nodes);
     return;
   }
   const indexByThread = new Map(visible.map((thread, index) => [thread, index]));
@@ -2122,10 +2240,17 @@ function renderThreadList({ force = false } = {}) {
       looseThreadNodes.push(threadRow(entry.item, indexByThread.has(entry.item) ? indexByThread.get(entry.item) : -1));
     }
   }
+  const drawerStation = searching ? null : stationCollapsed;
+  const hasCollapsedDrawer = Boolean(
+    minimizedFolders.length
+    || minimizedLooseThreads.length
+    || drawerStation?.navItems?.length
+    || drawerStation?.bots?.length,
+  );
   const rows = [
     ...visibleFolderNodes,
     ...looseThreadNodes,
-    ...((minimizedFolders.length || minimizedLooseThreads.length) ? [minimizedThreadsDrawer(minimizedFolders, minimizedLooseThreads)] : []),
+    ...(hasCollapsedDrawer ? [minimizedThreadsDrawer(minimizedFolders, minimizedLooseThreads, { station: drawerStation })] : []),
   ];
   list.replaceChildren(...rows);
   if (focusedThreadId) {
@@ -2146,6 +2271,12 @@ function renderThreadList({ force = false } = {}) {
   } else if (focusedFolderChip) {
     [...list.querySelectorAll('[data-restore-folder]')]
       .find((chip) => chip.dataset.restoreFolder === focusedFolderChip)?.focus({ preventScroll: true });
+  } else if (focusedCollapsedNav) {
+    [...list.querySelectorAll('[data-open-collapsed-nav]')]
+      .find((btn) => btn.dataset.openCollapsedNav === focusedCollapsedNav)?.focus({ preventScroll: true });
+  } else if (focusedCollapsedBot) {
+    [...list.querySelectorAll('[data-open-collapsed-bot]')]
+      .find((btn) => btn.dataset.openCollapsedBot === focusedCollapsedBot)?.focus({ preventScroll: true });
   }
   list.scrollTop = scrollTop;
 }
@@ -4965,5 +5096,6 @@ workstation = bindWorkstation({
   },
   openDrawer: revealSidebar, closeDrawer, newSession: openNewSession, openLegacy: (tab, opener) => alwaysOnPanel.open(tab, opener),
   onBotsChange: () => renderThreadList(),
+  onCollapsedChange: () => renderThreadList(),
 });
 workstation.sync();
