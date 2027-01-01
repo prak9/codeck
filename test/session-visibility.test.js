@@ -2,11 +2,15 @@ import fs from 'node:fs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  DEFAULT_RECENT_SESSIONS_LIMIT,
   SESSION_COLLAPSED_DRAWER_OPEN_STORAGE_KEY,
   SESSION_FOLDER_EXPANSION_STORAGE_KEY,
   SESSION_FOLDER_MINIMIZED_STORAGE_KEY,
   SESSION_FOLDER_PREFIXES_STORAGE_KEY,
   SESSION_MINIMIZED_STORAGE_KEY,
+  SESSION_RECENT_COLLAPSED_STORAGE_KEY,
+  SESSION_RECENT_INTERACTIONS_STORAGE_KEY,
+  SESSION_RECENT_MINIMIZED_STORAGE_KEY,
   SESSION_SEARCH_COLLAPSED_STORAGE_KEY,
   SESSION_SECTION_COLLAPSED_STORAGE_KEY,
   SESSION_SECTION_MINIMIZED_STORAGE_KEY,
@@ -18,6 +22,9 @@ import {
   loadHiddenSessionPrefixes,
   loadMinimizedSessionFolders,
   loadMinimizedSessions,
+  loadRecentSectionCollapsed,
+  loadRecentSectionMinimized,
+  loadRecentSessions,
   loadSessionFolderPrefixes,
   loadSessionSearchCollapsed,
   loadSessionsSectionCollapsed,
@@ -26,15 +33,21 @@ import {
   normalizeSessionPrefixes,
   parseSessionPrefixInput,
   partitionSessionsByPrefix,
+  recordRecentSession,
+  renameRecentSession,
   saveCollapsedSessionsDrawerOpen,
   saveExpandedSessionFolders,
   saveHiddenSessionPrefixes,
   saveMinimizedSessionFolders,
   saveMinimizedSessions,
+  saveRecentSectionCollapsed,
+  saveRecentSectionMinimized,
+  saveRecentSessions,
   saveSessionFolderPrefixes,
   saveSessionSearchCollapsed,
   saveSessionsSectionCollapsed,
   saveSessionsSectionMinimized,
+  selectRecentSessions,
   setSessionFolderExpanded,
   setSessionFolderMinimized,
   setSessionMinimized,
@@ -319,7 +332,7 @@ test('both sidebars expose accessible browser-local visibility and folder contro
     assert.match(source, /Folded/);
   }
   assert.match(appJs, /renderCollapsedHost\(searching \? '' : minimizedSessionsDrawerHtml\(minimizedFolders, minimizedLooseSessions, \{[\s\S]*station: stationCollapsed/s);
-  assert.match(remoteJs, /renderCollapsedHost\(hasCollapsedDrawer \? minimizedThreadsDrawer\(minimizedFolders, minimizedLooseThreads, \{ station: drawerStation, sessionsSummary: foldedSessions \}\) : null\)/);
+  assert.match(remoteJs, /renderCollapsedHost\(hasCollapsedDrawer \? minimizedThreadsDrawer\(minimizedFolders, minimizedLooseThreads, \{ station: drawerStation, recentSummary: foldedRecent, sessionsSummary: foldedSessions \}\) : null\)/);
   for (const css of [appCss, remoteCss]) {
     assert.match(css, /\.session-collapsed-host\s*\{/);
     assert.match(css, /\.sidebar-heading-actions\s*\{[^}]*display:\s*flex/s);
@@ -385,4 +398,71 @@ test('both sidebars expose accessible browser-local visibility and folder contro
   assert.equal(loadSessionSearchCollapsed(storage), true);
   assert.equal(saveSessionSearchCollapsed(storage, false), false);
   assert.equal(storage.getItem(SESSION_SEARCH_COLLAPSED_STORAGE_KEY), null);
+});
+
+test('Recent sidebar section ranks by local MRU + server interactionAt, caps at 5, and wires both Terminal & Remote', () => {
+  const storage = memoryStorage();
+  assert.equal(DEFAULT_RECENT_SESSIONS_LIMIT, 5);
+  assert.deepEqual(loadRecentSessions(storage), []);
+
+  let rec = saveRecentSessions(storage, recordRecentSession([], 'alpha', 1_000));
+  rec = saveRecentSessions(storage, recordRecentSession(rec, 'beta', 2_000));
+  rec = saveRecentSessions(storage, recordRecentSession(rec, 'alpha', 3_000));
+  assert.deepEqual(rec, [{ name: 'alpha', at: 3_000 }, { name: 'beta', at: 2_000 }]);
+  assert.deepEqual(loadRecentSessions(storage), rec);
+
+  rec = saveRecentSessions(storage, renameRecentSession(rec, 'alpha', 'alpha-v2'));
+  assert.deepEqual(rec, [{ name: 'alpha-v2', at: 3_000 }, { name: 'beta', at: 2_000 }]);
+
+  const liveSessions = [
+    { name: 'alpha-v2', createdAt: 100, interactionAt: 500 },
+    { name: 'beta', createdAt: 200, interactionAt: 500 },
+    { name: 'phone-active', createdAt: 300, interactionAt: 4_000 },
+    { name: 'gamma', createdAt: 400, interactionAt: 1_500 },
+    { name: 'delta', createdAt: 500, interactionAt: 1_200 },
+    { name: 'epsilon', createdAt: 600, interactionAt: 800 },
+  ];
+  const top5 = selectRecentSessions(liveSessions, rec, { limit: 5 });
+  assert.deepEqual(
+    top5.map((entry) => entry.name),
+    ['phone-active', 'alpha-v2', 'beta', 'gamma', 'delta'],
+    'merges cross-device server interactionAt with local MRU and caps at 5',
+  );
+
+  // Dead sessions recorded in storage are filtered out automatically
+  const withDead = recordRecentSession(rec, 'deleted-session', 9_999);
+  assert.equal(selectRecentSessions(liveSessions, withDead, { limit: 5 }).some((e) => e.name === 'deleted-session'), false);
+
+  assert.equal(loadRecentSectionCollapsed(storage), false);
+  assert.equal(saveRecentSectionCollapsed(storage, true), true);
+  assert.equal(storage.getItem(SESSION_RECENT_COLLAPSED_STORAGE_KEY), '1');
+  assert.equal(loadRecentSectionCollapsed(storage), true);
+  assert.equal(saveRecentSectionCollapsed(storage, false), false);
+  assert.equal(storage.getItem(SESSION_RECENT_COLLAPSED_STORAGE_KEY), null);
+
+  assert.equal(loadRecentSectionMinimized(storage), false);
+  assert.equal(saveRecentSectionMinimized(storage, true), true);
+  assert.equal(storage.getItem(SESSION_RECENT_MINIMIZED_STORAGE_KEY), '1');
+  assert.equal(loadRecentSectionMinimized(storage), true);
+  assert.equal(saveRecentSectionMinimized(storage, false), false);
+  assert.equal(storage.getItem(SESSION_RECENT_MINIMIZED_STORAGE_KEY), null);
+
+  for (const html of [appHtml, remoteHtml]) {
+    assert.match(html, /id="recentSessionsSection"/);
+    assert.match(html, /id="recentToggle"/);
+    assert.match(html, /id="recentSessionList"/);
+    assert.match(html, /id="recentCollapseBtn"/);
+    assert.ok(html.indexOf('id="recentSessionsSection"') < html.indexOf('id="sessionsSection"'), 'Recent sits right above Sessions');
+  }
+  for (const source of [appJs, remoteJs]) {
+    assert.match(source, /SESSION_RECENT_INTERACTIONS_STORAGE_KEY/);
+    assert.match(source, /selectRecentSessions/);
+    assert.match(source, /recordRecentSessionInteraction/);
+    assert.match(source, /data-restore-recent-section|restoreRecentSection/);
+    assert.match(source, /recentRenderDeferred/);
+  }
+  const wsCss = fs.readFileSync(new URL('../public/workstation.css', import.meta.url), 'utf8');
+  assert.match(wsCss, /\.station-recent-section/);
+  assert.match(wsCss, /\.recent-session-list\s*\{/);
+  assert.match(wsCss, /\.recent-session-row\s*\{/);
 });

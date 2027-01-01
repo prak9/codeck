@@ -75,6 +75,10 @@ import {
   SESSION_FOLDER_PREFIXES_STORAGE_KEY,
   SESSION_MINIMIZED_STORAGE_KEY,
   SESSION_SEARCH_COLLAPSED_STORAGE_KEY,
+  DEFAULT_RECENT_SESSIONS_LIMIT,
+  SESSION_RECENT_COLLAPSED_STORAGE_KEY,
+  SESSION_RECENT_INTERACTIONS_STORAGE_KEY,
+  SESSION_RECENT_MINIMIZED_STORAGE_KEY,
   SESSION_SECTION_COLLAPSED_STORAGE_KEY,
   SESSION_SECTION_MINIMIZED_STORAGE_KEY,
   SESSION_VISIBILITY_STORAGE_KEY,
@@ -84,26 +88,34 @@ import {
   loadHiddenSessionPrefixes,
   loadMinimizedSessionFolders,
   loadMinimizedSessions,
+  loadRecentSectionCollapsed,
+  loadRecentSectionMinimized,
+  loadRecentSessions,
   loadSessionFolderPrefixes,
   loadSessionSearchCollapsed,
   loadSessionsSectionCollapsed,
   loadSessionsSectionMinimized,
   parseSessionPrefixInput,
   partitionSessionsByPrefix,
+  recordRecentSession,
   saveCollapsedSessionsDrawerOpen,
   saveExpandedSessionFolders,
   saveHiddenSessionPrefixes,
   saveMinimizedSessionFolders,
   saveMinimizedSessions,
+  saveRecentSectionCollapsed,
+  saveRecentSectionMinimized,
+  saveRecentSessions,
   saveSessionFolderPrefixes,
   saveSessionSearchCollapsed,
   saveSessionsSectionCollapsed,
   saveSessionsSectionMinimized,
+  selectRecentSessions,
   setSessionFolderExpanded,
   setSessionFolderMinimized,
   setSessionMinimized,
   sortSessionsStable,
-} from './session-visibility.js?v=10';
+} from './session-visibility.js?v=11';
 import {
   SIDEBAR_HIDDEN_STORAGE_KEY,
   applySidebarHidden,
@@ -192,6 +204,9 @@ const state = {
   minimizedSessionFolders: loadMinimizedSessionFolders(localStorage),
   minimizedSessions: loadMinimizedSessions(localStorage),
   collapsedSessionsDrawerOpen: loadCollapsedSessionsDrawerOpen(localStorage),
+  recentSessions: loadRecentSessions(localStorage),
+  recentSectionCollapsed: loadRecentSectionCollapsed(localStorage),
+  recentSectionMinimized: loadRecentSectionMinimized(localStorage),
   sessionsSectionCollapsed: loadSessionsSectionCollapsed(localStorage),
   sessionsSectionMinimized: loadSessionsSectionMinimized(localStorage),
   openInFolderCollapsedDrawers: new Set(),
@@ -1573,6 +1588,9 @@ function renderProviderControls() {
 }
 
 function openListedThread(thread, { quiet = false } = {}) {
+  if (!quiet && thread?.tmux?.name && typeof recordRecentSessionInteraction === 'function') {
+    recordRecentSessionInteraction(thread.tmux.name, Date.now(), { render: false });
+  }
   if (thread.provider === 'shell') {
     openShellThread(thread, { quiet });
     return Promise.resolve();
@@ -1664,7 +1682,17 @@ function threadProgressSummary(thread) {
   return label ? `C:${label}` : '';
 }
 
-function computeThreadListSignature(visible, hiddenCount, query, botCount = 0) {
+function computeRecentThreadsSignature(recentItems = null) {
+  const items = recentItems || selectRecentSessions(sessionVisibilityPartition().visible, state.recentSessions, {
+    limit: DEFAULT_RECENT_SESSIONS_LIMIT,
+    getName: (thread) => thread.tmux?.name || thread.name || thread.id,
+  });
+  return items
+    .map((entry) => `${entry.name}:${threadExecutionState(entry.item)}:${compactRecentTime(entry.at)}:${isThreadActive(entry.item) ? 1 : 0}`)
+    .join(',');
+}
+
+function computeThreadListSignature(visible, hiddenCount, query, botCount = 0, recentSig = computeRecentThreadsSignature()) {
   return sessionsRenderSignature(visible, {
     row: (thread) => remoteThreadRenderFields(thread, {
       status: threadExecutionState,
@@ -1681,6 +1709,9 @@ function computeThreadListSignature(visible, hiddenCount, query, botCount = 0) {
       state.minimizedSessionFolders.join('\u001f'),
       state.minimizedSessions.join('\u001f'),
       state.collapsedSessionsDrawerOpen ? '1' : '0',
+      state.recentSectionCollapsed ? '1' : '0',
+      state.recentSectionMinimized ? '1' : '0',
+      recentSig,
       state.sessionsSectionCollapsed ? '1' : '0',
       state.sessionsSectionMinimized ? '1' : '0',
       [...state.openInFolderCollapsedDrawers].sort().join('\u001f'),
@@ -1749,6 +1780,91 @@ function setCollapsedSessionsDrawerOpen(open, folderPrefix = '') {
   syncThreadListSignatureInPlace();
 }
 
+let recentRenderDeferred = false;
+
+function compactRecentTime(ts) {
+  const n = Number(ts);
+  if (!Number.isFinite(n) || n <= 0) return '';
+  const diffSec = Math.max(0, Math.floor((Date.now() - n) / 1000));
+  if (diffSec < 60) return '刚刚';
+  const mins = Math.floor(diffSec / 60);
+  if (mins < 60) return `${mins}m`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return `${hours}h`;
+  return `${Math.floor(hours / 24)}d`;
+}
+
+function recordRecentSessionInteraction(sessionName, at = Date.now(), { render = true } = {}) {
+  if (!sessionName) return;
+  state.recentSessions = saveRecentSessions(localStorage, recordRecentSession(state.recentSessions, sessionName, at));
+  if (render) renderThreadList({ force: true });
+}
+
+function setRecentSectionCollapsedState(collapsed) {
+  const next = Boolean(collapsed);
+  if (state.recentSectionCollapsed === next) return;
+  state.recentSectionCollapsed = saveRecentSectionCollapsed(localStorage, next);
+  renderThreadList({ force: true });
+}
+
+function setRecentSectionMinimizedState(minimized, { expand = false } = {}) {
+  const next = Boolean(minimized);
+  const changed = state.recentSectionMinimized !== next;
+  state.recentSectionMinimized = saveRecentSectionMinimized(localStorage, next);
+  if (expand && !next && state.recentSectionCollapsed) {
+    state.recentSectionCollapsed = saveRecentSectionCollapsed(localStorage, false);
+  }
+  if (changed || (expand && !next)) renderThreadList({ force: true });
+}
+
+function syncRecentSectionChrome({ count = 0, searching = false } = {}) {
+  const section = $('#recentSessionsSection');
+  const toggle = $('#recentToggle');
+  const badge = $('#recentCountBadge');
+  const list = $('#recentSessionList');
+  if (badge) {
+    badge.hidden = count <= 0;
+    badge.textContent = count > 99 ? '99+' : (count > 0 ? String(count) : '');
+  }
+  const hiddenSection = searching || count <= 0 || state.recentSectionMinimized;
+  if (section) section.hidden = hiddenSection;
+  const expanded = !state.recentSectionCollapsed;
+  if (toggle) {
+    toggle.setAttribute('aria-expanded', String(expanded));
+    toggle.title = expanded ? '收起 Recent 列表' : '展开 Recent 列表';
+  }
+  if (list) list.hidden = hiddenSection || !expanded;
+}
+
+function recentThreadRow(entry) {
+  const thread = entry.item;
+  const name = entry.name;
+  const execState = threadExecutionState(thread);
+  const statusLabel = executionLabel(execState);
+  const timeText = compactRecentTime(entry.at);
+  const active = isThreadActive(thread);
+  const title = [name, statusLabel, timeText].filter(Boolean).join(' · ');
+  const btn = element('button', `recent-session-row${active ? ' active' : ''}`);
+  btn.type = 'button';
+  btn.disabled = state.sessionClosePending;
+  btn.dataset.recentSession = name;
+  btn.dataset.tmuxSession = name;
+  btn.dataset.threadId = thread.id;
+  btn.dataset.status = execState;
+  btn.title = title;
+  btn.setAttribute('aria-label', title);
+  const dot = element('span', `presence ${execState}`);
+  dot.setAttribute('aria-hidden', 'true');
+  btn.append(dot, element('span', 'recent-session-name', name));
+  if (timeText) btn.append(element('span', 'recent-session-time', timeText));
+  btn.addEventListener('click', async () => {
+    if (state.sessionClosePending) return;
+    if (workstation?.visible() || workstation?.closing()) await workstation.close();
+    openListedThread(thread).catch((error) => setLiveMessage(error.message));
+  });
+  return btn;
+}
+
 function setSessionsSectionCollapsedState(collapsed) {
   const next = Boolean(collapsed);
   if (state.sessionsSectionCollapsed === next) return;
@@ -1811,6 +1927,9 @@ function restoreAllCollapsedThreads({ folderPrefix = '' } = {}) {
     localStorage,
     state.minimizedSessions.filter((name) => !looseToRestore.has(name)),
   );
+  if (state.recentSectionMinimized) {
+    state.recentSectionMinimized = saveRecentSectionMinimized(localStorage, false);
+  }
   if (state.sessionsSectionMinimized) {
     state.sessionsSectionMinimized = saveSessionsSectionMinimized(localStorage, false);
   }
@@ -2123,11 +2242,14 @@ function minimizedThreadFoldersDock(folders) {
 const FOLDED_ICON_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 3 7.5 12 12l9-4.5L12 3Z"/><path d="m3 12 9 4.5 9-4.5M3 16.5 12 21l9-4.5"/></svg>';
 const SESSIONS_ICON_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="m7.5 9.5 3 2.5-3 2.5M12.5 14.5h4"/></svg>';
 
-function collapsedStationDock(station, sessionsSummary = null) {
+const RECENT_ICON_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5v4.5l3 2"/></svg>';
+
+function collapsedStationDock(station, sessionsSummary = null, recentSummary = null) {
   const navItems = station?.navItems || [];
   const bots = station?.bots || [];
+  const hasRecent = Boolean(recentSummary);
   const hasSessions = Boolean(sessionsSummary);
-  if (!navItems.length && !bots.length && !hasSessions) return null;
+  if (!navItems.length && !bots.length && !hasRecent && !hasSessions) return null;
   const dock = element('div', 'session-station-dock');
   dock.setAttribute('aria-label', '已收起的导航与 Bot');
   for (const item of navItems) {
@@ -2182,6 +2304,33 @@ function collapsedStationDock(station, sessionsSummary = null) {
     });
     row.append(btn, restoreBtn);
     dock.append(row);
+  }
+  if (hasRecent) {
+    const label = `展开 Recent${recentSummary.count > 0 ? `（${recentSummary.count} 个会话）` : ''}`;
+    const chip = element('button', `session-folder-chip session-nav-chip${recentSummary.active ? ' contains-active' : ''}`);
+    chip.type = 'button';
+    chip.dataset.restoreRecentSection = '';
+    chip.title = label;
+    chip.setAttribute('aria-label', label);
+    chip.innerHTML = RECENT_ICON_SVG;
+    chip.append(element('span', 'session-folder-chip-name', 'Recent'));
+    if (recentSummary.alertStatus) {
+      const dot = element('span', `presence ${recentSummary.alertStatus} session-chip-dot`);
+      dot.setAttribute('aria-hidden', 'true');
+      chip.append(dot);
+    }
+    if (recentSummary.count > 0) {
+      chip.append(element('span', 'session-collapsed-badge', recentSummary.count > 99 ? '99+' : String(recentSummary.count)));
+    }
+    const restoreMark = element('span', 'session-folder-chip-restore');
+    restoreMark.setAttribute('aria-hidden', 'true');
+    restoreMark.append(restoreSessionIcon());
+    chip.append(restoreMark);
+    chip.addEventListener('click', () => {
+      setRecentSectionMinimizedState(false, { expand: true });
+      $('#recentToggle')?.focus({ preventScroll: true });
+    });
+    dock.append(chip);
   }
   if (hasSessions) {
     const label = `展开 Sessions${sessionsSummary.count > 0 ? `（${sessionsSummary.count} 个会话）` : ''}`;
@@ -2242,21 +2391,24 @@ function collapsedStationDock(station, sessionsSummary = null) {
   return dock;
 }
 
-function minimizedThreadsDrawer(folders, threads, { folderPrefix = '', station = null, sessionsSummary = null } = {}) {
+function minimizedThreadsDrawer(folders, threads, { folderPrefix = '', station = null, recentSummary = null, sessionsSummary = null } = {}) {
   const navItems = folderPrefix ? [] : (station?.navItems || []);
   const bots = folderPrefix ? [] : (station?.bots || []);
+  const foldedRecentSection = folderPrefix ? null : recentSummary;
   const foldedSessionsSection = folderPrefix ? null : sessionsSummary;
-  const count = navItems.length + bots.length + (foldedSessionsSection ? 1 : 0) + folders.length + threads.length;
+  const count = navItems.length + bots.length + (foldedRecentSection ? 1 : 0) + (foldedSessionsSection ? 1 : 0) + folders.length + threads.length;
   const inFolder = Boolean(folderPrefix);
   const allThreads = [...threads, ...folders.flatMap((entry) => entry.items)];
   const containsActive = allThreads.some(isThreadActive)
     || navItems.some((item) => item.active)
     || bots.some((bot) => bot.active)
+    || Boolean(foldedRecentSection?.active)
     || Boolean(foldedSessionsSection?.active);
   let alertStatus = collapsedThreadsAlertStatus(allThreads);
-  if (alertStatus !== 'problem' && foldedSessionsSection?.alertStatus) {
-    if (foldedSessionsSection.alertStatus === 'problem') alertStatus = 'problem';
-    else if (foldedSessionsSection.alertStatus === 'working') alertStatus = 'working';
+  for (const summary of [foldedRecentSection, foldedSessionsSection]) {
+    if (alertStatus === 'problem') break;
+    if (summary?.alertStatus === 'problem') alertStatus = 'problem';
+    else if (summary?.alertStatus === 'working') alertStatus = 'working';
   }
   if (alertStatus !== 'problem') {
     for (const item of navItems) {
@@ -2328,7 +2480,7 @@ function minimizedThreadsDrawer(folders, threads, { folderPrefix = '', station =
       restoreAllCollapsedThreads({ folderPrefix: '' });
     });
     summary.append(chevron, restoreAll);
-    const stationNode = collapsedStationDock(station, foldedSessionsSection);
+    const stationNode = collapsedStationDock(station, foldedSessionsSection, foldedRecentSection);
     if (stationNode) body.append(stationNode);
     if (folders.length) body.append(minimizedThreadFoldersDock(folders));
     if (threads.length) body.append(minimizedThreadsDock(threads, { inFolder: false }));
@@ -2392,20 +2544,28 @@ function renderThreadList({ force = false } = {}) {
   const list = $('#threadList');
   const { visible: rawVisible, hidden, botCount } = sidebarThreadPartition();
   const visible = sortSessionsStable(rawVisible, (thread) => thread.tmux?.name || thread.name || thread.id);
+  const recentPool = sessionVisibilityPartition().visible;
+  const recentItems = selectRecentSessions(recentPool, state.recentSessions, {
+    limit: DEFAULT_RECENT_SESSIONS_LIMIT,
+    getName: (thread) => thread.tmux?.name || thread.name || thread.id,
+  });
+  const recentSig = computeRecentThreadsSignature(recentItems);
   syncSessionVisibilityButton(hidden.length);
   if ($('#sessionVisibilityDialog').open) updateSessionVisibilitySummary();
   const query = $('#sessionSearch')?.value || '';
   const searchPool = query.trim()
     ? sortSessionsStable(sessionVisibilityPartition().visible, (thread) => thread.tmux?.name || thread.name || thread.id)
     : visible;
-  const signature = computeThreadListSignature(searchPool, hidden.length, query, botCount);
+  const signature = computeThreadListSignature(searchPool, hidden.length, query, botCount, recentSig);
   if (!force && signature === threadListRenderSignature) return;
   threadListRenderSignature = signature;
   const scrollHost = $('#sidebarScroll');
   const scrollTop = scrollHost ? scrollHost.scrollTop : list.scrollTop;
   const collapsedHost = $('#collapsedSessionsHost');
+  const recentList = $('#recentSessionList');
   const scope = $('#threadDrawer') || list;
-  const focusedThread = document.activeElement?.closest?.('[data-thread-id]');
+  const focusedRecent = document.activeElement?.closest?.('[data-recent-session]')?.dataset.recentSession;
+  const focusedThread = focusedRecent ? null : document.activeElement?.closest?.('[data-thread-id]');
   const focusedThreadId = focusedThread?.dataset.threadId;
   const focusedTmuxSession = focusedThread?.dataset.tmuxSession;
   const focusedProgress = Boolean(document.activeElement?.closest?.('.thread-progress-button'));
@@ -2417,6 +2577,35 @@ function renderThreadList({ force = false } = {}) {
   const focusedCollapsedBot = document.activeElement?.closest?.('[data-open-collapsed-bot]')?.dataset.openCollapsedBot;
   const stationCollapsed = workstation?.collapsedState?.() || { signature: '', navItems: [], bots: [] };
   const searching = Boolean(query.trim());
+  const buildFoldedRecentSummary = (itemsInRecent) => {
+    if (searching || !state.recentSectionMinimized || !itemsInRecent.length) return null;
+    const rawThreads = itemsInRecent.map((entry) => entry.item);
+    return {
+      count: rawThreads.length,
+      active: rawThreads.some(isThreadActive),
+      alertStatus: collapsedThreadsAlertStatus(rawThreads),
+    };
+  };
+  const renderRecentHost = () => {
+    syncRecentSectionChrome({ count: recentItems.length, searching });
+    if (!recentList) return;
+    if (searching || !recentItems.length || state.recentSectionMinimized || state.recentSectionCollapsed) {
+      recentRenderDeferred = false;
+      recentList.replaceChildren();
+      return;
+    }
+    if (!force && recentList.matches?.(':hover') && recentList.childElementCount > 0) {
+      recentRenderDeferred = true;
+      const activeName = state.thread?.tmux?.name || '';
+      for (const row of recentList.querySelectorAll('.recent-session-row')) {
+        row.classList.toggle('active', Boolean(activeName) && row.dataset.recentSession === activeName);
+      }
+      return;
+    }
+    recentRenderDeferred = false;
+    recentList.replaceChildren(...recentItems.map(recentThreadRow));
+  };
+  renderRecentHost();
   const buildFoldedSessionsSummary = (threadsInSection) => {
     if (searching || !state.sessionsSectionMinimized) return null;
     return {
@@ -2438,9 +2627,10 @@ function renderThreadList({ force = false } = {}) {
   if (!searching && !visible.length) {
     syncSessionsSectionChrome({ count: 0, searching: false });
     list.replaceChildren(threadListEmpty(hidden.length, botCount));
+    const foldedRecent = buildFoldedRecentSummary(recentItems);
     const foldedSessions = buildFoldedSessionsSummary([]);
-    const hasDrawer = Boolean(stationCollapsed.navItems.length || stationCollapsed.bots.length || foldedSessions);
-    renderCollapsedHost(hasDrawer ? minimizedThreadsDrawer([], [], { station: stationCollapsed, sessionsSummary: foldedSessions }) : null);
+    const hasDrawer = Boolean(stationCollapsed.navItems.length || stationCollapsed.bots.length || foldedRecent || foldedSessions);
+    renderCollapsedHost(hasDrawer ? minimizedThreadsDrawer([], [], { station: stationCollapsed, recentSummary: foldedRecent, sessionsSummary: foldedSessions }) : null);
     if (scrollHost) scrollHost.scrollTop = scrollTop;
     return;
   }
@@ -2475,19 +2665,23 @@ function renderThreadList({ force = false } = {}) {
   }
   syncSessionsSectionChrome({ count: displayedThreads.length, searching });
   const drawerStation = searching ? null : stationCollapsed;
+  const foldedRecent = buildFoldedRecentSummary(recentItems);
   const foldedSessions = buildFoldedSessionsSummary(displayedThreads);
   const hasCollapsedDrawer = Boolean(
     !searching && (
       minimizedFolders.length
       || minimizedLooseThreads.length
+      || foldedRecent
       || foldedSessions
       || drawerStation?.navItems?.length
       || drawerStation?.bots?.length
     ),
   );
   list.replaceChildren(...visibleFolderNodes, ...looseThreadNodes);
-  renderCollapsedHost(hasCollapsedDrawer ? minimizedThreadsDrawer(minimizedFolders, minimizedLooseThreads, { station: drawerStation, sessionsSummary: foldedSessions }) : null);
-  if (focusedThreadId) {
+  renderCollapsedHost(hasCollapsedDrawer ? minimizedThreadsDrawer(minimizedFolders, minimizedLooseThreads, { station: drawerStation, recentSummary: foldedRecent, sessionsSummary: foldedSessions }) : null);
+  if (focusedRecent) {
+    [...scope.querySelectorAll('[data-recent-session]')].find((row) => row.dataset.recentSession === focusedRecent)?.focus({ preventScroll: true });
+  } else if (focusedThreadId) {
     [...scope.querySelectorAll('[data-thread-id]')]
       .find((row) => row.dataset.threadId === focusedThreadId && row.dataset.tmuxSession === focusedTmuxSession
         && row.classList.contains('thread-progress-button') === focusedProgress)
@@ -2516,6 +2710,20 @@ function renderThreadList({ force = false } = {}) {
   else list.scrollTop = scrollTop;
 }
 
+$('#recentToggle')?.addEventListener('click', () => setRecentSectionCollapsedState(!state.recentSectionCollapsed));
+$('#recentCollapseBtn')?.addEventListener('click', (event) => {
+  event.stopPropagation();
+  setRecentSectionMinimizedState(true);
+  const root = document.querySelector('[data-collapsed-drawer="root"]');
+  if (root?.open) root.querySelector('[data-restore-recent-section]')?.focus({ preventScroll: true });
+  else root?.querySelector('.session-collapsed-summary')?.focus({ preventScroll: true });
+});
+$('#recentSessionsSection')?.addEventListener('mouseleave', () => {
+  if (recentRenderDeferred) {
+    recentRenderDeferred = false;
+    renderThreadList({ force: true });
+  }
+});
 $('#sessionsToggle')?.addEventListener('click', () => setSessionsSectionCollapsedState(!state.sessionsSectionCollapsed));
 $('#sessionsCollapseBtn')?.addEventListener('click', (event) => {
   event.stopPropagation();
@@ -4225,6 +4433,9 @@ async function submitComposer({ explicitInterrupt = false, presetText = null } =
           listedThread.tmux.activityAt = sentAt;
           listedThread.tmux.interactionAt = sentAt;
         }
+        if (targetSessionName && typeof recordRecentSessionInteraction === 'function') {
+          recordRecentSessionInteraction(targetSessionName, Date.now(), { render: false });
+        }
         if (stillActive) state.threadRefreshUntil = workingAfterSend && !sentPendingSession
           ? Date.now() + 10_000
           : 0;
@@ -4899,6 +5110,9 @@ $('#newSessionForm').addEventListener('submit', async (event) => {
   try {
     await requestSessionCreation(payload);
     created = true;
+    if (typeof recordRecentSessionInteraction === 'function') {
+      recordRecentSessionInteraction(payload.name, Date.now(), { render: false });
+    }
     if (payload.mode === 'resume' && payload.client !== 'agy') {
       // The CLI owns its history picker; it has no thread identity until selection.
       $('#newSessionDialog').close();
@@ -5236,6 +5450,9 @@ window.addEventListener('storage', (event) => {
     SESSION_FOLDER_MINIMIZED_STORAGE_KEY,
     SESSION_MINIMIZED_STORAGE_KEY,
     SESSION_COLLAPSED_DRAWER_OPEN_STORAGE_KEY,
+    SESSION_RECENT_INTERACTIONS_STORAGE_KEY,
+    SESSION_RECENT_COLLAPSED_STORAGE_KEY,
+    SESSION_RECENT_MINIMIZED_STORAGE_KEY,
     SESSION_SECTION_COLLAPSED_STORAGE_KEY,
     SESSION_SECTION_MINIMIZED_STORAGE_KEY,
   ]);
@@ -5246,6 +5463,9 @@ window.addEventListener('storage', (event) => {
   state.minimizedSessionFolders = loadMinimizedSessionFolders(localStorage);
   state.minimizedSessions = loadMinimizedSessions(localStorage);
   state.collapsedSessionsDrawerOpen = loadCollapsedSessionsDrawerOpen(localStorage);
+  state.recentSessions = loadRecentSessions(localStorage);
+  state.recentSectionCollapsed = loadRecentSectionCollapsed(localStorage);
+  state.recentSectionMinimized = loadRecentSectionMinimized(localStorage);
   state.sessionsSectionCollapsed = loadSessionsSectionCollapsed(localStorage);
   state.sessionsSectionMinimized = loadSessionsSectionMinimized(localStorage);
   renderThreadList();

@@ -47,6 +47,10 @@ import {
   SESSION_FOLDER_PREFIXES_STORAGE_KEY,
   SESSION_MINIMIZED_STORAGE_KEY,
   SESSION_SEARCH_COLLAPSED_STORAGE_KEY,
+  DEFAULT_RECENT_SESSIONS_LIMIT,
+  SESSION_RECENT_COLLAPSED_STORAGE_KEY,
+  SESSION_RECENT_INTERACTIONS_STORAGE_KEY,
+  SESSION_RECENT_MINIMIZED_STORAGE_KEY,
   SESSION_SECTION_COLLAPSED_STORAGE_KEY,
   SESSION_SECTION_MINIMIZED_STORAGE_KEY,
   SESSION_VISIBILITY_STORAGE_KEY,
@@ -56,26 +60,35 @@ import {
   loadHiddenSessionPrefixes,
   loadMinimizedSessionFolders,
   loadMinimizedSessions,
+  loadRecentSectionCollapsed,
+  loadRecentSectionMinimized,
+  loadRecentSessions,
   loadSessionFolderPrefixes,
   loadSessionSearchCollapsed,
   loadSessionsSectionCollapsed,
   loadSessionsSectionMinimized,
   parseSessionPrefixInput,
   partitionSessionsByPrefix,
+  recordRecentSession,
+  renameRecentSession,
   saveCollapsedSessionsDrawerOpen,
   saveExpandedSessionFolders,
   saveHiddenSessionPrefixes,
   saveMinimizedSessionFolders,
   saveMinimizedSessions,
+  saveRecentSectionCollapsed,
+  saveRecentSectionMinimized,
+  saveRecentSessions,
   saveSessionFolderPrefixes,
   saveSessionSearchCollapsed,
   saveSessionsSectionCollapsed,
   saveSessionsSectionMinimized,
+  selectRecentSessions,
   setSessionFolderExpanded,
   setSessionFolderMinimized,
   setSessionMinimized,
   sortSessionsStable,
-} from './session-visibility.js?v=10';
+} from './session-visibility.js?v=11';
 import {
   SIDEBAR_HIDDEN_STORAGE_KEY,
   applySidebarHidden,
@@ -165,6 +178,9 @@ const state = {
   minimizedSessionFolders: loadMinimizedSessionFolders(localStorage),
   minimizedSessions: loadMinimizedSessions(localStorage),
   collapsedSessionsDrawerOpen: loadCollapsedSessionsDrawerOpen(localStorage),
+  recentSessions: loadRecentSessions(localStorage),
+  recentSectionCollapsed: loadRecentSectionCollapsed(localStorage),
+  recentSectionMinimized: loadRecentSectionMinimized(localStorage),
   sessionsSectionCollapsed: loadSessionsSectionCollapsed(localStorage),
   sessionsSectionMinimized: loadSessionsSectionMinimized(localStorage),
   openInFolderCollapsedDrawers: new Set(),
@@ -446,6 +462,7 @@ async function submitTerminalVoiceDraft() {
     resizeTerminalVoiceDraft();
     setTerminalVoiceState(false, '已发送到终端。');
     setConnectionMessage('文字已发送到终端');
+    recordRecentSessionInteraction(target.session);
   } catch (error) {
     if (state.connectionId === target.connectionId) {
       setTerminalVoiceState(false, `${error.message}，草稿已保留，请检查终端后再重试。`);
@@ -743,6 +760,63 @@ function setCollapsedSessionsDrawerOpen(open, folderPrefix = '') {
   state.collapsedSessionsDrawerOpen = saveCollapsedSessionsDrawerOpen(localStorage, next);
 }
 
+let recentRenderDeferred = false;
+let lastTerminalInputRecentAt = 0;
+
+function compactRecentTime(ts) {
+  const n = Number(ts);
+  if (!Number.isFinite(n) || n <= 0) return '';
+  const diffSec = Math.max(0, Math.floor((Date.now() - n) / 1000));
+  if (diffSec < 60) return '刚刚';
+  const mins = Math.floor(diffSec / 60);
+  if (mins < 60) return `${mins}m`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return `${hours}h`;
+  return `${Math.floor(hours / 24)}d`;
+}
+
+function recordRecentSessionInteraction(sessionName, at = Date.now(), { render = true } = {}) {
+  if (!sessionName) return;
+  state.recentSessions = saveRecentSessions(localStorage, recordRecentSession(state.recentSessions, sessionName, at));
+  if (render) renderSessions({ force: true });
+}
+
+function setRecentSectionCollapsedState(collapsed) {
+  const next = Boolean(collapsed);
+  if (state.recentSectionCollapsed === next) return;
+  state.recentSectionCollapsed = saveRecentSectionCollapsed(localStorage, next);
+  renderSessions({ force: true });
+}
+
+function setRecentSectionMinimizedState(minimized, { expand = false } = {}) {
+  const next = Boolean(minimized);
+  const changed = state.recentSectionMinimized !== next;
+  state.recentSectionMinimized = saveRecentSectionMinimized(localStorage, next);
+  if (expand && !next && state.recentSectionCollapsed) {
+    state.recentSectionCollapsed = saveRecentSectionCollapsed(localStorage, false);
+  }
+  if (changed || (expand && !next)) renderSessions({ force: true });
+}
+
+function syncRecentSectionChrome({ count = 0, searching = false } = {}) {
+  const section = $('#recentSessionsSection');
+  const toggle = $('#recentToggle');
+  const badge = $('#recentCountBadge');
+  const list = $('#recentSessionList');
+  if (badge) {
+    badge.hidden = count <= 0;
+    badge.textContent = count > 99 ? '99+' : (count > 0 ? String(count) : '');
+  }
+  const hiddenSection = searching || count <= 0 || state.recentSectionMinimized;
+  if (section) section.hidden = hiddenSection;
+  const expanded = !state.recentSectionCollapsed;
+  if (toggle) {
+    toggle.setAttribute('aria-expanded', String(expanded));
+    toggle.title = expanded ? '收起 Recent 列表' : '展开 Recent 列表';
+  }
+  if (list) list.hidden = hiddenSection || !expanded;
+}
+
 function setSessionsSectionCollapsedState(collapsed) {
   const next = Boolean(collapsed);
   if (state.sessionsSectionCollapsed === next) return;
@@ -805,6 +879,9 @@ function restoreAllCollapsedItems({ folderPrefix = '' } = {}) {
     localStorage,
     state.minimizedSessions.filter((name) => !looseToRestore.has(name)),
   );
+  if (state.recentSectionMinimized) {
+    state.recentSectionMinimized = saveRecentSectionMinimized(localStorage, false);
+  }
   if (state.sessionsSectionMinimized) {
     state.sessionsSectionMinimized = saveSessionsSectionMinimized(localStorage, false);
   }
@@ -870,7 +947,19 @@ function collapsedDrawerAlertStatus(sessions) {
 
 const RESTORE_ICON_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5m0 0-5 5m5-5 5 5"/></svg>';
 const FOLDED_ICON_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 3 7.5 12 12l9-4.5L12 3Z"/><path d="m3 12 9 4.5 9-4.5M3 16.5 12 21l9-4.5"/></svg>';
+const RECENT_ICON_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5v4.5l3 2"/></svg>';
 const SESSIONS_ICON_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="m7.5 9.5 3 2.5-3 2.5M12.5 14.5h4"/></svg>';
+
+function recentSessionRowHtml(entry) {
+  const session = entry.item;
+  const status = resolveSessionStatus(session);
+  const statusLabel = sessionExecutionLabel(session);
+  const timeText = compactRecentTime(entry.at);
+  const active = session.name === state.active;
+  const titleParts = [session.name, statusLabel, timeText].filter(Boolean);
+  const title = titleParts.join(' · ');
+  return `<button type="button" class="recent-session-row${active ? ' active' : ''}" data-session="${escapeHtml(session.name)}" data-recent-session="${escapeHtml(session.name)}" data-status="${escapeHtml(status)}" title="${escapeHtml(title)}" aria-label="${escapeHtml(title)}"><span class="presence ${status}" aria-hidden="true"></span><span class="recent-session-name">${escapeHtml(session.name)}</span>${timeText ? `<span class="recent-session-time">${escapeHtml(timeText)}</span>` : ''}</button>`;
+}
 
 function minimizedSessionsDockHtml(sessions, { inFolder = false } = {}) {
   if (!sessions.length) return '';
@@ -925,11 +1014,12 @@ function minimizedSessionFoldersDockHtml(folders) {
   return `<div class="session-folder-dock" aria-label="已收起的会话文件夹">${items}</div>`;
 }
 
-function collapsedStationDockHtml(station, sessionsSummary = null) {
+function collapsedStationDockHtml(station, sessionsSummary = null, recentSummary = null) {
   const navItems = station?.navItems || [];
   const bots = station?.bots || [];
+  const hasRecent = Boolean(recentSummary);
   const hasSessions = Boolean(sessionsSummary);
-  if (!navItems.length && !bots.length && !hasSessions) return '';
+  if (!navItems.length && !bots.length && !hasRecent && !hasSessions) return '';
   const parts = [];
   for (const item of navItems) {
     const countHtml = item.count > 0
@@ -946,6 +1036,13 @@ function collapsedStationDockHtml(station, sessionsSummary = null) {
       <button type="button" class="session-item-chip session-nav-chip${item.active ? ' active' : ''}" data-open-collapsed-nav="${escapeHtml(item.key)}" title="${escapeHtml(openLabel)}" aria-label="${escapeHtml(openLabel)}">${item.icon}<span class="session-item-chip-name">${escapeHtml(item.label)}</span>${countHtml}</button>
       <button type="button" class="session-collapsed-restore" data-restore-collapsed-nav="${escapeHtml(item.key)}" title="恢复到顶部导航" aria-label="${escapeHtml(restoreLabel)}">${RESTORE_ICON_SVG}</button>
     </div>`);
+  }
+  if (hasRecent) {
+    const countHtml = recentSummary.count > 0
+      ? `<span class="session-collapsed-badge">${recentSummary.count > 99 ? '99+' : recentSummary.count}</span>`
+      : '';
+    const label = `展开 Recent${recentSummary.count > 0 ? `（${recentSummary.count} 个会话）` : ''}`;
+    parts.push(`<button type="button" class="session-folder-chip session-nav-chip${recentSummary.active ? ' contains-active' : ''}" data-restore-recent-section title="${escapeHtml(label)}" aria-label="${escapeHtml(label)}">${RECENT_ICON_SVG}<span class="session-folder-chip-name">Recent</span>${recentSummary.alertStatus ? `<span class="presence ${recentSummary.alertStatus} session-chip-dot" aria-hidden="true"></span>` : ''}${countHtml}<span class="session-folder-chip-restore" aria-hidden="true">${RESTORE_ICON_SVG}</span></button>`);
   }
   if (hasSessions) {
     const countHtml = sessionsSummary.count > 0
@@ -967,11 +1064,12 @@ function collapsedStationDockHtml(station, sessionsSummary = null) {
   return `<div class="session-station-dock" aria-label="已收起的导航与 Bot">${parts.join('')}</div>`;
 }
 
-function minimizedSessionsDrawerHtml(folders, sessions, { folderPrefix = '', station = null, sessionsSummary = null } = {}) {
+function minimizedSessionsDrawerHtml(folders, sessions, { folderPrefix = '', station = null, recentSummary = null, sessionsSummary = null } = {}) {
   const navItems = folderPrefix ? [] : (station?.navItems || []);
   const bots = folderPrefix ? [] : (station?.bots || []);
+  const foldedRecentSection = folderPrefix ? null : recentSummary;
   const foldedSessionsSection = folderPrefix ? null : sessionsSummary;
-  const count = navItems.length + bots.length + (foldedSessionsSection ? 1 : 0) + folders.length + sessions.length;
+  const count = navItems.length + bots.length + (foldedRecentSection ? 1 : 0) + (foldedSessionsSection ? 1 : 0) + folders.length + sessions.length;
   if (!count) return '';
   const inFolder = Boolean(folderPrefix);
   const open = inFolder ? state.openInFolderCollapsedDrawers.has(folderPrefix) : state.collapsedSessionsDrawerOpen;
@@ -979,11 +1077,13 @@ function minimizedSessionsDrawerHtml(folders, sessions, { folderPrefix = '', sta
   const containsActive = allSessions.some((session) => session.name === state.active)
     || navItems.some((item) => item.active)
     || bots.some((bot) => bot.active)
+    || Boolean(foldedRecentSection?.active)
     || Boolean(foldedSessionsSection?.active);
   let alertStatus = collapsedDrawerAlertStatus(allSessions);
-  if (alertStatus !== 'problem' && foldedSessionsSection?.alertStatus) {
-    if (foldedSessionsSection.alertStatus === 'problem') alertStatus = 'problem';
-    else if (foldedSessionsSection.alertStatus === 'working') alertStatus = 'working';
+  for (const summary of [foldedRecentSection, foldedSessionsSection]) {
+    if (alertStatus === 'problem') break;
+    if (summary?.alertStatus === 'problem') alertStatus = 'problem';
+    else if (summary?.alertStatus === 'working') alertStatus = 'working';
   }
   if (alertStatus !== 'problem') {
     for (const item of navItems) {
@@ -1024,7 +1124,7 @@ function minimizedSessionsDrawerHtml(folders, sessions, { folderPrefix = '', sta
         <span class="station-chevron session-collapsed-chevron" aria-hidden="true"></span>
         <button type="button" class="session-collapsed-restore-all is-icon"${restoreAllAttr} title="全部展开" aria-label="全部展开 Folded 项">${RESTORE_ICON_SVG}</button>
       </summary>
-      <div class="session-collapsed-body">${collapsedStationDockHtml(station, foldedSessionsSection)}${minimizedSessionFoldersDockHtml(folders)}${minimizedSessionsDockHtml(sessions, { inFolder: false })}<button type="button" class="session-collapsed-footer-restore"${restoreAllAttr} title="全部展开回上方">全部展开</button></div>
+      <div class="session-collapsed-body">${collapsedStationDockHtml(station, foldedSessionsSection, foldedRecentSection)}${minimizedSessionFoldersDockHtml(folders)}${minimizedSessionsDockHtml(sessions, { inFolder: false })}<button type="button" class="session-collapsed-footer-restore"${restoreAllAttr} title="全部展开回上方">全部展开</button></div>
     </details>`;
 }
 
@@ -1038,6 +1138,14 @@ function bindSessionListDelegates(container) {
   delegatedSessionContainers.add(container);
   container.addEventListener('click', (event) => {
     const scope = $('#sidebar') || container;
+    const restoreRecentSectionBtn = event.target.closest?.('[data-restore-recent-section]');
+    if (restoreRecentSectionBtn && container.contains(restoreRecentSectionBtn)) {
+      event.preventDefault();
+      event.stopPropagation();
+      setRecentSectionMinimizedState(false, { expand: true });
+      $('#recentToggle')?.focus({ preventScroll: true });
+      return;
+    }
     const restoreSessionsSectionBtn = event.target.closest?.('[data-restore-sessions-section]');
     if (restoreSessionsSectionBtn && container.contains(restoreSessionsSectionBtn)) {
       event.preventDefault();
@@ -1155,6 +1263,14 @@ function bindSessionListDelegates(container) {
       if (rename.dataset.renameSession) renameSession(rename.dataset.renameSession);
       return;
     }
+    const recentRow = event.target.closest?.('[data-recent-session]');
+    if (recentRow && container.contains(recentRow)) {
+      event.preventDefault();
+      if (recentRow.dataset.recentSession) {
+        switchToSession(recentRow.dataset.recentSession, { forceReconnect: true });
+      }
+      return;
+    }
     const row = event.target.closest?.('.session-row');
     if (row && container.contains(row)) {
       event.preventDefault();
@@ -1206,6 +1322,13 @@ function renderSessions({ force = false } = {}) {
   // 变。侧栏显示的相对时间是分桶的, 多数帧渲染结果完全一样 —— 没变就别重建 DOM,
   // 那是和 xterm 抢主线程、让打字发涩的原因。
   const { visible: rawVisible, hidden, botCount, botKey } = sidebarSessionPartition();
+  const recentPool = sessionVisibilityPartition().visible;
+  const recentItems = selectRecentSessions(recentPool, state.recentSessions, {
+    limit: DEFAULT_RECENT_SESSIONS_LIMIT,
+  });
+  const recentSig = recentItems
+    .map((entry) => `${entry.name}:${resolveSessionStatus(entry.item)}:${compactRecentTime(entry.at)}:${entry.name === state.active ? 1 : 0}`)
+    .join(',');
   const stationCollapsed = workstation?.collapsedState?.() || { signature: '', navItems: [], bots: [] };
   const signature = sessionsRenderSignature(state.sessions, {
     status: session => `${resolveSessionStatus(session)}:${sessionExecutionLabel(session)}`,
@@ -1218,6 +1341,9 @@ function renderSessions({ force = false } = {}) {
       state.minimizedSessionFolders.join(','),
       state.minimizedSessions.join(','),
       state.collapsedSessionsDrawerOpen ? '1' : '0',
+      state.recentSectionCollapsed ? '1' : '0',
+      state.recentSectionMinimized ? '1' : '0',
+      recentSig,
       state.sessionsSectionCollapsed ? '1' : '0',
       state.sessionsSectionMinimized ? '1' : '0',
       [...state.openInFolderCollapsedDrawers].sort().join(','),
@@ -1230,8 +1356,10 @@ function renderSessions({ force = false } = {}) {
   const scrollHost = $('#sidebarScroll');
   const scrollTop = scrollHost ? scrollHost.scrollTop : list.scrollTop;
   const collapsedHost = $('#collapsedSessionsHost');
+  const recentList = $('#recentSessionList');
   const scope = $('#sidebar') || list;
-  const focusedSession = document.activeElement?.closest?.('[data-session]')?.dataset.session;
+  const focusedRecent = document.activeElement?.closest?.('[data-recent-session]')?.dataset.recentSession;
+  const focusedSession = focusedRecent ? '' : document.activeElement?.closest?.('[data-session]')?.dataset.session;
   const focusedMinimizeSession = document.activeElement?.closest?.('[data-minimize-session]')?.dataset.minimizeSession;
   const focusedSessionChip = document.activeElement?.closest?.('[data-restore-session]')?.dataset.restoreSession;
   const focusedFolder = document.activeElement?.closest?.('[data-session-folder]')?.dataset.sessionFolder;
@@ -1254,6 +1382,35 @@ function renderSessions({ force = false } = {}) {
   if ($('#sessionVisibilityDialog').open) updateSessionVisibilitySummary();
   const query = $('#sessionSearch')?.value || '';
   const searching = Boolean(query.trim());
+  const buildFoldedRecentSummary = (itemsInRecent) => {
+    if (searching || !state.recentSectionMinimized || !itemsInRecent.length) return null;
+    const rawItems = itemsInRecent.map((entry) => entry.item);
+    return {
+      count: rawItems.length,
+      active: rawItems.some((item) => item.name === state.active),
+      alertStatus: collapsedDrawerAlertStatus(rawItems),
+    };
+  };
+  const renderRecentHost = () => {
+    syncRecentSectionChrome({ count: recentItems.length, searching });
+    if (!recentList) return;
+    if (searching || !recentItems.length || state.recentSectionMinimized || state.recentSectionCollapsed) {
+      recentRenderDeferred = false;
+      recentList.replaceChildren();
+      return;
+    }
+    if (!force && recentList.matches?.(':hover') && recentList.childElementCount > 0) {
+      recentRenderDeferred = true;
+      for (const row of recentList.querySelectorAll('.recent-session-row')) {
+        row.classList.toggle('active', row.dataset.recentSession === state.active);
+      }
+      return;
+    }
+    recentRenderDeferred = false;
+    recentList.innerHTML = recentItems.map(recentSessionRowHtml).join('');
+    bindSessionListDelegates(recentList);
+  };
+  renderRecentHost();
   const buildFoldedSessionsSummary = (sessionsInSection) => {
     if (searching || !state.sessionsSectionMinimized) return null;
     return {
@@ -1267,6 +1424,7 @@ function renderSessions({ force = false } = {}) {
     list.replaceChildren(sessionListEmpty(hidden.length, botCount));
     renderCollapsedHost(minimizedSessionsDrawerHtml([], [], {
       station: stationCollapsed,
+      recentSummary: buildFoldedRecentSummary(recentItems),
       sessionsSummary: buildFoldedSessionsSummary([]),
     }));
     if (scrollHost) scrollHost.scrollTop = scrollTop;
@@ -1310,9 +1468,12 @@ function renderSessions({ force = false } = {}) {
   bindSessionListDelegates(list);
   renderCollapsedHost(searching ? '' : minimizedSessionsDrawerHtml(minimizedFolders, minimizedLooseSessions, {
     station: stationCollapsed,
+    recentSummary: buildFoldedRecentSummary(recentItems),
     sessionsSummary: buildFoldedSessionsSummary(displayedSessions),
   }));
-  if (focusedSession) {
+  if (focusedRecent) {
+    [...scope.querySelectorAll('[data-recent-session]')].find((row) => row.dataset.recentSession === focusedRecent)?.focus({ preventScroll: true });
+  } else if (focusedSession) {
     [...scope.querySelectorAll('[data-session]')].find((row) => row.dataset.session === focusedSession)?.focus({ preventScroll: true });
   } else if (focusedMinimizeSession) {
     [...scope.querySelectorAll('[data-minimize-session]')]
@@ -1338,6 +1499,20 @@ function renderSessions({ force = false } = {}) {
   else list.scrollTop = scrollTop;
 }
 
+$('#recentToggle')?.addEventListener('click', () => setRecentSectionCollapsedState(!state.recentSectionCollapsed));
+$('#recentCollapseBtn')?.addEventListener('click', (event) => {
+  event.stopPropagation();
+  setRecentSectionMinimizedState(true);
+  const root = document.querySelector('[data-collapsed-drawer="root"]');
+  if (root?.open) root.querySelector('[data-restore-recent-section]')?.focus({ preventScroll: true });
+  else root?.querySelector('.session-collapsed-summary')?.focus({ preventScroll: true });
+});
+$('#recentSessionsSection')?.addEventListener('mouseleave', () => {
+  if (recentRenderDeferred) {
+    recentRenderDeferred = false;
+    renderSessions({ force: true });
+  }
+});
 $('#sessionsToggle')?.addEventListener('click', () => setSessionsSectionCollapsedState(!state.sessionsSectionCollapsed));
 $('#sessionsCollapseBtn')?.addEventListener('click', (event) => {
   event.stopPropagation();
@@ -1868,6 +2043,7 @@ let switchSessionSeq = 0;
 
 function switchToSession(sessionName, { forceReconnect = false } = {}) {
   if (!sessionName) return false;
+  recordRecentSessionInteraction(sessionName, Date.now(), { render: false });
   const seq = ++switchSessionSeq;
   const finish = () => {
     if (seq !== switchSessionSeq) return;
@@ -2193,6 +2369,11 @@ function ensureTerminal() {
       state.socket.send(JSON.stringify({ type: 'input', data }));
       state.resetTerminalScroll?.();
       if (state.handoffTerminalInput && endsTerminalHandoff(data)) endTerminalHandoff();
+      const now = Date.now();
+      if (state.active && now - lastTerminalInputRecentAt >= 15_000) {
+        lastTerminalInputRecentAt = now;
+        recordRecentSessionInteraction(state.active, now, { render: false });
+      }
     }
   });
   // Touch browsers have no dependable shortcut or native selection bubble for xterm's
@@ -2242,7 +2423,11 @@ function fitTerminalView({ suppressResize = false } = {}) {
   if (!suppressResize) state.terminalResizeGate?.send(terminal.cols, terminal.rows);
 }
 
-function markActiveSession(session) {
+function markActiveSession(session, { record = false } = {}) {
+  if (record && session) {
+    recordRecentSessionInteraction(session, Date.now(), { render: false });
+    renderSessions();
+  }
   const scope = $('#sidebar') || $('#sessionList');
   for (const row of scope.querySelectorAll('[data-session]')) {
     row.classList.toggle('active', row.dataset.session === session);
@@ -2297,7 +2482,7 @@ async function connect(session, { recovery = false, recoveryAttempt = 0 } = {}) 
   state.active = session;
   syncTerminalSessionLocation(session);
   terminalTurnImages.sync();
-  markActiveSession(session);
+  markActiveSession(session, { record: !recovery });
   syncAgentOutputCopyButtons();
   $('#emptyState').hidden = true;
   $('#terminalView').hidden = false;
@@ -2584,6 +2769,7 @@ async function renameSession(currentName) {
     await api(`/api/sessions/${encodeURIComponent(currentName)}`, {
       method: 'PATCH', body: JSON.stringify({ name: newName }),
     });
+    state.recentSessions = saveRecentSessions(localStorage, renameRecentSession(state.recentSessions, currentName, newName));
     if (state.active === currentName) {
       state.active = newName;
       syncTerminalSessionLocation(newName);
@@ -3119,6 +3305,9 @@ window.addEventListener('storage', (event) => {
     SESSION_FOLDER_MINIMIZED_STORAGE_KEY,
     SESSION_MINIMIZED_STORAGE_KEY,
     SESSION_COLLAPSED_DRAWER_OPEN_STORAGE_KEY,
+    SESSION_RECENT_INTERACTIONS_STORAGE_KEY,
+    SESSION_RECENT_COLLAPSED_STORAGE_KEY,
+    SESSION_RECENT_MINIMIZED_STORAGE_KEY,
     SESSION_SECTION_COLLAPSED_STORAGE_KEY,
     SESSION_SECTION_MINIMIZED_STORAGE_KEY,
   ]);
@@ -3129,6 +3318,9 @@ window.addEventListener('storage', (event) => {
   state.minimizedSessionFolders = loadMinimizedSessionFolders(localStorage);
   state.minimizedSessions = loadMinimizedSessions(localStorage);
   state.collapsedSessionsDrawerOpen = loadCollapsedSessionsDrawerOpen(localStorage);
+  state.recentSessions = loadRecentSessions(localStorage);
+  state.recentSectionCollapsed = loadRecentSectionCollapsed(localStorage);
+  state.recentSectionMinimized = loadRecentSectionMinimized(localStorage);
   state.sessionsSectionCollapsed = loadSessionsSectionCollapsed(localStorage);
   state.sessionsSectionMinimized = loadSessionsSectionMinimized(localStorage);
   renderSessions();

@@ -124,11 +124,13 @@ a.mode-switch-item:hover { color: var(--ink); background: var(--selected); }
 
 .station-nav { flex: none; padding: 0; margin: 0; border-bottom: 0; color: var(--ink); }
 .station-nav.is-empty { display: none; }
-.station-sessions-section { flex: none; color: var(--ink); }
-.station-nav[hidden], .station-group[hidden], .station-nav-section[hidden], .station-nav-row[hidden], .station-preview-list[hidden], .station-bots-section[hidden], .station-bots[hidden], .station-sessions-section[hidden], .station-collapsed-dock[hidden], .station-panel[hidden] { display: none; }
+.station-sessions-section,
+.station-recent-section { flex: none; color: var(--ink); }
+.station-nav[hidden], .station-group[hidden], .station-nav-section[hidden], .station-nav-row[hidden], .station-preview-list[hidden], .station-bots-section[hidden], .station-bots[hidden], .station-recent-section[hidden], .recent-session-list[hidden], .station-sessions-section[hidden], .station-collapsed-dock[hidden], .station-panel[hidden] { display: none; }
 .station-nav button, .station-section-head button, .station-panel button { font: inherit; color: inherit; cursor: pointer; }
 .station-nav button, .station-section-head button { background: transparent; border: 0; border-radius: 6px; text-align: left; }
 .station-nav .station-entry,
+.station-recent-section .station-entry,
 .station-sessions-section .station-entry,
 .session-collapsed-drawer.is-top-section > summary.station-entry {
   display: flex; align-items: center; gap: 8px; width: 100%; min-height: 30px;
@@ -312,7 +314,45 @@ a.mode-switch-item:hover { color: var(--ink); background: var(--selected); }
   .station-nav .station-preview-row { min-height: 34px; }
   .station-preview-group > summary.station-preview-group-summary { min-height: 32px; }
   .station-nav .station-bots-add { min-height: 34px; font-size: 12.5px; }
+  .recent-session-row { min-height: 36px; font-size: 12.5px; }
 }
+.recent-session-list {
+  margin: 1px 0 4px 15px; padding: 2px 0 2px 7px;
+  border-left: 1px solid var(--line);
+  display: flex; flex-direction: column; gap: 1px;
+}
+.recent-session-row {
+  display: flex; align-items: center; gap: 7px; width: 100%; min-height: 28px;
+  padding: 2px 7px; border: 0; border-radius: 6px; background: transparent;
+  color: var(--muted); font: inherit; font-size: 12px; line-height: 17px; font-weight: 500;
+  text-align: left; cursor: pointer; transition: background 120ms ease, color 120ms ease;
+}
+.recent-session-row:hover { background: var(--selected); color: var(--ink); }
+.recent-session-row.active { background: var(--selected); color: var(--ink); font-weight: 600; }
+.recent-session-row:disabled { cursor: wait; opacity: .55; }
+.recent-session-row .presence { flex: none; width: 6px; height: 6px; }
+.recent-session-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.recent-session-time { flex: none; font-size: 10px; line-height: 14px; color: var(--subtle); font-variant-numeric: tabular-nums; }
+.recent-session-row[data-status="working"] .recent-session-name,
+.recent-session-row[data-status="background"] .recent-session-name { color: #e2ba67; }
+.recent-session-row[data-status="problem"] .recent-session-name,
+.recent-session-row[data-status="intervention"] .recent-session-name { color: #ff8580; }
+:root[data-theme="light"] .recent-session-row[data-status="working"] .recent-session-name,
+:root[data-theme="light"] .recent-session-row[data-status="background"] .recent-session-name,
+:root[data-theme-mode="light"] .recent-session-row[data-status="working"] .recent-session-name,
+:root[data-theme-mode="light"] .recent-session-row[data-status="background"] .recent-session-name,
+:root[data-terminal-theme="mac"] .recent-session-row[data-status="working"] .recent-session-name,
+:root[data-terminal-theme="mac"] .recent-session-row[data-status="background"] .recent-session-name { color: #9a6700; }
+:root[data-theme="light"] .recent-session-row[data-status="problem"] .recent-session-name,
+:root[data-theme="light"] .recent-session-row[data-status="intervention"] .recent-session-name,
+:root[data-theme-mode="light"] .recent-session-row[data-status="problem"] .recent-session-name,
+:root[data-theme-mode="light"] .recent-session-row[data-status="intervention"] .recent-session-name,
+:root[data-terminal-theme="mac"] .recent-session-row[data-status="problem"] .recent-session-name,
+:root[data-terminal-theme="mac"] .recent-session-row[data-status="intervention"] .recent-session-name { color: #b42318; }
+:root[data-theme-palette="custom"] .recent-session-row[data-status="working"] .recent-session-name,
+:root[data-theme-palette="custom"] .recent-session-row[data-status="background"] .recent-session-name { color: var(--r-yellow, var(--t-yellow, #e2ba67)); }
+:root[data-theme-palette="custom"] .recent-session-row[data-status="problem"] .recent-session-name,
+:root[data-theme-palette="custom"] .recent-session-row[data-status="intervention"] .recent-session-name { color: var(--danger, var(--t-red, #ff8580)); }
 .station-chevron { display: grid; width: 16px; height: 16px; place-items: center; }
 .station-chevron::after, .station-setting::after {
   content: ""; display: block; width: 6px; height: 6px; border: solid currentColor; border-width: 1.5px 1.5px 0 0;
@@ -429,7 +469,7 @@ a.mode-switch-item:hover { color: var(--ink); background: var(--selected); }
 .station-panel .ws-automations form.always-on-card { border: 0; padding: 0; background: transparent; }
 @media (max-width: 760px) {
   .station-panel { padding: max(14px, env(safe-area-inset-top)) 15px max(24px, env(safe-area-inset-bottom)); }
-  .station-nav .station-entry, .station-sessions-section .station-entry, .session-collapsed-drawer.is-top-section > summary.station-entry, .station-panel button, .station-panel a, .station-nav .station-bot, .station-nav .station-child { min-height: 44px; }
+  .station-nav .station-entry, .station-recent-section .station-entry, .station-sessions-section .station-entry, .session-collapsed-drawer.is-top-section > summary.station-entry, .station-panel button, .station-panel a, .station-nav .station-bot, .station-nav .station-child { min-height: 44px; }
   .station-nav .station-plus, .station-nav .station-twist { width: 44px; min-height: 44px; }
   .station-nav .station-collapse-btn, .station-section-head .station-collapse-btn { width: 34px; min-height: 36px; }
   .station-bot-row { margin-inline-start: 11px; }

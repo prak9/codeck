@@ -30,7 +30,7 @@
   <link rel="stylesheet" href="/session-progress.css?v=2">
   <link rel="stylesheet" href="/workfiles.css?v=2">
   <link rel="stylesheet" href="/always-on-panel.css?v=2">
-  <link rel="stylesheet" href="/workstation.css?v=41">
+  <link rel="stylesheet" href="/workstation.css?v=42">
 </head>
 <body>
   <a class="skip-link" href="#workspace">跳到工作区</a>
@@ -91,6 +91,13 @@
             </div>
           </details>
         </nav>
+        <section id="recentSessionsSection" class="station-recent-section" aria-label="Recent" hidden>
+          <div class="station-section-head">
+            <button id="recentToggle" class="station-entry station-top-entry" type="button" aria-controls="recentSessionList" aria-expanded="true"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5v4.5l3 2"/></svg>Recent<span id="recentCountBadge" class="station-badge station-badge-muted" hidden></span><span class="station-chevron" aria-hidden="true"></span></button>
+            <button id="recentCollapseBtn" class="station-collapse-btn" type="button" data-minimize-recent-section aria-label="收起 Recent" title="收起 Recent">−</button>
+          </div>
+          <div class="recent-session-list" id="recentSessionList" aria-live="polite" aria-label="最近交互的会话"></div>
+        </section>
         <section id="sessionsSection" class="station-sessions-section" aria-label="Sessions">
           <div class="station-section-head">
             <button id="sessionsToggle" class="station-entry station-top-entry" type="button" aria-controls="sessionList" aria-expanded="true"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="m7.5 9.5 3 2.5-3 2.5M12.5 14.5h4"/></svg>Sessions<span id="sessionsCountBadge" class="station-badge station-badge-muted" hidden></span><span class="station-chevron" aria-hidden="true"></span></button>
@@ -383,6 +390,6 @@
   <script src="/vendor/web-links/addon-web-links.js"></script>
   <script src="/vendor/search/addon-search.js"></script>
   <script src="/vendor/unicode11/addon-unicode11.js"></script>
-    <script type="module" src="/app.js?v=266"></script>
+    <script type="module" src="/app.js?v=267"></script>
 </body>
 </html>
