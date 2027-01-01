@@ -41,6 +41,7 @@ import { sessionsRenderSignature } from './session-render.js?v=3';
 import { endsTerminalHandoff, terminalComposerKeyAction, terminalDraftForHandoff, terminalDraftForSend } from './terminal-compose.js?v=7';
 import { hideSharedCodexBackgroundFooter } from './terminal-output.js?v=1';
 import {
+  SESSION_COLLAPSED_DRAWER_OPEN_STORAGE_KEY,
   SESSION_FOLDER_EXPANSION_STORAGE_KEY,
   SESSION_FOLDER_MINIMIZED_STORAGE_KEY,
   SESSION_FOLDER_PREFIXES_STORAGE_KEY,
@@ -48,6 +49,7 @@ import {
   SESSION_SEARCH_COLLAPSED_STORAGE_KEY,
   SESSION_VISIBILITY_STORAGE_KEY,
   groupSessionsByPrefix,
+  loadCollapsedSessionsDrawerOpen,
   loadExpandedSessionFolders,
   loadHiddenSessionPrefixes,
   loadMinimizedSessionFolders,
@@ -56,6 +58,7 @@ import {
   loadSessionSearchCollapsed,
   parseSessionPrefixInput,
   partitionSessionsByPrefix,
+  saveCollapsedSessionsDrawerOpen,
   saveExpandedSessionFolders,
   saveHiddenSessionPrefixes,
   saveMinimizedSessionFolders,
@@ -66,7 +69,7 @@ import {
   setSessionFolderMinimized,
   setSessionMinimized,
   sortSessionsStable,
-} from './session-visibility.js?v=8';
+} from './session-visibility.js?v=9';
 import {
   SIDEBAR_HIDDEN_STORAGE_KEY,
   applySidebarHidden,
@@ -155,6 +158,8 @@ const state = {
   expandedSessionFolders: loadExpandedSessionFolders(localStorage),
   minimizedSessionFolders: loadMinimizedSessionFolders(localStorage),
   minimizedSessions: loadMinimizedSessions(localStorage),
+  collapsedSessionsDrawerOpen: loadCollapsedSessionsDrawerOpen(localStorage),
+  openInFolderCollapsedDrawers: new Set(),
   sessionSearchCollapsed: loadSessionSearchCollapsed(localStorage),
   sidebarHidden: loadSidebarHidden(localStorage),
   progressBannerPinnedKey: '',
@@ -718,6 +723,47 @@ function setSessionMinimizedState(sessionName, minimized) {
   renderSessions({ force: true });
 }
 
+function setCollapsedSessionsDrawerOpen(open, folderPrefix = '') {
+  const next = Boolean(open);
+  if (folderPrefix) {
+    if (state.openInFolderCollapsedDrawers.has(folderPrefix) === next) return;
+    if (next) state.openInFolderCollapsedDrawers.add(folderPrefix);
+    else state.openInFolderCollapsedDrawers.delete(folderPrefix);
+    return;
+  }
+  if (state.collapsedSessionsDrawerOpen === next) return;
+  state.collapsedSessionsDrawerOpen = saveCollapsedSessionsDrawerOpen(localStorage, next);
+}
+
+function restoreAllCollapsedItems({ folderPrefix = '' } = {}) {
+  const { visible: rawVisible } = sidebarSessionPartition();
+  const visible = sortSessionsStable(rawVisible);
+  const entries = groupSessionsByPrefix(visible, state.folderSessionPrefixes);
+  if (folderPrefix) {
+    const folder = entries.find((entry) => entry.type === 'folder' && entry.prefix === folderPrefix);
+    if (!folder) return;
+    const namesToRestore = new Set(folder.items.map((item) => item.name));
+    state.minimizedSessions = saveMinimizedSessions(
+      localStorage,
+      state.minimizedSessions.filter((name) => !namesToRestore.has(name)),
+    );
+    state.openInFolderCollapsedDrawers.delete(folderPrefix);
+    renderSessions({ force: true });
+    return;
+  }
+  const foldersToRestore = new Set(entries.filter((entry) => entry.type === 'folder').map((entry) => entry.prefix));
+  const looseToRestore = new Set(entries.filter((entry) => entry.type === 'session').map((entry) => entry.item.name));
+  state.minimizedSessionFolders = saveMinimizedSessionFolders(
+    localStorage,
+    state.minimizedSessionFolders.filter((prefix) => !foldersToRestore.has(prefix)),
+  );
+  state.minimizedSessions = saveMinimizedSessions(
+    localStorage,
+    state.minimizedSessions.filter((name) => !looseToRestore.has(name)),
+  );
+  renderSessions({ force: true });
+}
+
 function sessionListEmpty(hiddenCount, botCount = 0) {
   const empty = document.createElement('div');
   empty.className = 'list-empty';
@@ -764,16 +810,32 @@ function sessionExecutionLabel(session) {
   return executionLabel(sessionExecutionState(session));
 }
 
+function collapsedDrawerAlertStatus(sessions) {
+  let hasWorking = false;
+  for (const session of sessions) {
+    const status = resolveSessionStatus(session);
+    if (status === 'problem' || status === 'intervention') return 'problem';
+    if (status === 'working' || status === 'background') hasWorking = true;
+  }
+  return hasWorking ? 'working' : '';
+}
+
+const RESTORE_ICON_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5m0 0-5 5m5-5 5 5"/></svg>';
+
 function minimizedSessionsDockHtml(sessions, { inFolder = false } = {}) {
   if (!sessions.length) return '';
-  const chips = sessions.map((session) => {
+  const items = sessions.map((session) => {
     const status = resolveSessionStatus(session);
     const statusText = sessionExecutionLabel(session);
     const active = session.name === state.active;
-    const label = `展开 ${session.name}（${statusText}）`;
-    return `<button type="button" class="session-item-chip${active ? ' active' : ''}" data-restore-session="${escapeHtml(session.name)}" title="${escapeHtml(label)}" aria-label="${escapeHtml(label)}"><span class="presence ${status} session-chip-dot" aria-hidden="true"></span><span class="session-item-chip-name">${escapeHtml(session.name)}</span></button>`;
+    const switchLabel = `切换到 ${session.name}（${statusText}）`;
+    const restoreLabel = `将 ${session.name} 恢复到主列表`;
+    return `<div class="session-collapsed-item">
+      <button type="button" class="session-item-chip${active ? ' active' : ''}" data-session="${escapeHtml(session.name)}" data-switch-collapsed-session="${escapeHtml(session.name)}" data-status="${escapeHtml(status)}" title="${escapeHtml(switchLabel)}" aria-label="${escapeHtml(switchLabel)}"><span class="presence ${status} session-chip-dot" aria-hidden="true"></span><span class="session-item-chip-name">${escapeHtml(session.name)}</span></button>
+      <button type="button" class="session-collapsed-restore" data-restore-session="${escapeHtml(session.name)}" title="恢复到主列表" aria-label="${escapeHtml(restoreLabel)}">${RESTORE_ICON_SVG}</button>
+    </div>`;
   }).join('');
-  return `<div class="session-item-dock${inFolder ? ' in-folder' : ''}" aria-label="已收起的会话">${chips}</div>`;
+  return `<div class="session-item-dock${inFolder ? ' in-folder' : ''}" aria-label="已收起的会话">${items}</div>`;
 }
 
 function sessionFolderHtml(entry, indexByName) {
@@ -786,6 +848,9 @@ function sessionFolderHtml(entry, indexByName) {
     if (state.minimizedSessions.includes(session.name)) minimizedItems.push(session);
     else visibleItems.push(session);
   }
+  const collapsedDrawer = minimizedItems.length
+    ? minimizedSessionsDrawerHtml([], minimizedItems, { folderPrefix: entry.prefix })
+    : '';
   return `
     <details class="session-folder${containsActive ? ' contains-active' : ''}" data-session-folder="${escapeHtml(entry.prefix)}"${expanded ? ' open' : ''}>
       <summary class="session-folder-summary" aria-label="${escapeHtml(label)}">
@@ -795,18 +860,43 @@ function sessionFolderHtml(entry, indexByName) {
         <span class="session-folder-count">${entry.items.length}</span>
         <button type="button" class="session-folder-collapse" data-minimize-folder="${escapeHtml(entry.prefix)}" aria-label="收起 ${escapeHtml(entry.prefix)} 文件夹" title="收起 ${escapeHtml(entry.prefix)} 文件夹">−</button>
       </summary>
-      <div class="session-folder-children">${visibleItems.map((session) => sessionEntryHtml(session, indexByName.get(session.name))).join('')}${minimizedSessionsDockHtml(minimizedItems, { inFolder: true })}</div>
+      <div class="session-folder-children">${visibleItems.map((session) => sessionEntryHtml(session, indexByName.get(session.name))).join('')}${collapsedDrawer}</div>
     </details>`;
 }
 
 function minimizedSessionFoldersDockHtml(folders) {
   if (!folders.length) return '';
-  const chips = folders.map((entry) => {
+  const items = folders.map((entry) => {
     const containsActive = entry.items.some((session) => session.name === state.active);
+    const alertStatus = collapsedDrawerAlertStatus(entry.items);
     const label = `展开 ${entry.prefix} 文件夹（${entry.items.length} 个会话）`;
-    return `<button type="button" class="session-folder-chip${containsActive ? ' contains-active' : ''}" data-restore-folder="${escapeHtml(entry.prefix)}" title="${escapeHtml(label)}" aria-label="${escapeHtml(label)}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 7.5h6l1.8 2H20.5v8.8a1.7 1.7 0 0 1-1.7 1.7H5.2a1.7 1.7 0 0 1-1.7-1.7V7.5Z"/></svg><span>${escapeHtml(entry.prefix)}</span><span class="session-folder-chip-count">${entry.items.length}</span></button>`;
+    return `<button type="button" class="session-folder-chip${containsActive ? ' contains-active' : ''}" data-restore-folder="${escapeHtml(entry.prefix)}" title="${escapeHtml(label)}" aria-label="${escapeHtml(label)}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 7.5h6l1.8 2H20.5v8.8a1.7 1.7 0 0 1-1.7 1.7H5.2a1.7 1.7 0 0 1-1.7-1.7V7.5Z"/></svg><span class="session-folder-chip-name">${escapeHtml(entry.prefix)}</span>${alertStatus ? `<span class="presence ${alertStatus} session-chip-dot" aria-hidden="true"></span>` : ''}<span class="session-folder-chip-count">${entry.items.length}</span><span class="session-folder-chip-restore" aria-hidden="true">${RESTORE_ICON_SVG}</span></button>`;
   }).join('');
-  return `<div class="session-folder-dock" aria-label="已收起的会话文件夹">${chips}</div>`;
+  return `<div class="session-folder-dock" aria-label="已收起的会话文件夹">${items}</div>`;
+}
+
+function minimizedSessionsDrawerHtml(folders, sessions, { folderPrefix = '' } = {}) {
+  const count = folders.length + sessions.length;
+  if (!count) return '';
+  const inFolder = Boolean(folderPrefix);
+  const open = inFolder ? state.openInFolderCollapsedDrawers.has(folderPrefix) : state.collapsedSessionsDrawerOpen;
+  const allSessions = [...sessions, ...folders.flatMap((entry) => entry.items)];
+  const containsActive = allSessions.some((session) => session.name === state.active);
+  const alertStatus = collapsedDrawerAlertStatus(allSessions);
+  const drawerAttr = inFolder ? ` data-collapsed-drawer-folder="${escapeHtml(folderPrefix)}"` : ' data-collapsed-drawer="root"';
+  const restoreAllAttr = inFolder ? ` data-restore-all-collapsed="${escapeHtml(folderPrefix)}"` : ' data-restore-all-collapsed=""';
+  const summaryLabel = `已收起，共 ${count} 项`;
+  return `
+    <details class="session-collapsed-drawer${inFolder ? ' in-folder' : ''}${containsActive ? ' contains-active' : ''}"${drawerAttr}${open ? ' open' : ''}>
+      <summary class="session-collapsed-summary" aria-label="${escapeHtml(summaryLabel)}">
+        <span class="session-collapsed-chevron" aria-hidden="true">›</span>
+        <span class="session-collapsed-label">已收起</span>
+        <span class="session-collapsed-count">${count}</span>
+        ${alertStatus ? `<span class="presence ${alertStatus} session-collapsed-alert" aria-hidden="true"></span>` : ''}
+        <button type="button" class="session-collapsed-restore-all"${restoreAllAttr} title="全部展开回主列表" aria-label="全部展开已收起的会话">全部展开</button>
+      </summary>
+      <div class="session-collapsed-body">${minimizedSessionFoldersDockHtml(folders)}${minimizedSessionsDockHtml(sessions, { inFolder })}</div>
+    </details>`;
 }
 
 
@@ -818,6 +908,13 @@ function bindSessionListDelegates(list) {
   if (sessionListDelegated) return;
   sessionListDelegated = true;
   list.addEventListener('click', (event) => {
+    const restoreAllBtn = event.target.closest?.('[data-restore-all-collapsed]');
+    if (restoreAllBtn && list.contains(restoreAllBtn)) {
+      event.preventDefault();
+      event.stopPropagation();
+      restoreAllCollapsedItems({ folderPrefix: restoreAllBtn.dataset.restoreAllCollapsed || '' });
+      return;
+    }
     const minimizeBtn = event.target.closest?.('[data-minimize-folder]');
     if (minimizeBtn && list.contains(minimizeBtn)) {
       event.preventDefault();
@@ -825,8 +922,12 @@ function bindSessionListDelegates(list) {
       const prefix = minimizeBtn.dataset.minimizeFolder;
       if (prefix) {
         setSessionFolderMinimizedState(prefix, true);
-        [...list.querySelectorAll('[data-restore-folder]')]
-          .find((chip) => chip.dataset.restoreFolder === prefix)?.focus({ preventScroll: true });
+        if (state.collapsedSessionsDrawerOpen) {
+          [...list.querySelectorAll('[data-restore-folder]')]
+            .find((chip) => chip.dataset.restoreFolder === prefix)?.focus({ preventScroll: true });
+        } else {
+          list.querySelector('[data-collapsed-drawer="root"] > .session-collapsed-summary')?.focus({ preventScroll: true });
+        }
       }
       return;
     }
@@ -848,10 +949,19 @@ function bindSessionListDelegates(list) {
       event.preventDefault();
       event.stopPropagation();
       const name = minimizeSessionBtn.dataset.minimizeSession;
+      const parentFolder = minimizeSessionBtn.closest?.('[data-session-folder]')?.dataset.sessionFolder || '';
       if (name) {
         setSessionMinimizedState(name, true);
-        [...list.querySelectorAll('[data-restore-session]')]
-          .find((chip) => chip.dataset.restoreSession === name)?.focus({ preventScroll: true });
+        const drawerOpen = parentFolder ? state.openInFolderCollapsedDrawers.has(parentFolder) : state.collapsedSessionsDrawerOpen;
+        if (drawerOpen) {
+          [...list.querySelectorAll('[data-switch-collapsed-session]')]
+            .find((chip) => chip.dataset.switchCollapsedSession === name)?.focus({ preventScroll: true });
+        } else {
+          const summary = parentFolder
+            ? [...list.querySelectorAll('[data-collapsed-drawer-folder]')].find((el) => el.dataset.collapsedDrawerFolder === parentFolder)?.querySelector('.session-collapsed-summary')
+            : list.querySelector('[data-collapsed-drawer="root"] > .session-collapsed-summary');
+          summary?.focus({ preventScroll: true });
+        }
       }
       return;
     }
@@ -862,9 +972,16 @@ function bindSessionListDelegates(list) {
       const name = restoreSessionBtn.dataset.restoreSession;
       if (name) {
         setSessionMinimizedState(name, false);
-        [...list.querySelectorAll('[data-session]')]
+        [...list.querySelectorAll('.session-row[data-session]')]
           .find((row) => row.dataset.session === name)?.focus({ preventScroll: true });
       }
+      return;
+    }
+    const switchCollapsedBtn = event.target.closest?.('[data-switch-collapsed-session]');
+    if (switchCollapsedBtn && list.contains(switchCollapsedBtn)) {
+      event.preventDefault();
+      const name = switchCollapsedBtn.dataset.switchCollapsedSession;
+      if (name) switchToSession(name, { forceReconnect: true });
       return;
     }
     const rename = event.target.closest?.('.rename-session');
@@ -884,8 +1001,13 @@ function bindSessionListDelegates(list) {
   });
   // toggle 不冒泡, 只能在捕获阶段代理。
   list.addEventListener('toggle', (event) => {
+    const drawer = event.target.closest?.('.session-collapsed-drawer');
+    if (drawer && drawer === event.target && list.contains(drawer)) {
+      setCollapsedSessionsDrawerOpen(drawer.open, drawer.dataset.collapsedDrawerFolder || '');
+      return;
+    }
     const folder = event.target.closest?.('.session-folder');
-    if (folder && list.contains(folder)) setSessionFolderOpen(folder.dataset.sessionFolder, folder.open);
+    if (folder && folder === event.target && list.contains(folder)) setSessionFolderOpen(folder.dataset.sessionFolder, folder.open);
   }, true);
 }
 
@@ -930,6 +1052,8 @@ function renderSessions({ force = false } = {}) {
       $('#sessionSearch')?.value || '', state.overview, state.expandedSessionFolders.join(','),
       state.minimizedSessionFolders.join(','),
       state.minimizedSessions.join(','),
+      state.collapsedSessionsDrawerOpen ? '1' : '0',
+      [...state.openInFolderCollapsedDrawers].sort().join(','),
       state.folderSessionPrefixes.join(','), state.hiddenSessionPrefixes.join(','), botKey,
     ].join('|'),
   });
@@ -975,8 +1099,7 @@ function renderSessions({ force = false } = {}) {
   list.innerHTML = [
     ...visibleFoldersHtml,
     ...looseSessionsHtml,
-    minimizedSessionFoldersDockHtml(minimizedFolders),
-    minimizedSessionsDockHtml(minimizedLooseSessions),
+    minimizedSessionsDrawerHtml(minimizedFolders, minimizedLooseSessions),
   ].join('');
   bindSessionListDelegates(list);
   if (focusedSession) {
@@ -1888,6 +2011,11 @@ function markActiveSession(session) {
       [...folder.querySelectorAll('[data-session]')].find((row) => row.dataset.session === session),
     ));
   }
+  for (const drawer of $('#sessionList').querySelectorAll('.session-collapsed-drawer')) {
+    drawer.classList.toggle('contains-active', Boolean(
+      [...drawer.querySelectorAll('[data-session]')].find((row) => row.dataset.session === session),
+    ));
+  }
   syncSessionProgressBanner(state.sessions.find((item) => item.name === session));
 }
 
@@ -2748,6 +2876,7 @@ window.addEventListener('storage', (event) => {
     SESSION_FOLDER_EXPANSION_STORAGE_KEY,
     SESSION_FOLDER_MINIMIZED_STORAGE_KEY,
     SESSION_MINIMIZED_STORAGE_KEY,
+    SESSION_COLLAPSED_DRAWER_OPEN_STORAGE_KEY,
   ]);
   if (event.key !== null && !displayKeys.has(event.key)) return;
   state.hiddenSessionPrefixes = loadHiddenSessionPrefixes(localStorage);
@@ -2755,6 +2884,7 @@ window.addEventListener('storage', (event) => {
   state.expandedSessionFolders = loadExpandedSessionFolders(localStorage);
   state.minimizedSessionFolders = loadMinimizedSessionFolders(localStorage);
   state.minimizedSessions = loadMinimizedSessions(localStorage);
+  state.collapsedSessionsDrawerOpen = loadCollapsedSessionsDrawerOpen(localStorage);
   renderSessions();
   if ($('#sessionVisibilityDialog').open) {
     $('#folderSessionPrefixesInput').value = state.folderSessionPrefixes.join('\n');

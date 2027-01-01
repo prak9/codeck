@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  SESSION_COLLAPSED_DRAWER_OPEN_STORAGE_KEY,
   SESSION_FOLDER_EXPANSION_STORAGE_KEY,
   SESSION_FOLDER_MINIMIZED_STORAGE_KEY,
   SESSION_FOLDER_PREFIXES_STORAGE_KEY,
@@ -9,6 +10,7 @@ import {
   SESSION_SEARCH_COLLAPSED_STORAGE_KEY,
   SESSION_VISIBILITY_STORAGE_KEY,
   groupSessionsByPrefix,
+  loadCollapsedSessionsDrawerOpen,
   loadExpandedSessionFolders,
   isSessionVisible,
   loadHiddenSessionPrefixes,
@@ -20,6 +22,7 @@ import {
   normalizeSessionPrefixes,
   parseSessionPrefixInput,
   partitionSessionsByPrefix,
+  saveCollapsedSessionsDrawerOpen,
   saveExpandedSessionFolders,
   saveHiddenSessionPrefixes,
   saveMinimizedSessionFolders,
@@ -275,9 +278,12 @@ test('both sidebars expose accessible browser-local visibility and folder contro
     assert.match(source, /loadExpandedSessionFolders/);
     assert.match(source, /loadMinimizedSessionFolders/);
     assert.match(source, /loadMinimizedSessions/);
+    assert.match(source, /loadCollapsedSessionsDrawerOpen/);
+    assert.match(source, /saveCollapsedSessionsDrawerOpen/);
     assert.match(source, /loadSessionSearchCollapsed/);
     assert.match(source, /saveSessionSearchCollapsed/);
     assert.match(source, /SESSION_SEARCH_COLLAPSED_STORAGE_KEY/);
+    assert.match(source, /SESSION_COLLAPSED_DRAWER_OPEN_STORAGE_KEY/);
     assert.match(source, /partitionSessionsByPrefix/);
     assert.match(source, /groupSessionsByPrefix/);
     assert.match(source, /setSessionFolderExpanded/);
@@ -287,11 +293,14 @@ test('both sidebars expose accessible browser-local visibility and folder contro
     assert.match(source, /SESSION_FOLDER_EXPANSION_STORAGE_KEY/);
     assert.match(source, /SESSION_FOLDER_MINIMIZED_STORAGE_KEY/);
     assert.match(source, /SESSION_MINIMIZED_STORAGE_KEY/);
+    assert.match(source, /session-collapsed-drawer/);
     assert.match(source, /session-folder-dock/);
     assert.match(source, /session-item-dock/);
+    assert.match(source, /data-restore-all-collapsed|restoreAllCollapsed/);
+    assert.match(source, /data-switch-collapsed-session|switchCollapsedSession/);
   }
-  assert.match(appJs, /\.\.\.looseSessionsHtml,\s*minimizedSessionFoldersDockHtml\(minimizedFolders\),\s*minimizedSessionsDockHtml\(minimizedLooseSessions\)/s);
-  assert.match(remoteJs, /\.\.\.looseThreadNodes,\s*\.\.\.\(minimizedFolders\.length \? \[minimizedThreadFoldersDock\(minimizedFolders\)\] : \[\]\),\s*\.\.\.\(minimizedLooseThreads\.length \? \[minimizedThreadsDock\(minimizedLooseThreads\)\] : \[\]\)/s);
+  assert.match(appJs, /\.\.\.looseSessionsHtml,\s*minimizedSessionsDrawerHtml\(minimizedFolders,\s*minimizedLooseSessions\)/s);
+  assert.match(remoteJs, /\.\.\.looseThreadNodes,\s*\.\.\.\(\(minimizedFolders\.length \|\| minimizedLooseThreads\.length\) \? \[minimizedThreadsDrawer\(minimizedFolders, minimizedLooseThreads\)\] : \[\]\)/s);
   for (const css of [appCss, remoteCss]) {
     assert.match(css, /\.sidebar-heading-actions\s*\{[^}]*display:\s*flex/s);
     assert.match(css, /\.session-visibility-button\s*\{[^}]*width:\s*44px;[^}]*height:\s*44px/s);
@@ -299,6 +308,10 @@ test('both sidebars expose accessible browser-local visibility and folder contro
     assert.match(css, /\.session-folder-summary\s*\{[^}]*min-height:\s*44px/s);
     assert.match(css, /\.session-folder-children\s*\{[^}]*border-left:/s);
     assert.match(css, /\.session-folder-collapse\s*\{/);
+    assert.match(css, /\.session-collapsed-drawer\s*\{/);
+    assert.match(css, /\.session-collapsed-summary\s*\{/);
+    assert.match(css, /\.session-collapsed-restore-all\s*\{/);
+    assert.match(css, /\.session-collapsed-restore\s*\{/);
     assert.match(css, /\.session-folder-chip\s*\{/);
     assert.match(css, /\.session-collapse\s*\{/);
     assert.match(css, /\.session-item-dock\s*\{/);
@@ -324,6 +337,13 @@ test('both sidebars expose accessible browser-local visibility and folder contro
   const s4 = saveMinimizedSessions(storage, setSessionMinimized(s3, 'codeck', false));
   assert.deepEqual(s4, []);
   assert.equal(storage.getItem(SESSION_MINIMIZED_STORAGE_KEY), null);
+
+  assert.equal(loadCollapsedSessionsDrawerOpen(storage), false);
+  assert.equal(saveCollapsedSessionsDrawerOpen(storage, true), true);
+  assert.equal(storage.getItem(SESSION_COLLAPSED_DRAWER_OPEN_STORAGE_KEY), '1');
+  assert.equal(loadCollapsedSessionsDrawerOpen(storage), true);
+  assert.equal(saveCollapsedSessionsDrawerOpen(storage, false), false);
+  assert.equal(storage.getItem(SESSION_COLLAPSED_DRAWER_OPEN_STORAGE_KEY), null);
 
   assert.equal(loadSessionSearchCollapsed(storage), false);
   assert.equal(saveSessionSearchCollapsed(storage, true), true);

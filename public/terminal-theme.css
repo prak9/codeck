@@ -38,7 +38,11 @@
 :root[data-terminal-theme="mac"] .session-row.active .session-icon { color: var(--ink); border-color: transparent; background: transparent; }
 :root[data-terminal-theme="mac"] .presence.done { background: #25834548; box-shadow: none; }
 :root[data-terminal-theme="mac"] .session-row[data-status="working"] .session-copy small:first-of-type,
-:root[data-terminal-theme="mac"] .session-row[data-status="background"] .session-copy small:first-of-type { color: #9a6700; }
+:root[data-terminal-theme="mac"] .session-row[data-status="background"] .session-copy small:first-of-type,
+:root[data-terminal-theme="mac"] .session-item-chip[data-status="working"] .session-item-chip-name,
+:root[data-terminal-theme="mac"] .session-item-chip[data-status="background"] .session-item-chip-name { color: #9a6700; }
+:root[data-terminal-theme="mac"] .session-item-chip[data-status="problem"] .session-item-chip-name,
+:root[data-terminal-theme="mac"] .session-item-chip[data-status="intervention"] .session-item-chip-name { color: #b42318; }
 :root[data-terminal-theme="mac"] .session-list { scrollbar-color: #00000030 transparent; }
 :root[data-terminal-theme="mac"] .session-visibility-count { border-color: #f9f9f9; }
 :root[data-terminal-theme="mac"] :is(.session-visibility-summary, label, legend) { color: var(--ink); }
