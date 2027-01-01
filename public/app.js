@@ -2,7 +2,7 @@ import { bindWorkfiles, uploadWorkContext } from './workfiles.js?v=5';
 import { renderSessionProgress } from './session-progress.js?v=2';
 import { bindHistorySearch } from './history-search.js?v=4';
 import { bindAlwaysOnPanel } from './always-on-panel.js?v=8';
-import { bindWorkstation, filterQuickSwitchWorkstationItems, workstationTarget } from './workstation.js?v=59';
+import { bindWorkstation, filterQuickSwitchWorkstationItems, workstationTarget } from './workstation.js?v=60';
 import {
   DEFAULT_WORKSPACE_TABS_LIMIT,
   createWorkspaceTabStore,
@@ -841,6 +841,7 @@ function renderRecentTopbar() {
   const hasTabs = tabs.length > 0;
   const hasSwitchable = tabs.length > 1 || tabs.some((tab) => tab.kind !== 'session' || tab.id !== activeTabId);
   if (heading) heading.classList.toggle('has-recent-tabs', hasTabs);
+  $('.terminal-header')?.classList.toggle('has-recent-tabs', hasTabs);
   if (trigger) {
     trigger.dataset.hasRecent = hasSwitchable ? '1' : '0';
     const caret = trigger.querySelector('.recent-title-caret');

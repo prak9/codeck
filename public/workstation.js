@@ -435,7 +435,7 @@ export function bindWorkstation({
   const botsToggle = document.getElementById('botsToggle'), botsList = document.getElementById('stationBots');
   const panel = el('section', null, 'station-panel'); panel.hidden = true;
   panel.setAttribute('aria-labelledby', 'stationTitle');
-  panel.innerHTML = '<div class="station-inner"><header class="station-heading"><div class="ws-heading-main"><button class="ws-native-sidebar-toggle" type="button" aria-label="切换左边栏" title="切换左边栏" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><rect class="sidebar-toggle-pane" x="4.5" y="5.5" width="4.5" height="13" rx="1.2"/><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M9.5 4.5v15"/></svg></button><button class="recent-title-trigger ws-title-trigger" data-ws-title-trigger type="button" aria-haspopup="menu" aria-expanded="false" aria-label="切换已打开标签" data-has-recent="0"><h2 id="stationTitle" tabindex="-1"></h2><span class="recent-title-caret" aria-hidden="true">▾</span></button><div class="recent-tabs ws-workspace-tabs" data-workspace-tabs role="tablist" aria-label="已打开标签" hidden></div><div class="ws-topbar-tabs" data-head-tabs hidden></div><span class="ws-native-head-meta" data-head-meta hidden></span></div><div class="station-actions" data-tools></div><div class="recent-dropdown ws-tabs-dropdown" data-ws-tabs-dropdown role="menu" aria-label="已打开标签" hidden></div></header><p class="station-error" role="status" hidden></p><div data-body></div></div>';
+  panel.innerHTML = '<div class="station-inner"><header class="station-heading"><div class="ws-heading-main"><button class="ws-native-sidebar-toggle" type="button" aria-label="切换左边栏" title="切换左边栏" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><rect class="sidebar-toggle-pane" x="4.5" y="5.5" width="4.5" height="13" rx="1.2"/><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M9.5 4.5v15"/></svg></button><button class="recent-title-trigger ws-title-trigger" data-ws-title-trigger type="button" aria-haspopup="menu" aria-expanded="false" aria-label="切换已打开标签" data-has-recent="0"><h2 id="stationTitle" tabindex="-1"></h2><span class="recent-title-caret" aria-hidden="true">▾</span></button><div class="ws-topbar-tabs" data-head-tabs hidden></div><span class="ws-native-head-meta" data-head-meta hidden></span></div><div class="recent-tabs ws-workspace-tabs" data-workspace-tabs role="tablist" aria-label="已打开标签" hidden></div><div class="station-actions" data-tools></div><div class="recent-dropdown ws-tabs-dropdown" data-ws-tabs-dropdown role="menu" aria-label="已打开标签" hidden></div></header><p class="station-error" role="status" hidden></p><div data-body></div></div>';
   host.append(panel);
   const headingMain = panel.querySelector('.ws-heading-main');
   const heading = panel.querySelector('h2');
@@ -471,6 +471,7 @@ export function bindWorkstation({
     const activeTabId = currentWorkspaceTabId();
     const hasTabs = tabs.length > 0;
     headingMain?.classList.toggle('has-recent-tabs', hasTabs);
+    panel.querySelector('.station-heading')?.classList.toggle('has-recent-tabs', hasTabs);
     if (wsTitleTrigger) {
       wsTitleTrigger.dataset.hasRecent = tabs.length > 0 ? '1' : '0';
       const caret = wsTitleTrigger.querySelector('.recent-title-caret');

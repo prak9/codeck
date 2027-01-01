@@ -110,9 +110,9 @@ test('remote light theme uses the neutral floating surfaces from the supplied re
   assert.match(css, /:root\[data-theme="light"\] \.composer\s*\{[^}]*border-radius:\s*29px;[^}]*background:\s*#fff;[^}]*box-shadow:\s*0 12px 36px #00000012/s);
   assert.match(css, /:root\[data-theme="light"\] \.sheet\s*\{[^}]*background:\s*#fff;/s);
   assert.match(html, /\/remote\.css\?v=79/);
-  assert.match(html, /\/remote\.js\?v=272/);
-  assert.match(html, /\/workstation\.css\?v=47/);
-  assert.match(appHtml, /\/workstation\.css\?v=47/);
+  assert.match(html, /\/remote\.js\?v=273/);
+  assert.match(html, /\/workstation\.css\?v=48/);
+  assert.match(appHtml, /\/workstation\.css\?v=48/);
   assert.match(html, /\/history-search\.css\?v=3/);
   assert.match(appHtml, /\/history-search\.css\?v=3/);
   assert.match(appHtml, /\/terminal-theme\.js\?v=6/);
@@ -335,7 +335,7 @@ test('an open Agent session has a labelled touch-sized progress shortcut above t
   assert.match(remoteJs, /const PROGRESS_PROMPT = AUTONOMY_PROGRESS_PROMPT/);
   assert.match(remoteJs, /progressButton'\)\.addEventListener\('click', askProgress\)/);
   assert.match(html, /remote\.css\?v=79/);
-  assert.match(html, /remote\.js\?v=272/);
+  assert.match(html, /remote\.js\?v=273/);
 });
 
 test('remote supports code block copy, scroll memory across thread switches, and Cmd/Ctrl+K quick switch', () => {
@@ -556,4 +556,25 @@ test('remote mode shares complete theme parity, cross-mode theme sync, custom li
   const wsCss = fs.readFileSync(new URL('../public/workstation.css', import.meta.url), 'utf8');
   assert.match(wsCss, /\.thread-entry:has\(\.session-collapse\) \.thread-row\s*\{\s*padding-right:\s*12px;/);
   assert.match(wsCss, /:root\[data-theme-mode="light"\] \.station-bot-dot\.working/);
+});
+
+test('unified workspace tab bar stays single-row on desktop and renders as an always-visible 2-row scrollable strip on mobile', () => {
+  const wsCss = fs.readFileSync(new URL('../public/workstation.css', import.meta.url), 'utf8');
+  const wsJs = fs.readFileSync(new URL('../public/workstation.js', import.meta.url), 'utf8');
+  // #recentTabs / [data-workspace-tabs] must be direct header children so desktop is 1 row and mobile places them in Row 2
+  assert.match(appHtml, /<header class="terminal-header">[\s\S]*?<\/div>\s*<div class="recent-tabs" id="recentTabs"/);
+  assert.match(html, /<header class="conversation-header">[\s\S]*?<\/div>\s*<div class="recent-tabs" id="recentTabs"/);
+  assert.match(wsJs, /<header class="station-heading"><div class="ws-heading-main">[\s\S]*?<\/div><div class="recent-tabs ws-workspace-tabs" data-workspace-tabs/);
+  assert.match(appJs, /\$\('\.terminal-header'\)\?\.classList\.toggle\('has-recent-tabs', hasTabs\)/);
+  assert.match(remoteJs, /\$\('\.conversation-header'\)\?\.classList\.toggle\('has-recent-tabs', hasTabs\)/);
+  assert.match(wsJs, /panel\.querySelector\('\.station-heading'\)\?\.classList\.toggle\('has-recent-tabs', hasTabs\)/);
+  // Mobile media queries must NOT hide .recent-tabs and must use 2-row CSS Grid on Terminal, Remote, and Workstation headers
+  assert.doesNotMatch(wsCss, /\.terminal-header[\s\S]*?\.recent-tabs\s*\{\s*display:\s*none/s);
+  assert.doesNotMatch(wsCss, /\.conversation-header[\s\S]*?\.recent-tabs\s*\{\s*display:\s*none/s);
+  assert.match(wsCss, /\.terminal-header\.has-recent-tabs\s*\{[^}]*display:\s*grid;[^}]*grid-template-columns:\s*minmax\(0, 1fr\) auto;[^}]*grid-template-rows:\s*auto auto;/s);
+  assert.match(wsCss, /\.conversation-header\.has-recent-tabs\s*\{[^}]*grid-template-columns:\s*44px minmax\(0, 1fr\) auto !important;[^}]*grid-template-rows:\s*auto auto;/s);
+  assert.match(wsCss, /\.station-panel\.is-native-workspace \.station-heading\.has-recent-tabs\s*\{[^}]*display:\s*grid;[^}]*grid-template-columns:\s*minmax\(0, 1fr\) auto;[^}]*grid-template-rows:\s*auto auto;/s);
+  assert.match(wsCss, /\.terminal-header\.has-recent-tabs > \.recent-tabs\s*\{[^}]*grid-column:\s*1 \/ -1;\s*grid-row:\s*2;/s);
+  assert.match(wsCss, /\.conversation-header\.has-recent-tabs > \.recent-tabs\s*\{[^}]*grid-column:\s*1 \/ -1;\s*grid-row:\s*2;/s);
+  assert.match(wsCss, /\.station-panel\.is-native-workspace \.station-heading\.has-recent-tabs > \.ws-workspace-tabs\s*\{[^}]*grid-column:\s*1 \/ -1;\s*grid-row:\s*2;/s);
 });
