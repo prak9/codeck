@@ -224,7 +224,7 @@
   border-color: #41a1c070;
   background: #ffffff0e;
 }
-:root[data-terminal-theme="xcode"] .session-list { padding: 2px 8px; }
+:root[data-terminal-theme="xcode"] .session-list { padding: 2px 0 4px; }
 :root[data-terminal-theme="xcode"] .session-folder-summary {
   min-height: 34px;
   padding: 4px 8px;

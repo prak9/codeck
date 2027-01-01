@@ -8,6 +8,8 @@ import {
   SESSION_FOLDER_PREFIXES_STORAGE_KEY,
   SESSION_MINIMIZED_STORAGE_KEY,
   SESSION_SEARCH_COLLAPSED_STORAGE_KEY,
+  SESSION_SECTION_COLLAPSED_STORAGE_KEY,
+  SESSION_SECTION_MINIMIZED_STORAGE_KEY,
   SESSION_VISIBILITY_STORAGE_KEY,
   groupSessionsByPrefix,
   loadCollapsedSessionsDrawerOpen,
@@ -18,6 +20,8 @@ import {
   loadMinimizedSessions,
   loadSessionFolderPrefixes,
   loadSessionSearchCollapsed,
+  loadSessionsSectionCollapsed,
+  loadSessionsSectionMinimized,
   matchesSessionRule,
   normalizeSessionPrefixes,
   parseSessionPrefixInput,
@@ -29,6 +33,8 @@ import {
   saveMinimizedSessions,
   saveSessionFolderPrefixes,
   saveSessionSearchCollapsed,
+  saveSessionsSectionCollapsed,
+  saveSessionsSectionMinimized,
   setSessionFolderExpanded,
   setSessionFolderMinimized,
   setSessionMinimized,
@@ -259,6 +265,10 @@ test('wildcard rules work for hiding and folder grouping with deterministic spec
 
 test('both sidebars expose accessible browser-local visibility and folder controls', () => {
   for (const html of [appHtml, remoteHtml]) {
+    assert.match(html, /id="sidebarScroll"/);
+    assert.match(html, /id="sessionsSection"/);
+    assert.match(html, /id="sessionsToggle"/);
+    assert.match(html, /id="sessionsCollapseBtn"/);
     assert.match(html, /id="collapsedSessionsHost"[^>]*hidden/);
     assert.match(html, /<h1 class="visually-hidden">运行中的会话<\/h1>/);
     assert.match(html, /id="sessionSearchToggle"[^>]*aria-controls="sessionSearchBox"/);
@@ -303,11 +313,13 @@ test('both sidebars expose accessible browser-local visibility and folder contro
     assert.match(source, /openCollapsedNav/);
     assert.match(source, /openCollapsedBot/);
     assert.match(source, /restoreAllCollapsedStation/);
+    assert.match(source, /loadSessionsSectionCollapsed/);
+    assert.match(source, /loadSessionsSectionMinimized/);
     assert.match(source, /collapsedSessionsHost/);
     assert.match(source, /Folded/);
   }
-  assert.match(appJs, /renderCollapsedHost\(searching \? '' : minimizedSessionsDrawerHtml\(minimizedFolders, minimizedLooseSessions, \{ station: stationCollapsed \}\)\)/);
-  assert.match(remoteJs, /renderCollapsedHost\(hasCollapsedDrawer \? minimizedThreadsDrawer\(minimizedFolders, minimizedLooseThreads, \{ station: drawerStation \}\) : null\)/);
+  assert.match(appJs, /renderCollapsedHost\(searching \? '' : minimizedSessionsDrawerHtml\(minimizedFolders, minimizedLooseSessions, \{[\s\S]*station: stationCollapsed/s);
+  assert.match(remoteJs, /renderCollapsedHost\(hasCollapsedDrawer \? minimizedThreadsDrawer\(minimizedFolders, minimizedLooseThreads, \{ station: drawerStation, sessionsSummary: foldedSessions \}\) : null\)/);
   for (const css of [appCss, remoteCss]) {
     assert.match(css, /\.session-collapsed-host\s*\{/);
     assert.match(css, /\.sidebar-heading-actions\s*\{[^}]*display:\s*flex/s);
@@ -352,6 +364,20 @@ test('both sidebars expose accessible browser-local visibility and folder contro
   assert.equal(loadCollapsedSessionsDrawerOpen(storage), true);
   assert.equal(saveCollapsedSessionsDrawerOpen(storage, false), false);
   assert.equal(storage.getItem(SESSION_COLLAPSED_DRAWER_OPEN_STORAGE_KEY), null);
+
+  assert.equal(loadSessionsSectionCollapsed(storage), false);
+  assert.equal(saveSessionsSectionCollapsed(storage, true), true);
+  assert.equal(storage.getItem(SESSION_SECTION_COLLAPSED_STORAGE_KEY), '1');
+  assert.equal(loadSessionsSectionCollapsed(storage), true);
+  assert.equal(saveSessionsSectionCollapsed(storage, false), false);
+  assert.equal(storage.getItem(SESSION_SECTION_COLLAPSED_STORAGE_KEY), null);
+
+  assert.equal(loadSessionsSectionMinimized(storage), false);
+  assert.equal(saveSessionsSectionMinimized(storage, true), true);
+  assert.equal(storage.getItem(SESSION_SECTION_MINIMIZED_STORAGE_KEY), '1');
+  assert.equal(loadSessionsSectionMinimized(storage), true);
+  assert.equal(saveSessionsSectionMinimized(storage, false), false);
+  assert.equal(storage.getItem(SESSION_SECTION_MINIMIZED_STORAGE_KEY), null);
 
   assert.equal(loadSessionSearchCollapsed(storage), false);
   assert.equal(saveSessionSearchCollapsed(storage, true), true);

@@ -75,6 +75,8 @@ import {
   SESSION_FOLDER_PREFIXES_STORAGE_KEY,
   SESSION_MINIMIZED_STORAGE_KEY,
   SESSION_SEARCH_COLLAPSED_STORAGE_KEY,
+  SESSION_SECTION_COLLAPSED_STORAGE_KEY,
+  SESSION_SECTION_MINIMIZED_STORAGE_KEY,
   SESSION_VISIBILITY_STORAGE_KEY,
   groupSessionsByPrefix,
   loadCollapsedSessionsDrawerOpen,
@@ -84,6 +86,8 @@ import {
   loadMinimizedSessions,
   loadSessionFolderPrefixes,
   loadSessionSearchCollapsed,
+  loadSessionsSectionCollapsed,
+  loadSessionsSectionMinimized,
   parseSessionPrefixInput,
   partitionSessionsByPrefix,
   saveCollapsedSessionsDrawerOpen,
@@ -93,11 +97,13 @@ import {
   saveMinimizedSessions,
   saveSessionFolderPrefixes,
   saveSessionSearchCollapsed,
+  saveSessionsSectionCollapsed,
+  saveSessionsSectionMinimized,
   setSessionFolderExpanded,
   setSessionFolderMinimized,
   setSessionMinimized,
   sortSessionsStable,
-} from './session-visibility.js?v=9';
+} from './session-visibility.js?v=10';
 import {
   SIDEBAR_HIDDEN_STORAGE_KEY,
   applySidebarHidden,
@@ -186,6 +192,8 @@ const state = {
   minimizedSessionFolders: loadMinimizedSessionFolders(localStorage),
   minimizedSessions: loadMinimizedSessions(localStorage),
   collapsedSessionsDrawerOpen: loadCollapsedSessionsDrawerOpen(localStorage),
+  sessionsSectionCollapsed: loadSessionsSectionCollapsed(localStorage),
+  sessionsSectionMinimized: loadSessionsSectionMinimized(localStorage),
   openInFolderCollapsedDrawers: new Set(),
   sessionSearchCollapsed: loadSessionSearchCollapsed(localStorage),
   sidebarHidden: loadSidebarHidden(localStorage),
@@ -1599,6 +1607,8 @@ function computeThreadListSignature(visible, hiddenCount, query, botCount = 0) {
       state.minimizedSessionFolders.join('\u001f'),
       state.minimizedSessions.join('\u001f'),
       state.collapsedSessionsDrawerOpen ? '1' : '0',
+      state.sessionsSectionCollapsed ? '1' : '0',
+      state.sessionsSectionMinimized ? '1' : '0',
       [...state.openInFolderCollapsedDrawers].sort().join('\u001f'),
       workstation?.collapsedState?.()?.signature || '',
       state.folderSessionPrefixes.join('\u001f'),
@@ -1665,6 +1675,42 @@ function setCollapsedSessionsDrawerOpen(open, folderPrefix = '') {
   syncThreadListSignatureInPlace();
 }
 
+function setSessionsSectionCollapsedState(collapsed) {
+  const next = Boolean(collapsed);
+  if (state.sessionsSectionCollapsed === next) return;
+  state.sessionsSectionCollapsed = saveSessionsSectionCollapsed(localStorage, next);
+  renderThreadList({ force: true });
+}
+
+function setSessionsSectionMinimizedState(minimized, { expand = false } = {}) {
+  const next = Boolean(minimized);
+  const changed = state.sessionsSectionMinimized !== next;
+  state.sessionsSectionMinimized = saveSessionsSectionMinimized(localStorage, next);
+  if (expand && !next && state.sessionsSectionCollapsed) {
+    state.sessionsSectionCollapsed = saveSessionsSectionCollapsed(localStorage, false);
+  }
+  if (changed || (expand && !next)) renderThreadList({ force: true });
+}
+
+function syncSessionsSectionChrome({ count = 0, searching = false } = {}) {
+  const section = $('#sessionsSection');
+  const toggle = $('#sessionsToggle');
+  const badge = $('#sessionsCountBadge');
+  const list = $('#threadList');
+  if (badge) {
+    badge.hidden = count <= 0;
+    badge.textContent = count > 99 ? '99+' : (count > 0 ? String(count) : '');
+  }
+  const hiddenSection = !searching && state.sessionsSectionMinimized;
+  if (section) section.hidden = hiddenSection;
+  const expanded = searching || !state.sessionsSectionCollapsed;
+  if (toggle) {
+    toggle.setAttribute('aria-expanded', String(expanded));
+    toggle.title = expanded ? '收起 Sessions 列表' : '展开 Sessions 列表';
+  }
+  if (list) list.hidden = !expanded;
+}
+
 function restoreAllCollapsedThreads({ folderPrefix = '' } = {}) {
   const { visible: rawVisible } = sidebarThreadPartition();
   const visible = sortSessionsStable(rawVisible, (thread) => thread.tmux?.name || thread.name || thread.id);
@@ -1691,6 +1737,9 @@ function restoreAllCollapsedThreads({ folderPrefix = '' } = {}) {
     localStorage,
     state.minimizedSessions.filter((name) => !looseToRestore.has(name)),
   );
+  if (state.sessionsSectionMinimized) {
+    state.sessionsSectionMinimized = saveSessionsSectionMinimized(localStorage, false);
+  }
   workstation?.restoreAllCollapsedStation?.();
   renderThreadList({ force: true });
 }
@@ -1997,10 +2046,14 @@ function minimizedThreadFoldersDock(folders) {
   return dock;
 }
 
-function collapsedStationDock(station) {
+const FOLDED_ICON_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 3 7.5 12 12l9-4.5L12 3Z"/><path d="m3 12 9 4.5 9-4.5M3 16.5 12 21l9-4.5"/></svg>';
+const SESSIONS_ICON_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="m7.5 9.5 3 2.5-3 2.5M12.5 14.5h4"/></svg>';
+
+function collapsedStationDock(station, sessionsSummary = null) {
   const navItems = station?.navItems || [];
   const bots = station?.bots || [];
-  if (!navItems.length && !bots.length) return null;
+  const hasSessions = Boolean(sessionsSummary);
+  if (!navItems.length && !bots.length && !hasSessions) return null;
   const dock = element('div', 'session-station-dock');
   dock.setAttribute('aria-label', '已收起的导航与 Bot');
   for (const item of navItems) {
@@ -2056,6 +2109,33 @@ function collapsedStationDock(station) {
     row.append(btn, restoreBtn);
     dock.append(row);
   }
+  if (hasSessions) {
+    const label = `展开 Sessions${sessionsSummary.count > 0 ? `（${sessionsSummary.count} 个会话）` : ''}`;
+    const chip = element('button', `session-folder-chip session-nav-chip${sessionsSummary.active ? ' contains-active' : ''}`);
+    chip.type = 'button';
+    chip.dataset.restoreSessionsSection = '';
+    chip.title = label;
+    chip.setAttribute('aria-label', label);
+    chip.innerHTML = SESSIONS_ICON_SVG;
+    chip.append(element('span', 'session-folder-chip-name', 'Sessions'));
+    if (sessionsSummary.alertStatus) {
+      const dot = element('span', `presence ${sessionsSummary.alertStatus} session-chip-dot`);
+      dot.setAttribute('aria-hidden', 'true');
+      chip.append(dot);
+    }
+    if (sessionsSummary.count > 0) {
+      chip.append(element('span', 'session-collapsed-badge', sessionsSummary.count > 99 ? '99+' : String(sessionsSummary.count)));
+    }
+    const restoreMark = element('span', 'session-folder-chip-restore');
+    restoreMark.setAttribute('aria-hidden', 'true');
+    restoreMark.append(restoreSessionIcon());
+    chip.append(restoreMark);
+    chip.addEventListener('click', () => {
+      setSessionsSectionMinimizedState(false, { expand: true });
+      $('#sessionsToggle')?.focus({ preventScroll: true });
+    });
+    dock.append(chip);
+  }
   for (const bot of bots) {
     const openLabel = `打开 ${bot.name}（${bot.label}）`;
     const restoreLabel = `将 ${bot.name} 恢复到 Bots`;
@@ -2088,16 +2168,22 @@ function collapsedStationDock(station) {
   return dock;
 }
 
-function minimizedThreadsDrawer(folders, threads, { folderPrefix = '', station = null } = {}) {
+function minimizedThreadsDrawer(folders, threads, { folderPrefix = '', station = null, sessionsSummary = null } = {}) {
   const navItems = folderPrefix ? [] : (station?.navItems || []);
   const bots = folderPrefix ? [] : (station?.bots || []);
-  const count = navItems.length + bots.length + folders.length + threads.length;
+  const foldedSessionsSection = folderPrefix ? null : sessionsSummary;
+  const count = navItems.length + bots.length + (foldedSessionsSection ? 1 : 0) + folders.length + threads.length;
   const inFolder = Boolean(folderPrefix);
   const allThreads = [...threads, ...folders.flatMap((entry) => entry.items)];
   const containsActive = allThreads.some(isThreadActive)
     || navItems.some((item) => item.active)
-    || bots.some((bot) => bot.active);
+    || bots.some((bot) => bot.active)
+    || Boolean(foldedSessionsSection?.active);
   let alertStatus = collapsedThreadsAlertStatus(allThreads);
+  if (alertStatus !== 'problem' && foldedSessionsSection?.alertStatus) {
+    if (foldedSessionsSection.alertStatus === 'problem') alertStatus = 'problem';
+    else if (foldedSessionsSection.alertStatus === 'working') alertStatus = 'working';
+  }
   if (alertStatus !== 'problem') {
     for (const item of navItems) {
       if (item.alertStatus === 'problem') { alertStatus = 'problem'; break; }
@@ -2111,41 +2197,79 @@ function minimizedThreadsDrawer(folders, threads, { folderPrefix = '', station =
       if (bot.tone === 'working' || bot.tone === 'background') alertStatus = 'working';
     }
   }
-  const drawer = element('details', `session-collapsed-drawer${inFolder ? ' in-folder' : ''}${containsActive ? ' contains-active' : ''}`);
+  const drawer = element('details', `session-collapsed-drawer${inFolder ? ' in-folder' : ' is-top-section'}${containsActive ? ' contains-active' : ''}`);
   if (inFolder) drawer.dataset.collapsedDrawerFolder = folderPrefix;
   else drawer.dataset.collapsedDrawer = 'root';
   drawer.open = inFolder ? state.openInFolderCollapsedDrawers.has(folderPrefix) : state.collapsedSessionsDrawerOpen;
-  const summary = element('summary', 'session-collapsed-summary');
+  const summary = element('summary', inFolder ? 'session-collapsed-summary' : 'session-collapsed-summary station-entry station-top-entry');
   summary.setAttribute('aria-label', `Folded，共 ${count} 项`);
-  const chevron = element('span', 'session-collapsed-chevron', '›');
-  chevron.setAttribute('aria-hidden', 'true');
-  const restoreAll = element('button', 'session-collapsed-restore-all', '全部展开');
-  restoreAll.type = 'button';
-  restoreAll.disabled = state.sessionClosePending;
-  restoreAll.dataset.restoreAllCollapsed = folderPrefix;
-  restoreAll.title = '全部展开';
-  restoreAll.setAttribute('aria-label', '全部展开 Folded 项');
-  restoreAll.addEventListener('click', (event) => {
-    event.preventDefault();
-    event.stopPropagation();
-    restoreAllCollapsedThreads({ folderPrefix });
-  });
-  summary.append(
-    chevron,
-    element('span', 'session-collapsed-label', 'Folded'),
-    element('span', 'session-collapsed-count', count),
-  );
-  if (alertStatus) {
-    const alertDot = element('span', `presence ${alertStatus} session-collapsed-alert`);
-    alertDot.setAttribute('aria-hidden', 'true');
-    summary.append(alertDot);
-  }
-  summary.append(restoreAll);
   const body = element('div', 'session-collapsed-body');
-  const stationNode = inFolder ? null : collapsedStationDock(station);
-  if (stationNode) body.append(stationNode);
-  if (folders.length) body.append(minimizedThreadFoldersDock(folders));
-  if (threads.length) body.append(minimizedThreadsDock(threads, { inFolder }));
+  if (inFolder) {
+    const chevron = element('span', 'session-collapsed-chevron', '›');
+    chevron.setAttribute('aria-hidden', 'true');
+    const restoreAll = element('button', 'session-collapsed-restore-all', '全部展开');
+    restoreAll.type = 'button';
+    restoreAll.disabled = state.sessionClosePending;
+    restoreAll.dataset.restoreAllCollapsed = folderPrefix;
+    restoreAll.title = '全部展开';
+    restoreAll.setAttribute('aria-label', '全部展开 Folded 项');
+    restoreAll.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      restoreAllCollapsedThreads({ folderPrefix });
+    });
+    summary.append(
+      chevron,
+      element('span', 'session-collapsed-label', 'Folded'),
+      element('span', 'session-collapsed-count', count),
+    );
+    if (alertStatus) {
+      const alertDot = element('span', `presence ${alertStatus} session-collapsed-alert`);
+      alertDot.setAttribute('aria-hidden', 'true');
+      summary.append(alertDot);
+    }
+    summary.append(restoreAll);
+    if (threads.length) body.append(minimizedThreadsDock(threads, { inFolder: true }));
+  } else {
+    summary.innerHTML = FOLDED_ICON_SVG;
+    summary.append(element('span', 'session-collapsed-label', 'Folded'));
+    if (alertStatus) {
+      const alertDot = element('span', `presence ${alertStatus} session-collapsed-alert`);
+      alertDot.setAttribute('aria-hidden', 'true');
+      summary.append(alertDot);
+    }
+    summary.append(element('span', 'session-collapsed-count station-badge station-badge-muted', count > 99 ? '99+' : String(count)));
+    const chevron = element('span', 'station-chevron session-collapsed-chevron');
+    chevron.setAttribute('aria-hidden', 'true');
+    const restoreAll = element('button', 'session-collapsed-restore-all is-icon');
+    restoreAll.type = 'button';
+    restoreAll.disabled = state.sessionClosePending;
+    restoreAll.dataset.restoreAllCollapsed = '';
+    restoreAll.title = '全部展开';
+    restoreAll.setAttribute('aria-label', '全部展开 Folded 项');
+    restoreAll.append(restoreSessionIcon());
+    restoreAll.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      restoreAllCollapsedThreads({ folderPrefix: '' });
+    });
+    summary.append(chevron, restoreAll);
+    const stationNode = collapsedStationDock(station, foldedSessionsSection);
+    if (stationNode) body.append(stationNode);
+    if (folders.length) body.append(minimizedThreadFoldersDock(folders));
+    if (threads.length) body.append(minimizedThreadsDock(threads, { inFolder: false }));
+    const footerRestore = element('button', 'session-collapsed-footer-restore', '全部展开');
+    footerRestore.type = 'button';
+    footerRestore.disabled = state.sessionClosePending;
+    footerRestore.dataset.restoreAllCollapsed = '';
+    footerRestore.title = '全部展开回上方';
+    footerRestore.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      restoreAllCollapsedThreads({ folderPrefix: '' });
+    });
+    body.append(footerRestore);
+  }
   drawer.append(summary, body);
   drawer.addEventListener('toggle', () => setCollapsedSessionsDrawerOpen(drawer.open, folderPrefix));
   return drawer;
@@ -2200,9 +2324,9 @@ function renderThreadList({ force = false } = {}) {
   const signature = computeThreadListSignature(searchPool, hidden.length, query, botCount);
   if (!force && signature === threadListRenderSignature) return;
   threadListRenderSignature = signature;
-  const scrollTop = list.scrollTop;
+  const scrollHost = $('#sidebarScroll');
+  const scrollTop = scrollHost ? scrollHost.scrollTop : list.scrollTop;
   const collapsedHost = $('#collapsedSessionsHost');
-  const collapsedBodyScrollTop = collapsedHost?.querySelector('.session-collapsed-body')?.scrollTop || 0;
   const scope = $('#threadDrawer') || list;
   const focusedThread = document.activeElement?.closest?.('[data-thread-id]');
   const focusedThreadId = focusedThread?.dataset.threadId;
@@ -2215,58 +2339,77 @@ function renderThreadList({ force = false } = {}) {
   const focusedCollapsedNav = document.activeElement?.closest?.('[data-open-collapsed-nav]')?.dataset.openCollapsedNav;
   const focusedCollapsedBot = document.activeElement?.closest?.('[data-open-collapsed-bot]')?.dataset.openCollapsedBot;
   const stationCollapsed = workstation?.collapsedState?.() || { signature: '', navItems: [], bots: [] };
-  const hasStationCollapsed = Boolean(stationCollapsed.navItems.length || stationCollapsed.bots.length);
+  const searching = Boolean(query.trim());
+  const buildFoldedSessionsSummary = (threadsInSection) => {
+    if (searching || !state.sessionsSectionMinimized) return null;
+    return {
+      count: threadsInSection.length,
+      active: threadsInSection.some(isThreadActive),
+      alertStatus: collapsedThreadsAlertStatus(threadsInSection),
+    };
+  };
   const renderCollapsedHost = (drawerNode) => {
     if (!collapsedHost) return;
     if (drawerNode) {
       collapsedHost.replaceChildren(drawerNode);
       collapsedHost.hidden = false;
-      const body = collapsedHost.querySelector('.session-collapsed-body');
-      if (body) body.scrollTop = collapsedBodyScrollTop;
     } else {
       collapsedHost.replaceChildren();
       collapsedHost.hidden = true;
     }
   };
-  if (!query.trim() && !visible.length) {
+  if (!searching && !visible.length) {
+    syncSessionsSectionChrome({ count: 0, searching: false });
     list.replaceChildren(threadListEmpty(hidden.length, botCount));
-    renderCollapsedHost(hasStationCollapsed ? minimizedThreadsDrawer([], [], { station: stationCollapsed }) : null);
+    const foldedSessions = buildFoldedSessionsSummary([]);
+    const hasDrawer = Boolean(stationCollapsed.navItems.length || stationCollapsed.bots.length || foldedSessions);
+    renderCollapsedHost(hasDrawer ? minimizedThreadsDrawer([], [], { station: stationCollapsed, sessionsSummary: foldedSessions }) : null);
+    if (scrollHost) scrollHost.scrollTop = scrollTop;
     return;
   }
   const indexByThread = new Map(visible.map((thread, index) => [thread, index]));
   const matches = filterSessionNames(searchPool, query, thread => thread.tmux?.name || thread.name || thread.preview);
   if (!matches.length) {
+    syncSessionsSectionChrome({ count: 0, searching });
     list.textContent = '没有匹配的会话，请更换关键词';
     renderCollapsedHost(null);
+    if (scrollHost) scrollHost.scrollTop = scrollTop;
     return;
   }
-  const searching = Boolean(query.trim());
   const entries = searching ? matches.map(item => ({ type: 'session', item })) : groupSessionsByPrefix(matches, state.folderSessionPrefixes, (thread) => thread.tmux?.name);
   const visibleFolderNodes = [];
   const minimizedFolders = [];
   const minimizedLooseThreads = [];
   const looseThreadNodes = [];
+  const displayedThreads = [];
   for (const entry of entries) {
     if (entry.type === 'folder') {
       if (state.minimizedSessionFolders.includes(entry.prefix)) minimizedFolders.push(entry);
-      else visibleFolderNodes.push(threadFolder(entry, indexByThread));
+      else {
+        visibleFolderNodes.push(threadFolder(entry, indexByThread));
+        displayedThreads.push(...entry.items);
+      }
     } else if (!searching && entry.item.tmux?.name && state.minimizedSessions.includes(entry.item.tmux.name)) {
       minimizedLooseThreads.push(entry.item);
     } else {
       looseThreadNodes.push(threadRow(entry.item, indexByThread.has(entry.item) ? indexByThread.get(entry.item) : -1));
+      displayedThreads.push(entry.item);
     }
   }
+  syncSessionsSectionChrome({ count: displayedThreads.length, searching });
   const drawerStation = searching ? null : stationCollapsed;
+  const foldedSessions = buildFoldedSessionsSummary(displayedThreads);
   const hasCollapsedDrawer = Boolean(
     !searching && (
       minimizedFolders.length
       || minimizedLooseThreads.length
+      || foldedSessions
       || drawerStation?.navItems?.length
       || drawerStation?.bots?.length
     ),
   );
   list.replaceChildren(...visibleFolderNodes, ...looseThreadNodes);
-  renderCollapsedHost(hasCollapsedDrawer ? minimizedThreadsDrawer(minimizedFolders, minimizedLooseThreads, { station: drawerStation }) : null);
+  renderCollapsedHost(hasCollapsedDrawer ? minimizedThreadsDrawer(minimizedFolders, minimizedLooseThreads, { station: drawerStation, sessionsSummary: foldedSessions }) : null);
   if (focusedThreadId) {
     [...scope.querySelectorAll('[data-thread-id]')]
       .find((row) => row.dataset.threadId === focusedThreadId && row.dataset.tmuxSession === focusedTmuxSession
@@ -2292,8 +2435,18 @@ function renderThreadList({ force = false } = {}) {
     [...scope.querySelectorAll('[data-open-collapsed-bot]')]
       .find((btn) => btn.dataset.openCollapsedBot === focusedCollapsedBot)?.focus({ preventScroll: true });
   }
-  list.scrollTop = scrollTop;
+  if (scrollHost) scrollHost.scrollTop = scrollTop;
+  else list.scrollTop = scrollTop;
 }
+
+$('#sessionsToggle')?.addEventListener('click', () => setSessionsSectionCollapsedState(!state.sessionsSectionCollapsed));
+$('#sessionsCollapseBtn')?.addEventListener('click', (event) => {
+  event.stopPropagation();
+  setSessionsSectionMinimizedState(true);
+  const root = document.querySelector('[data-collapsed-drawer="root"]');
+  if (root?.open) root.querySelector('[data-restore-sessions-section]')?.focus({ preventScroll: true });
+  else root?.querySelector('.session-collapsed-summary')?.focus({ preventScroll: true });
+});
 
 function renderHeader() {
   const details = providerDetails();
@@ -4977,6 +5130,8 @@ window.addEventListener('storage', (event) => {
     SESSION_FOLDER_MINIMIZED_STORAGE_KEY,
     SESSION_MINIMIZED_STORAGE_KEY,
     SESSION_COLLAPSED_DRAWER_OPEN_STORAGE_KEY,
+    SESSION_SECTION_COLLAPSED_STORAGE_KEY,
+    SESSION_SECTION_MINIMIZED_STORAGE_KEY,
   ]);
   if (event.key !== null && !displayKeys.has(event.key)) return;
   state.hiddenSessionPrefixes = loadHiddenSessionPrefixes(localStorage);
@@ -4985,6 +5140,8 @@ window.addEventListener('storage', (event) => {
   state.minimizedSessionFolders = loadMinimizedSessionFolders(localStorage);
   state.minimizedSessions = loadMinimizedSessions(localStorage);
   state.collapsedSessionsDrawerOpen = loadCollapsedSessionsDrawerOpen(localStorage);
+  state.sessionsSectionCollapsed = loadSessionsSectionCollapsed(localStorage);
+  state.sessionsSectionMinimized = loadSessionsSectionMinimized(localStorage);
   renderThreadList();
   if ($('#sessionVisibilityDialog').open) {
     $('#folderSessionPrefixesInput').value = state.folderSessionPrefixes.join('\n');

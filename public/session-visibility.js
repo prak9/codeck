@@ -4,6 +4,8 @@ export const SESSION_FOLDER_EXPANSION_STORAGE_KEY = 'codeck-expanded-session-fol
 export const SESSION_FOLDER_MINIMIZED_STORAGE_KEY = 'codeck-minimized-session-folders-v1';
 export const SESSION_MINIMIZED_STORAGE_KEY = 'codeck-minimized-sessions-v1';
 export const SESSION_COLLAPSED_DRAWER_OPEN_STORAGE_KEY = 'codeck-collapsed-sessions-open-v1';
+export const SESSION_SECTION_COLLAPSED_STORAGE_KEY = 'codeck-sessions-section-collapsed-v1';
+export const SESSION_SECTION_MINIMIZED_STORAGE_KEY = 'codeck-sessions-section-minimized-v1';
 export const SESSION_SEARCH_COLLAPSED_STORAGE_KEY = 'codeck-session-search-collapsed-v1';
 
 const MAX_PREFIX_RULES = 100;
@@ -301,6 +303,44 @@ export function saveCollapsedSessionsDrawerOpen(storage, open) {
   try {
     if (value) storage?.setItem(SESSION_COLLAPSED_DRAWER_OPEN_STORAGE_KEY, '1');
     else storage?.removeItem(SESSION_COLLAPSED_DRAWER_OPEN_STORAGE_KEY);
+  } catch {
+    // Ignore storage write denial in private browsing modes.
+  }
+  return value;
+}
+
+export function loadSessionsSectionCollapsed(storage) {
+  try {
+    return storage?.getItem(SESSION_SECTION_COLLAPSED_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function saveSessionsSectionCollapsed(storage, collapsed) {
+  const value = Boolean(collapsed);
+  try {
+    if (value) storage?.setItem(SESSION_SECTION_COLLAPSED_STORAGE_KEY, '1');
+    else storage?.removeItem(SESSION_SECTION_COLLAPSED_STORAGE_KEY);
+  } catch {
+    // Ignore storage write denial in private browsing modes.
+  }
+  return value;
+}
+
+export function loadSessionsSectionMinimized(storage) {
+  try {
+    return storage?.getItem(SESSION_SECTION_MINIMIZED_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function saveSessionsSectionMinimized(storage, minimized) {
+  const value = Boolean(minimized);
+  try {
+    if (value) storage?.setItem(SESSION_SECTION_MINIMIZED_STORAGE_KEY, '1');
+    else storage?.removeItem(SESSION_SECTION_MINIMIZED_STORAGE_KEY);
   } catch {
     // Ignore storage write denial in private browsing modes.
   }
