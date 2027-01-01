@@ -155,13 +155,16 @@ export function createContextHub({
         const excerpt = bodyHit
           ? makeExcerpt(item.content || '', bodyHit.pos, clean.length)
           : String(item.content || '').replace(/\s+/gu, ' ').trim().slice(0, 220);
+        const imgTag = item.image ? ` · 图片(${Math.max(1, Math.round((item.image.size || 0) / 1024))}KB)` : '';
+        const textLen = (item.content || '').length;
+        const sizeLabel = textLen > 0 ? ` · ${textLen} 字` : (item.image ? '' : ' · 0 字');
         hits.push({
           kind: 'clipboard',
           id: item.id,
           pinned: Boolean(item.pinned),
           title: item.title || '未命名剪贴板',
-          subtitle: `系统剪贴板${item.pinned ? ' · ★置顶' : ''} · ${(item.content || '').length} 字`,
-          excerpt,
+          subtitle: `系统剪贴板${item.pinned ? ' · ★置顶' : ''}${imgTag}${sizeLabel}`,
+          excerpt: excerpt || (item.image ? '[图片剪贴板]' : ''),
           content: item.content || '',
           at: item.updatedAt || item.createdAt || '',
           score: (titleHit?.exact ? 105 : titleHit ? 88 : 74) + (item.pinned ? 8 : 0),

@@ -423,8 +423,15 @@ test('both terminal and remote views wire Inbox navigation and owner-only defaul
     fs.readFile(new URL('../public/workstation.css', import.meta.url), 'utf8'),
   ]);
   for (const [name, html] of [['index.html', indexHtml], ['remote.html', remoteHtml]]) {
+    assert.match(html, /id="stationSpacesSection"[^>]*hidden/, `${name} hides collapsible Workspace nav section by default for non-owner isolation`);
+    assert.match(html, /id="stationSpacesToggle"[^>]*aria-controls="stationSpaces"/, `${name} wires Workspace collapse toggle`);
+    assert.match(html, /id="spacesInboxBadge"[^>]*hidden/, `${name} includes collapsed Workspace unread badge`);
     assert.match(html, /id="inboxButton"[^>]*hidden/, `${name} hides inboxButton by default for non-owner isolation`);
     assert.match(html, /id="pagesButton"[^>]*hidden/, `${name} hides pagesButton by default for non-owner isolation`);
+    assert.match(html, /id="docsButton"[^>]*hidden/, `${name} hides docsButton by default for non-owner isolation`);
+    assert.match(html, /id="docsCountBadge"[^>]*hidden/, `${name} includes docs count badge`);
+    assert.match(html, /id="driveButton"[^>]*hidden/, `${name} hides driveButton by default for non-owner isolation`);
+    assert.match(html, /id="driveCountBadge"[^>]*hidden/, `${name} includes drive count badge`);
     assert.match(html, /id="botsSection"[^>]*hidden/, `${name} promotes Bots to a top-level owner-only section`);
     assert.match(html, /id="botsCountBadge"[^>]*hidden/, `${name} includes bots count badge`);
     assert.match(html, /id="workstationGroup"[^>]*hidden/, `${name} hides 工作台 (Automations) by default`);

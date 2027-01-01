@@ -214,21 +214,23 @@ test('Blackboard-Anchored Handoff injects project blackboard anchor automaticall
   assert.match(submitted[0].text, /优先保障协议兼容性/);
 });
 
-test('Pages UI bundles Project Blackboard tab and stylesheet cleanly', async () => {
+test('Docs UI exposes standalone Project Blackboard view and stylesheet cleanly', async () => {
   const [wsJs, wsCss, indexHtml, remoteHtml] = await Promise.all([
     fs.readFile(path.resolve('public/workstation.js'), 'utf8'),
     fs.readFile(path.resolve('public/workstation.css'), 'utf8'),
     fs.readFile(path.resolve('public/index.html'), 'utf8'),
     fs.readFile(path.resolve('public/remote.html'), 'utf8'),
   ]);
-  assert.match(wsJs, /项目黑板（/);
+  assert.match(wsJs, /async function renderDocsView\(/);
   assert.match(wsJs, /\/api\/blackboards/);
   assert.match(wsJs, /复制 llms\.txt/);
   assert.match(wsJs, /复制交接锚点/);
   assert.match(wsJs, /对抗 Review/);
   assert.match(wsCss, /\.ws-bb-workspace/);
-  assert.match(indexHtml, /workstation\.css\?v=23/);
-  assert.match(remoteHtml, /workstation\.css\?v=23/);
+  assert.match(indexHtml, /id="docsButton"[^>]*hidden[^>]*>[\s\S]*?Docs/);
+  assert.match(remoteHtml, /id="docsButton"[^>]*hidden[^>]*>[\s\S]*?Docs/);
+  assert.match(indexHtml, /workstation\.css\?v=24/);
+  assert.match(remoteHtml, /workstation\.css\?v=24/);
 });
 
 test('Project Blackboard fair quota prevents a huge docs directory from starving sibling journal/plan directories', async (t) => {

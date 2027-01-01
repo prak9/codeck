@@ -923,10 +923,19 @@ export function formatClientResult(value) {
   }
   if (value.command) return `提交路径已返回；请读取会话核实接收和结果。commandId: ${value.command.id}`;
   if (value.clipboards) {
-    return value.clipboards.map((c) => `${c.id}\t${c.pinned ? '★' : '-'}\t${c.title}\t${(c.content || '').length}字`).join('\n') || '暂无剪贴板条目';
+    return value.clipboards.map((c) => {
+      const parts = [];
+      if (c.image) parts.push(`图片(${Math.max(1, Math.round((c.image.size || 0) / 1024))}KB)`);
+      if ((c.content || '').length || !c.image) parts.push(`${(c.content || '').length}字`);
+      return `${c.id}\t${c.pinned ? '★' : '-'}\t${c.title}\t${parts.join('+')}`;
+    }).join('\n') || '暂无剪贴板条目';
   }
   if (value.id && typeof value.content === 'string' && Object.hasOwn(value, 'pinned')) {
-    return `${value.id}${value.pinned ? ' ★' : ''} · ${value.title}\n\n${value.content}`;
+    const imgLine = value.image
+      ? `[图片 · ${Math.max(1, Math.round((value.image.size || 0) / 1024))}KB · ${value.image.url || value.image.fileName || ''}]`
+      : '';
+    const body = [imgLine, value.content].filter(Boolean).join('\n\n');
+    return `${value.id}${value.pinned ? ' ★' : ''} · ${value.title}${body ? `\n\n${body}` : ''}`;
   }
   if (value.deletedClipboard && value.id) return `已删除剪贴板 ${value.id}`;
   if (value.deletedBlackboard && value.id) return `已移除项目黑板 ${value.id}`;

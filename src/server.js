@@ -43,6 +43,7 @@ import { understandTelegram } from './telegram-routing.js';
 import { createTelegramTask } from './telegram-task.js';
 import { createPageStore, mountPublishedPages } from './published-pages.js';
 import { createClipboardStore, mountClipboardRoutes } from './clipboards.js';
+import { createDriveStore, mountDriveRoutes } from './drive.js';
 import { createBlackboardStore, mountBlackboardRoutes } from './blackboards.js';
 import { createContextHub, mountContextRoutes } from './context-search.js';
 import { createAgentImages } from './agent-images.js';
@@ -95,6 +96,7 @@ const checkpoints = await createCheckpoints(path.join(dataDir, 'checkpoints.json
 const workfiles = createWorkfiles(path.join(dataDir, 'workfiles'), { uploadRoot: serverUploadRoot });
 const pageStore = createPageStore(path.join(dataDir, 'pages'));
 const clipboardStore = createClipboardStore(path.join(dataDir, 'clipboards.json'));
+const driveStore = createDriveStore(process.env.CODECK_DRIVE_DIR || path.join(dataDir, 'drive'));
 const blackboardStore = createBlackboardStore(path.join(dataDir, 'blackboards.json'));
 const mobileReleases = createMobileReleaseService({ directory: path.join(dataDir, 'ios-releases') });
 const alwaysOnStore = new AlwaysOnStore(path.join(dataDir, 'super-agent.db'));
@@ -263,7 +265,11 @@ app.use('/api', (_req, res, next) => {
   next();
 }, authenticateApiRequest);
 app.use('/api', (req, res, next) => {
-  if (req.method === 'POST' && ['/uploads/images', '/uploads/files'].includes(req.path)) return next();
+  const normalizedPath = (req.path.length > 1 ? req.path.replace(/\/+$/u, '') : req.path).toLowerCase();
+  if (
+    (req.method === 'POST' && ['/uploads/images', '/uploads/files', '/clipboards/image', '/drive/upload'].includes(normalizedPath))
+    || (req.method === 'PUT' && /^\/clipboards\/[^/]+\/image$/u.test(normalizedPath))
+  ) return next();
   if (req.auth?.owner) {
     if (req.path === '/pages' || req.path.startsWith('/pages/')) return parsePageJson(req, res, next);
     return parseOwnerJson(req, res, next);
@@ -324,6 +330,7 @@ app.use('/pages', parseBrowserActionJson);
 app.use('/blackboards', parseBrowserActionJson);
 app.use('/collectors', parseBrowserActionJson);
 mountClipboardRoutes(app, { store: clipboardStore, ownerOnly });
+mountDriveRoutes(app, { store: driveStore, ownerOnly });
 mountBlackboardRoutes(app, {
   store: blackboardStore,
   ownerOnly,
