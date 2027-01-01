@@ -181,7 +181,7 @@
 .station-preview-list {
   margin: 1px 0 4px 15px; padding: 2px 0 2px 7px;
   border-left: 1px solid var(--line);
-  max-height: min(26vh, 210px); overflow-y: auto; overscroll-behavior: contain;
+  max-height: min(46vh, 420px); overflow-y: auto; overscroll-behavior: contain;
   display: flex; flex-direction: column; gap: 1px;
   scrollbar-width: thin; scrollbar-color: #ffffff20 transparent;
 }

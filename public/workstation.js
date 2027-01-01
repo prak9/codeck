@@ -101,7 +101,7 @@ function compactPreviewDate(isoOrMs) {
   return sameDay ? `${pad(d.getHours())}:${pad(d.getMinutes())}` : `${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
-export function buildInboxPreviewItems(inboxData, limit = 5) {
+export function buildInboxPreviewItems(inboxData, limit = Infinity) {
   const todos = inboxData?.todos || {};
   const interactions = Array.isArray(todos.interactions) ? todos.interactions : [];
   const approvals = Array.isArray(todos.approvals) ? todos.approvals : [];
@@ -111,7 +111,7 @@ export function buildInboxPreviewItems(inboxData, limit = 5) {
   const items = [];
   for (const item of interactions) {
     const session = item?.target?.session || '';
-    const raw = item?.title || item?.prompt || item?.question || item?.summary || item?.label || '等待回复';
+    const raw = item?.title || item?.text || item?.prompt || item?.question || item?.summary || item?.label || '等待回复';
     items.push({
       kind: 'interaction',
       tone: 'danger',
@@ -161,7 +161,8 @@ export function buildInboxPreviewItems(inboxData, limit = 5) {
       fullTitle: display.title || review?.title || '夜间复盘',
     });
   }
-  const visible = items.slice(0, Math.max(0, limit));
+  const cap = Number.isFinite(limit) ? Math.max(0, limit) : items.length;
+  const visible = items.slice(0, cap);
   return {
     items: visible,
     total,
@@ -169,7 +170,7 @@ export function buildInboxPreviewItems(inboxData, limit = 5) {
   };
 }
 
-export function buildOutboxPreviewItems(pages, limit = 5) {
+export function buildOutboxPreviewItems(pages, limit = Infinity) {
   const list = Array.isArray(pages) ? [...pages] : [];
   list.sort((a, b) => {
     const ta = Date.parse(a?.updatedAt || a?.createdAt || '') || 0;
@@ -177,7 +178,8 @@ export function buildOutboxPreviewItems(pages, limit = 5) {
     return tb - ta;
   });
   const total = list.length;
-  const visible = list.slice(0, Math.max(0, limit)).map(page => ({
+  const cap = Number.isFinite(limit) ? Math.max(0, limit) : total;
+  const visible = list.slice(0, cap).map(page => ({
     id: String(page?.id || ''),
     title: trimCleanTitle(page?.title || page?.id || '未命名页面', 42),
     fullTitle: [page?.folder, page?.title || page?.id].filter(Boolean).join(' · '),
@@ -210,7 +212,7 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
   panel.innerHTML = '<div class="station-inner"><header class="station-heading"><h2 id="stationTitle" tabindex="-1"></h2><div class="station-actions" data-tools></div></header><p class="station-error" role="status" hidden></p><div data-body></div></div>';
   host.append(panel);
   const heading = panel.querySelector('h2'), tools = panel.querySelector('[data-tools]'), body = panel.querySelector('[data-body]'), error = panel.querySelector('[role=status]');
-  let tasks = [], bots = [], inboxPreviewData = null, outboxPreviewPages = [], authenticated = '', timer, generation = 0, lastBotLiveSignature = '', lastBotSessionsKey = '', lastCollapsedSignature = '';
+  let tasks = [], bots = [], inboxPreviewData = null, outboxPreviewPages = null, authenticated = '', timer, generation = 0, lastBotLiveSignature = '', lastBotSessionsKey = '', lastCollapsedSignature = '';
   let route = null, opener = null, revision = 0, inflight, loaded = false, pendingRead = 0, cleanupCurrentView = null;
   function disposeCurrentView() {
     const fn = cleanupCurrentView;
@@ -410,7 +412,7 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
       inboxPreviewList.replaceChildren();
       return;
     }
-    const { items, total, remaining } = buildInboxPreviewItems(inboxPreviewData, 5);
+    const { items, total, remaining } = buildInboxPreviewItems(inboxPreviewData);
     const nodes = [];
     if (!items.length) {
       nodes.push(el('p', inboxPreviewData ? '暂无待处理' : '正在读取…', 'station-preview-empty'));
@@ -455,10 +457,10 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
       pagesPreviewList.replaceChildren();
       return;
     }
-    const { items, total, remaining } = buildOutboxPreviewItems(outboxPreviewPages, 5);
+    const { items, total, remaining } = buildOutboxPreviewItems(outboxPreviewPages);
     const nodes = [];
     if (!items.length) {
-      nodes.push(el('p', '暂无已发布页面', 'station-preview-empty'));
+      nodes.push(el('p', outboxPreviewPages ? '暂无已发布页面' : '正在读取…', 'station-preview-empty'));
     } else {
       for (const item of items) {
         const link = el('a', null, 'station-preview-row');
@@ -605,7 +607,7 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
 
   function updatePagesBadge(count, pages = undefined) {
     if (Array.isArray(pages)) outboxPreviewPages = pages;
-    else if (count === 0 && pages === null) outboxPreviewPages = [];
+    else if (count === 0 && pages === null) outboxPreviewPages = null;
     const total = Number(count) || 0;
     navCounts.pages = total;
     if (pagesCountBadge) {

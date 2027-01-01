@@ -448,10 +448,10 @@ test('both terminal and remote views wire Inbox navigation and owner-only defaul
     assert.match(html, /id="stationInboxBadge"[^>]*hidden/, `${name} includes workstation summary badge`);
   }
   const { sortWorkstationBots, buildInboxPreviewItems, buildOutboxPreviewItems } = await import('../public/workstation.js');
-  const inboxPreview = buildInboxPreviewItems({
+  const inboxSample = {
     counts: { todos: 7 },
     todos: {
-      interactions: [{ title: '需要确认参数', target: { session: 'quant-exp' } }],
+      interactions: [{ title: '需要确认参数', target: { session: 'quant-exp' } }, { text: '检查回测指标', target: { session: 'alpha' } }],
       approvals: [{ title: '执行发布命令', sessionName: 'codeck' }],
       proposals: [
         { id: 'p1', title: '[TOP 1] 2027-01-01 · Intel 公告', source: 'invest_monitor', createdAt: 1700000000000 },
@@ -459,23 +459,36 @@ test('both terminal and remote views wire Inbox navigation and owner-only defaul
       ],
       nightlyReviews: [{ id: 'n1', title: '夜间复盘：重复交代' }, { id: 'n2', title: '夜间复盘：纠偏' }],
     },
-  }, 4);
+  };
+  const inboxPreview = buildInboxPreviewItems(inboxSample, 4);
   assert.equal(inboxPreview.items.length, 4);
   assert.equal(inboxPreview.remaining, 3);
   assert.equal(inboxPreview.items[0].kind, 'interaction');
   assert.equal(inboxPreview.items[0].tone, 'danger');
-  assert.equal(inboxPreview.items[1].kind, 'approval');
-  assert.equal(inboxPreview.items[2].tone, 'danger');
-  const outboxPreview = buildOutboxPreviewItems([
+  assert.equal(inboxPreview.items[1].title, '检查回测指标');
+  assert.equal(inboxPreview.items[2].kind, 'approval');
+  assert.equal(inboxPreview.items[3].tone, 'danger');
+  const inboxAll = buildInboxPreviewItems(inboxSample);
+  assert.equal(inboxAll.items.length, 7);
+  assert.equal(inboxAll.remaining, 0);
+  const outboxPages = [
     { id: 'old', title: 'Old Page', updatedAt: '2026-12-20T00:00:00.000Z' },
     { id: 'new', title: 'Joe 期货日报', folder: '期货日报', updatedAt: '2026-12-31T10:00:00.000Z' },
     { id: 'mid', title: 'Mid Page', updatedAt: '2026-12-28T00:00:00.000Z' },
-  ], 2);
+    { id: 'p4', title: 'Page 4', updatedAt: '2026-12-27T00:00:00.000Z' },
+    { id: 'p5', title: 'Page 5', updatedAt: '2026-12-26T00:00:00.000Z' },
+    { id: 'p6', title: 'Page 6', updatedAt: '2026-12-25T00:00:00.000Z' },
+    { id: 'p7', title: 'Page 7', updatedAt: '2026-12-24T00:00:00.000Z' },
+  ];
+  const outboxPreview = buildOutboxPreviewItems(outboxPages, 2);
   assert.equal(outboxPreview.items.length, 2);
-  assert.equal(outboxPreview.remaining, 1);
+  assert.equal(outboxPreview.remaining, 5);
   assert.equal(outboxPreview.items[0].id, 'new');
   assert.equal(outboxPreview.items[0].url, '/pages/new');
   assert.equal(outboxPreview.items[1].id, 'mid');
+  const outboxAll = buildOutboxPreviewItems(outboxPages);
+  assert.equal(outboxAll.items.length, 7);
+  assert.equal(outboxAll.remaining, 0);
   const sorted = sortWorkstationBots([
     { id: 'w1', name: 'codeckbot', role: 'worker', target: { session: 'codeckbot', provider: 'codex', threadId: 't1', createdAt: 100 } },
     { id: 'l2', name: 'quant-lead', role: 'lead', target: { session: 'quant-lead', provider: 'agy', threadId: 't2', createdAt: 200 } },
