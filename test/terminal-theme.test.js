@@ -15,16 +15,31 @@ function fixture(saved, blocked = false) {
   });
   return { root, select, listeners, writes };
 }
-test('theme defaults to classic and only recognizes explicit mac, xcode, and github options', () => {
+test('theme defaults to classic and recognizes all supported terminal themes', () => {
   for (const value of [null, 'dark', '<script>']) assert.equal(fixture(value).root.dataset.terminalTheme, 'classic');
-  assert.equal(fixture('mac').root.dataset.terminalTheme, 'mac');
-  assert.equal(fixture('xcode').root.dataset.terminalTheme, 'xcode');
-  assert.equal(fixture('github').root.dataset.terminalTheme, 'github');
+  for (const theme of [
+    'mac',
+    'xcode',
+    'github',
+    'gruvbox-material',
+    'catppuccin-latte',
+    'catppuccin-frappe',
+    'catppuccin-macchiato',
+    'catppuccin-mocha',
+  ]) {
+    assert.equal(fixture(theme).root.dataset.terminalTheme, theme);
+  }
 });
 test('settings restore, apply and persist theme without touching terminal state', () => {
   const f = fixture('mac');
   f.listeners.DOMContentLoaded();
   assert.equal(f.select.value, 'mac');
+  f.select.value = 'gruvbox-material'; f.listeners.change();
+  assert.equal(f.root.dataset.terminalTheme, 'gruvbox-material');
+  f.select.value = 'catppuccin-macchiato'; f.listeners.change();
+  assert.equal(f.root.dataset.terminalTheme, 'catppuccin-macchiato');
+  f.select.value = 'catppuccin-latte'; f.listeners.change();
+  assert.equal(f.root.dataset.terminalTheme, 'catppuccin-latte');
   f.select.value = 'github'; f.listeners.change();
   assert.equal(f.root.dataset.terminalTheme, 'github');
   f.select.value = 'xcode'; f.listeners.change();
@@ -32,6 +47,9 @@ test('settings restore, apply and persist theme without touching terminal state'
   f.select.value = 'classic'; f.listeners.change();
   assert.equal(f.root.dataset.terminalTheme, 'classic');
   assert.deepEqual(f.writes, [
+    ['codeck-terminal-theme', 'gruvbox-material'],
+    ['codeck-terminal-theme', 'catppuccin-macchiato'],
+    ['codeck-terminal-theme', 'catppuccin-latte'],
     ['codeck-terminal-theme', 'github'],
     ['codeck-terminal-theme', 'xcode'],
     ['codeck-terminal-theme', 'classic'],

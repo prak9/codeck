@@ -2,7 +2,7 @@ import { bindWorkfiles, uploadWorkContext } from './workfiles.js?v=5';
 import { renderSessionProgress } from './session-progress.js?v=2';
 import { bindHistorySearch } from './history-search.js?v=4';
 import { bindAlwaysOnPanel } from './always-on-panel.js?v=8';
-import { bindWorkstation, filterQuickSwitchWorkstationItems, sameWorkstationTarget, workstationTarget } from './workstation.js?v=53';
+import { bindWorkstation, filterQuickSwitchWorkstationItems, sameWorkstationTarget, workstationTarget } from './workstation.js?v=54';
 import { turnStatusLabel, executionLabel, checkpointLabel } from './execution-status.js?v=3';
 import { filterSessionNames } from './session-search.js?v=1';
 import { filterQuickSwitchSessions } from './terminal-ux.js?v=2';
@@ -155,7 +155,7 @@ const state = {
   historyGeneration: 0,
   token: localStorage.getItem('codeck-token') || '',
   replyFormat: localStorage.getItem('codeck-remote-reply-format') === 'source' ? 'source' : 'formatted',
-  theme: document.documentElement.dataset.theme === 'light' ? 'light' : 'dark',
+  theme: document.documentElement.dataset.theme || 'dark',
   provider: localStorage.getItem('codeck-remote-provider') || 'codex',
   providers: Object.keys(PROVIDERS),
   providerCapabilities: new Map(),
@@ -290,11 +290,22 @@ function preferredNewSessionProvider() {
   return state.providers.includes(saved) ? saved : preferredAgentProvider();
 }
 
+const REMOTE_THEME_COLORS = {
+  dark: '#151517',
+  light: '#ffffff',
+  'gruvbox-material': '#282828',
+  'catppuccin-latte': '#eff1f5',
+  'catppuccin-frappe': '#303446',
+  'catppuccin-macchiato': '#24273a',
+  'catppuccin-mocha': '#1e1e2e',
+};
+
 function applyTheme(theme, { persist = false } = {}) {
-  const selected = theme === 'light' ? 'light' : 'dark';
+  const selected = Object.prototype.hasOwnProperty.call(REMOTE_THEME_COLORS, theme) ? theme : 'dark';
   state.theme = selected;
   document.documentElement.dataset.theme = selected;
-  document.querySelector('meta[name="theme-color"]').content = selected === 'light' ? '#ffffff' : '#151517';
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.content = REMOTE_THEME_COLORS[selected];
   const select = $('#settingsTheme');
   if (select) select.value = selected;
   if (persist) localStorage.setItem('codeck-remote-theme', selected);

@@ -280,7 +280,7 @@ export function buildOutboxPreviewItems(pages, limit = Infinity) {
 
 export function groupOutboxPreviewItems(items, nowMs = Date.now()) {
   const list = Array.isArray(items) ? items : [];
-  if (list.length < 4) return [{ label: '', items: list }];
+  if (!list.length) return [];
   const hasFolders = list.some(item => Boolean(item?.folder));
   if (hasFolders) {
     const byFolder = new Map();
@@ -295,8 +295,9 @@ export function groupOutboxPreviewItems(items, nowMs = Date.now()) {
     }
     const groups = [...byFolder.entries()].map(([label, entries]) => ({ label, items: entries }));
     if (ungrouped.length) groups.push({ label: '未归档', items: ungrouped });
-    return groups.length > 1 ? groups : [{ label: '', items: list }];
+    return groups;
   }
+  if (list.length < 4) return [{ label: '', items: list }];
   const now = new Date(nowMs);
   const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
   const weekCutoff = startOfToday - 6 * 86_400_000;
@@ -459,7 +460,24 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
   const botsCollapsedStorageKey = 'codeck-bots-collapsed';
   const inboxPreviewOpenStorageKey = 'codeck-inbox-preview-open';
   const outboxPreviewOpenStorageKey = 'codeck-outbox-preview-open';
+  const outboxCollapsedGroupsStorageKey = 'codeck-outbox-collapsed-groups-v1';
   const docsPreviewOpenStorageKey = 'codeck-docs-preview-open';
+  function loadCollapsedOutboxGroups() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(outboxCollapsedGroupsStorageKey) || '[]');
+      if (!Array.isArray(raw)) return new Set();
+      return new Set(raw.filter(k => typeof k === 'string' && k.trim()));
+    } catch {
+      return new Set();
+    }
+  }
+  const collapsedOutboxGroups = loadCollapsedOutboxGroups();
+  function saveCollapsedOutboxGroups() {
+    try {
+      if (collapsedOutboxGroups.size) localStorage.setItem(outboxCollapsedGroupsStorageKey, JSON.stringify([...collapsedOutboxGroups]));
+      else localStorage.removeItem(outboxCollapsedGroupsStorageKey);
+    } catch {}
+  }
   const collapsedBotsStorageKey = 'codeck-collapsed-bots';
   const collapsedNavItemsStorageKey = 'codeck-collapsed-nav-items';
   const NAV_ITEMS = [
@@ -805,32 +823,57 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
     if (!items.length) {
       nodes.push(el('p', searching ? '没有匹配的页面' : (outboxPreviewPages ? '暂无已发布页面' : '正在读取…'), 'station-preview-empty'));
     } else {
+      const buildOutboxRow = (item) => {
+        const row = el('button', null, 'station-preview-row');
+        row.type = 'button';
+        row.dataset.pageItemId = item.id;
+        row.title = item.fullTitle || item.title;
+        if (route?.view === 'page-item' && route.id === item.id) {
+          row.setAttribute('aria-current', 'page');
+        }
+        const dot = el('span', '', 'station-preview-dot is-neutral');
+        dot.setAttribute('aria-hidden', 'true');
+        row.append(dot, el('span', item.title, 'station-preview-title'));
+        if (item.meta) row.append(el('span', item.meta, 'station-preview-meta'));
+        row.onclick = (event) => {
+          if (event.metaKey || event.ctrlKey) {
+            window.open(item.url, '_blank', 'noopener');
+            return;
+          }
+          openPageItemDirect(item.id, item.title, row);
+        };
+        return row;
+      };
       const groups = searching ? [{ label: '', items }] : groupOutboxPreviewItems(items);
       for (const group of groups) {
-        if (group.label) {
-          nodes.push(el('div', group.label, 'station-preview-group-label'));
+        if (!group.label) {
+          for (const item of group.items) nodes.push(buildOutboxRow(item));
+          continue;
         }
-        for (const item of group.items) {
-          const row = el('button', null, 'station-preview-row');
-          row.type = 'button';
-          row.dataset.pageItemId = item.id;
-          row.title = item.fullTitle || item.title;
-          if (route?.view === 'page-item' && route.id === item.id) {
-            row.setAttribute('aria-current', 'page');
-          }
-          const dot = el('span', '', 'station-preview-dot is-neutral');
-          dot.setAttribute('aria-hidden', 'true');
-          row.append(dot, el('span', item.title, 'station-preview-title'));
-          if (item.meta) row.append(el('span', item.meta, 'station-preview-meta'));
-          row.onclick = (event) => {
-            if (event.metaKey || event.ctrlKey) {
-              window.open(item.url, '_blank', 'noopener');
-              return;
-            }
-            openPageItemDirect(item.id, item.title, row);
-          };
-          nodes.push(row);
-        }
+        const details = el('details', null, 'station-preview-group');
+        details.dataset.outboxGroup = group.label;
+        const hasActive = route?.view === 'page-item' && group.items.some(item => item.id === route.id);
+        if (hasActive) details.classList.add('contains-active');
+        details.open = !collapsedOutboxGroups.has(group.label);
+        const summary = el('summary', null, 'station-preview-group-summary');
+        const chev = el('span', '', 'station-chevron');
+        chev.setAttribute('aria-hidden', 'true');
+        summary.append(
+          chev,
+          el('span', group.label, 'station-preview-group-title'),
+          el('span', String(group.items.length), 'station-preview-group-count'),
+        );
+        const listWrap = el('div', null, 'station-preview-group-items');
+        for (const item of group.items) listWrap.append(buildOutboxRow(item));
+        details.addEventListener('toggle', () => {
+          if (details.open) collapsedOutboxGroups.delete(group.label);
+          else collapsedOutboxGroups.add(group.label);
+          saveCollapsedOutboxGroups();
+          const liveOverview = panel.querySelector(`.ws-pages-groups details[data-outbox-group="${CSS.escape(group.label)}"]`);
+          if (liveOverview && liveOverview.open !== details.open) liveOverview.open = details.open;
+        });
+        details.append(summary, listWrap);
+        nodes.push(details);
       }
       if (!searching && remaining > 0) {
         const more = el('button', `查看全部 ${total} 篇 ›`, 'station-preview-row station-preview-more');
@@ -1298,6 +1341,7 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
 
   function syncNavigation() {
     for (const entry of nav.querySelectorAll('[aria-current]')) entry.removeAttribute('aria-current');
+    for (const grp of nav.querySelectorAll('.station-preview-group.contains-active')) grp.classList.remove('contains-active');
     if (!route) {
       const currentTarget = typeof active === 'function' ? active()?.target : null;
       if (currentTarget) {
@@ -1327,8 +1371,10 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
       const matched = route.id
         ? pagesPreviewList?.querySelector(`[data-page-item-id="${CSS.escape(route.id)}"]`)
         : null;
-      if (matched) matched.setAttribute('aria-current', 'page');
-      else pagesButton?.setAttribute('aria-current', 'location');
+      if (matched) {
+        matched.setAttribute('aria-current', 'page');
+        matched.closest('.station-preview-group')?.classList.add('contains-active');
+      } else pagesButton?.setAttribute('aria-current', 'location');
     } else if (route.view === 'docs') {
       const matched = route.bbId
         ? docsPreviewList?.querySelector(`[data-doc-bb-id="${CSS.escape(route.bbId)}"]`)
@@ -2149,18 +2195,56 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
         return;
       }
 
-      if (selectedFolder === '__all__' && folderNames.length > 0) {
-        const grouped = new Map();
-        for (const p of filtered) {
-          const key = p.folder || '';
-          if (!grouped.has(key)) grouped.set(key, []);
-          grouped.get(key).push(p);
+      let groupedEntries = null;
+      if (selectedFolder === '__all__') {
+        if (folderNames.length > 0) {
+          const grouped = new Map();
+          for (const p of filtered) {
+            const key = p.folder || '未归档';
+            if (!grouped.has(key)) grouped.set(key, []);
+            grouped.get(key).push(p);
+          }
+          groupedEntries = [...grouped.entries()].map(([label, items]) => ({ label, items }));
+        } else {
+          const enriched = filtered.map(p => ({ ...p, updatedAtMs: Date.parse(p.updatedAt || p.createdAt || '') || 0 }));
+          const timeBuckets = groupOutboxPreviewItems(enriched);
+          if (timeBuckets.length > 1 && timeBuckets[0].label) {
+            groupedEntries = timeBuckets;
+          }
         }
-        for (const [folder, items] of grouped.entries()) {
+      }
+
+      if (groupedEntries && groupedEntries.length > 0) {
+        if (groupedEntries.length >= 2) {
+          const allCollapsed = groupedEntries.every(g => collapsedOutboxGroups.has(g.label));
+          const toggleAllBtn = el('button', allCollapsed ? '全部展开' : '全部折叠', 'ws-filter-btn ws-filter-toggle-all');
+          toggleAllBtn.type = 'button';
+          toggleAllBtn.onclick = () => {
+            if (allCollapsed) {
+              for (const g of groupedEntries) collapsedOutboxGroups.delete(g.label);
+            } else {
+              for (const g of groupedEntries) collapsedOutboxGroups.add(g.label);
+            }
+            saveCollapsedOutboxGroups();
+            renderOutboxPreview();
+            paintList();
+          };
+          filterBar.append(toggleAllBtn);
+        }
+        const searchingOverview = Boolean(query.trim());
+        for (const { label, items } of groupedEntries) {
           const group = el('details', null, 'ws-inbox-section ws-inbox-collapsible');
-          group.open = true;
+          group.dataset.outboxGroup = label;
+          group.open = searchingOverview || !collapsedOutboxGroups.has(label);
+          group.addEventListener('toggle', () => {
+            if (searchingOverview) return;
+            if (group.open) collapsedOutboxGroups.delete(label);
+            else collapsedOutboxGroups.add(label);
+            saveCollapsedOutboxGroups();
+            renderOutboxPreview();
+          });
           const head = el('summary', null, 'ws-inbox-section-head');
-          head.append(el('h3', `${folder || '未归档'}（${items.length}）`));
+          head.append(el('h3', `${label}（${items.length}）`));
           const bodyList = el('div', null, 'ws-pages-list');
           for (const page of items) bodyList.append(buildPageCard(page));
           group.append(head, bodyList);
@@ -4913,6 +4997,12 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
   window.addEventListener('storage', (event) => {
     if (event.key === inboxPreviewOpenStorageKey) { renderInboxPreview(); return; }
     if (event.key === outboxPreviewOpenStorageKey) { renderOutboxPreview(); return; }
+    if (event.key === outboxCollapsedGroupsStorageKey) {
+      collapsedOutboxGroups.clear();
+      for (const key of loadCollapsedOutboxGroups()) collapsedOutboxGroups.add(key);
+      renderOutboxPreview();
+      return;
+    }
     if (event.key === docsPreviewOpenStorageKey) { renderDocsPreview(); return; }
     if (event.key !== null && event.key !== collapsedNavItemsStorageKey && event.key !== collapsedBotsStorageKey) return;
     collapsedNavItems.clear();

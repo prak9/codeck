@@ -517,6 +517,11 @@ test('both terminal and remote views wire Inbox navigation and owner-only defaul
     { id: '4', folder: '', updatedAtMs: nowMs - 3000 },
   ], nowMs);
   assert.deepEqual(folderGrouped.map(g => g.label), ['日报', '评审', '未归档']);
+  const smallFolderGrouped = groupOutboxPreviewItems([
+    { id: '1', folder: '日报', updatedAtMs: nowMs },
+    { id: '2', folder: '评审', updatedAtMs: nowMs - 1000 },
+  ], nowMs);
+  assert.deepEqual(smallFolderGrouped.map(g => g.label), ['日报', '评审']);
   const qsSample = [
     { kind: 'inbox', badge: 'Inbox', title: '升级基准', subtitle: '待处理', searchText: 'inbox 升级基准' },
     { kind: 'outbox', badge: 'Outbox', title: '期货日报', subtitle: '日报', searchText: 'outbox 期货日报' },

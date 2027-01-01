@@ -14,9 +14,19 @@
   <meta name="apple-mobile-web-app-title" content="Codeck">
   <script>
     try {
-      const theme = localStorage.getItem('codeck-remote-theme') === 'light' ? 'light' : 'dark';
+      const saved = localStorage.getItem('codeck-remote-theme');
+      const colors = {
+        dark: '#151517',
+        light: '#ffffff',
+        'gruvbox-material': '#282828',
+        'catppuccin-latte': '#eff1f5',
+        'catppuccin-frappe': '#303446',
+        'catppuccin-macchiato': '#24273a',
+        'catppuccin-mocha': '#1e1e2e',
+      };
+      const theme = Object.prototype.hasOwnProperty.call(colors, saved) ? saved : 'dark';
       document.documentElement.dataset.theme = theme;
-      document.querySelector('meta[name="theme-color"]').content = theme === 'light' ? '#ffffff' : '#151517';
+      document.querySelector('meta[name="theme-color"]').content = colors[theme];
     } catch { document.documentElement.dataset.theme = 'dark'; }
     try {
       if (localStorage.getItem('codeck-sidebar-hidden') === '1') document.documentElement.dataset.sidebar = 'hidden';
@@ -26,12 +36,12 @@
   </script>
   <link rel="stylesheet" href="/fonts/inter/wght.css">
   <link rel="stylesheet" href="/fonts/noto-sans-sc/wght.css">
-  <link rel="stylesheet" href="/remote.css?v=76">
+  <link rel="stylesheet" href="/remote.css?v=77">
   <link rel="stylesheet" href="/history-search.css?v=2">
   <link rel="stylesheet" href="/session-progress.css?v=2">
   <link rel="stylesheet" href="/workfiles.css?v=2">
   <link rel="stylesheet" href="/always-on-panel.css?v=2">
-  <link rel="stylesheet" href="/workstation.css?v=38">
+  <link rel="stylesheet" href="/workstation.css?v=39">
 </head>
 <body>
   <a class="skip-link" href="#transcript">跳到对话</a>
@@ -266,7 +276,15 @@
     <form method="dialog" id="settingsForm">
       <div class="sheet-head"><div><p class="eyebrow">SETTINGS</p><h2>设置</h2></div><button class="close-button" value="cancel" formnovalidate aria-label="关闭">×</button></div>
       <label for="settingsTheme">界面主题</label>
-      <select id="settingsTheme" name="theme"><option value="dark">深色</option><option value="light">浅色（白底黑字）</option></select>
+      <select id="settingsTheme" name="theme">
+        <option value="dark">深色</option>
+        <option value="gruvbox-material">Gruvbox Material · 暖棕复古</option>
+        <option value="catppuccin-frappe">Catppuccin Frappé · 柔雾灰蓝</option>
+        <option value="catppuccin-macchiato">Catppuccin Macchiato · 雅致深灰蓝</option>
+        <option value="catppuccin-mocha">Catppuccin Mocha · 深梅紫黑</option>
+        <option value="catppuccin-latte">Catppuccin Latte · 浅色奶油</option>
+        <option value="light">浅色（白底黑字）</option>
+      </select>
       <p class="field-help">自动保存，只影响 Remote 界面。</p>
       <label for="settingsReplyFormat">回复显示</label>
       <select id="settingsReplyFormat"><option value="formatted">排版</option><option value="source">原文</option></select>
@@ -319,6 +337,6 @@
     <p class="switch-help"><kbd>⌘K</kbd> / <kbd>Ctrl+K</kbd> 打开，输入过滤，<kbd>↑</kbd><kbd>↓</kbd> 选择，<kbd>Enter</kbd> 切换，<kbd>Esc</kbd> 关闭</p>
   </dialog>
 
-  <script type="module" src="/remote.js?v=262"></script>
+  <script type="module" src="/remote.js?v=263"></script>
 </body>
 </html>
