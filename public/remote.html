@@ -71,7 +71,7 @@
   <link rel="stylesheet" href="/session-progress.css?v=2">
   <link rel="stylesheet" href="/workfiles.css?v=2">
   <link rel="stylesheet" href="/always-on-panel.css?v=2">
-  <link rel="stylesheet" href="/workstation.css?v=44">
+  <link rel="stylesheet" href="/workstation.css?v=45">
 </head>
 <body>
   <a class="skip-link" href="#transcript">跳到对话</a>
@@ -344,6 +344,32 @@
         </optgroup>
       </select>
       <p class="field-help">自动保存，与终端模式同步生效。</p>
+      <div class="ws-tabs-policy-grid">
+        <div class="ws-tabs-policy-cell">
+          <label for="workspaceTabMaxCount">顶栏标签最多保留个数</label>
+          <select id="workspaceTabMaxCount" name="workspaceTabMaxCount" aria-describedby="workspaceTabPolicyHint">
+            <option value="5">5 个</option>
+            <option value="10">10 个（默认）</option>
+            <option value="15">15 个</option>
+            <option value="20">20 个</option>
+            <option value="50">50 个</option>
+            <option value="0">无限</option>
+          </select>
+        </div>
+        <div class="ws-tabs-policy-cell">
+          <label for="workspaceTabMaxDays">顶栏标签保留天数</label>
+          <select id="workspaceTabMaxDays" name="workspaceTabMaxDays" aria-describedby="workspaceTabPolicyHint">
+            <option value="0">无限（默认）</option>
+            <option value="1">1 天</option>
+            <option value="3">3 天</option>
+            <option value="7">7 天</option>
+            <option value="14">14 天</option>
+            <option value="30">30 天</option>
+            <option value="90">90 天</option>
+          </select>
+        </div>
+      </div>
+      <p class="field-help" id="workspaceTabPolicyHint">统一管理会话与页面标签的自动保留上限，超出后按最近使用时间自动清理；与终端模式同步，选「无限」则仅手动关闭。</p>
       <label for="settingsReplyFormat">回复显示</label>
       <select id="settingsReplyFormat"><option value="formatted">排版</option><option value="source">原文</option></select>
       <label for="settingsProvider">默认 Agent</label>
@@ -395,6 +421,6 @@
     <p class="switch-help"><kbd>⌘K</kbd> / <kbd>Ctrl+K</kbd> 打开，输入过滤，<kbd>↑</kbd><kbd>↓</kbd> 选择，<kbd>Enter</kbd> 切换，<kbd>Esc</kbd> 关闭</p>
   </dialog>
 
-  <script type="module" src="/remote.js?v=269"></script>
+  <script type="module" src="/remote.js?v=270"></script>
 </body>
 </html>

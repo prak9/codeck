@@ -30,7 +30,7 @@
   <link rel="stylesheet" href="/session-progress.css?v=2">
   <link rel="stylesheet" href="/workfiles.css?v=2">
   <link rel="stylesheet" href="/always-on-panel.css?v=2">
-  <link rel="stylesheet" href="/workstation.css?v=44">
+  <link rel="stylesheet" href="/workstation.css?v=45">
 </head>
 <body>
   <a class="skip-link" href="#workspace">跳到工作区</a>
@@ -290,6 +290,34 @@
         </div>
         <p class="setting-hint">桌面端支持 <kbd>⌘/Ctrl</kbd> + <kbd>+</kbd> / <kbd>-</kbd> / <kbd>0</kbd> 实时缩放。</p>
       </div>
+      <div class="setting-field">
+        <div class="ws-tabs-policy-grid">
+          <div class="ws-tabs-policy-cell">
+            <label for="workspaceTabMaxCount">顶栏标签最多保留个数</label>
+            <select id="workspaceTabMaxCount" aria-describedby="workspaceTabPolicyHint">
+              <option value="5">5 个</option>
+              <option value="10">10 个（默认）</option>
+              <option value="15">15 个</option>
+              <option value="20">20 个</option>
+              <option value="50">50 个</option>
+              <option value="0">无限</option>
+            </select>
+          </div>
+          <div class="ws-tabs-policy-cell">
+            <label for="workspaceTabMaxDays">顶栏标签保留天数</label>
+            <select id="workspaceTabMaxDays" aria-describedby="workspaceTabPolicyHint">
+              <option value="0">无限（默认）</option>
+              <option value="1">1 天</option>
+              <option value="3">3 天</option>
+              <option value="7">7 天</option>
+              <option value="14">14 天</option>
+              <option value="30">30 天</option>
+              <option value="90">90 天</option>
+            </select>
+          </div>
+        </div>
+        <p class="setting-hint" id="workspaceTabPolicyHint">统一管理会话与页面标签的自动保留上限，超出后按最近使用时间自动清理；与对话模式同步，选「无限」则仅在你手动点击 × 时关闭。</p>
+      </div>
       <label class="setting-row">
         <input type="checkbox" id="localInputToggle">
         <span><strong>本地输入</strong><span>先在输入框里编辑，回车整行发送。关闭则每个按键直达 CLI，跟原生终端一致。</span></span>
@@ -385,6 +413,6 @@
   <script src="/vendor/web-links/addon-web-links.js"></script>
   <script src="/vendor/search/addon-search.js"></script>
   <script src="/vendor/unicode11/addon-unicode11.js"></script>
-    <script type="module" src="/app.js?v=269"></script>
+    <script type="module" src="/app.js?v=270"></script>
 </body>
 </html>

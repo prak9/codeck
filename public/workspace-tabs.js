@@ -1,9 +1,14 @@
 import { selectRecentSessions } from './session-visibility.js?v=12';
 
 export const WORKSPACE_TABS_STORAGE_KEY = 'codeck-workspace-tabs-v1';
+export const WORKSPACE_TABS_POLICY_STORAGE_KEY = 'codeck-workspace-tabs-policy-v1';
 export const DEFAULT_WORKSPACE_TABS_LIMIT = 10;
+export const DEFAULT_WORKSPACE_TABS_MAX_DAYS = 0; // 0 = unlimited
 export const INITIAL_SESSION_SEED_LIMIT = 4;
 
+const DAY_MS = 86_400_000;
+const MAX_CONFIGURABLE_TABS = 1000;
+const MAX_CONFIGURABLE_DAYS = 3650;
 const VALID_KINDS = new Set(['session', 'page', 'inbox-item', 'view']);
 const VALID_VIEWS = new Set(['inbox', 'pages', 'docs', 'drive']);
 
@@ -21,6 +26,48 @@ function cleanText(value, maxLen = 160) {
 function positiveTimestamp(value, fallback) {
   const num = Number(value);
   return Number.isFinite(num) && num > 0 ? Math.trunc(num) : fallback;
+}
+
+function parseNonNegativeInt(value, fallback, max) {
+  if (value === '' || value === null || value === undefined) return fallback;
+  if (value === 'unlimited' || value === Infinity) return 0;
+  const num = Number(value);
+  if (!Number.isFinite(num)) return fallback;
+  const int = Math.trunc(num);
+  if (int <= 0) return 0;
+  return Math.min(int, max);
+}
+
+export function normalizeWorkspaceTabPolicy(raw, fallback = { maxCount: DEFAULT_WORKSPACE_TABS_LIMIT, maxDays: DEFAULT_WORKSPACE_TABS_MAX_DAYS }) {
+  const baseCount = parseNonNegativeInt(fallback?.maxCount, DEFAULT_WORKSPACE_TABS_LIMIT, MAX_CONFIGURABLE_TABS);
+  const baseDays = parseNonNegativeInt(fallback?.maxDays, DEFAULT_WORKSPACE_TABS_MAX_DAYS, MAX_CONFIGURABLE_DAYS);
+  if (!raw || typeof raw !== 'object') {
+    return { maxCount: baseCount, maxDays: baseDays };
+  }
+  return {
+    maxCount: parseNonNegativeInt(raw.maxCount, baseCount, MAX_CONFIGURABLE_TABS),
+    maxDays: parseNonNegativeInt(raw.maxDays, baseDays, MAX_CONFIGURABLE_DAYS),
+  };
+}
+
+export function loadWorkspaceTabPolicy(storage, fallback = { maxCount: DEFAULT_WORKSPACE_TABS_LIMIT, maxDays: DEFAULT_WORKSPACE_TABS_MAX_DAYS }) {
+  try {
+    const raw = storage?.getItem(WORKSPACE_TABS_POLICY_STORAGE_KEY);
+    if (!raw) return normalizeWorkspaceTabPolicy(null, fallback);
+    return normalizeWorkspaceTabPolicy(JSON.parse(raw), fallback);
+  } catch {
+    return normalizeWorkspaceTabPolicy(null, fallback);
+  }
+}
+
+export function saveWorkspaceTabPolicy(storage, policy) {
+  const normalized = normalizeWorkspaceTabPolicy(policy);
+  try {
+    storage?.setItem(WORKSPACE_TABS_POLICY_STORAGE_KEY, JSON.stringify(normalized));
+  } catch {
+    // Ignore storage write errors in restricted browsing modes.
+  }
+  return normalized;
 }
 
 export function makeSessionTab(name, now = Date.now()) {
@@ -173,13 +220,19 @@ function normalizeSingleTab(raw, fallbackNow = Date.now()) {
   return null;
 }
 
-function evictLeastRecentlyUsed(tabs, limit) {
-  const cap = Math.max(1, Number(limit) || DEFAULT_WORKSPACE_TABS_LIMIT);
+function evictLeastRecentlyUsed(tabs, maxCount, protectTabId = '') {
+  const cap = parseNonNegativeInt(maxCount, 0, MAX_CONFIGURABLE_TABS);
+  if (cap === 0) return [...tabs]; // 0 = unlimited
   const next = [...tabs];
   while (next.length > cap) {
-    let victimIdx = 0;
-    for (let i = 1; i < next.length; i += 1) {
+    let victimIdx = -1;
+    for (let i = 0; i < next.length; i += 1) {
       const candidate = next[i];
+      if (protectTabId && candidate.id === protectTabId && next.length > 1) continue;
+      if (victimIdx < 0) {
+        victimIdx = i;
+        continue;
+      }
       const victim = next[victimIdx];
       if (
         candidate.lastUsedAt < victim.lastUsedAt
@@ -188,15 +241,56 @@ function evictLeastRecentlyUsed(tabs, limit) {
         victimIdx = i;
       }
     }
+    if (victimIdx < 0) victimIdx = 0;
     next.splice(victimIdx, 1);
   }
   return next;
 }
 
-export function normalizeWorkspaceTabs(entries, limit = DEFAULT_WORKSPACE_TABS_LIMIT) {
+export function applyWorkspaceTabPolicy(
+  tabs,
+  policy,
+  { now = Date.now(), protectTabId = '' } = {},
+) {
+  const normalizedPolicy = normalizeWorkspaceTabPolicy(policy);
+  const ts = positiveTimestamp(now, Date.now());
+  const source = Array.isArray(tabs) ? tabs : [];
+  let next = [...source];
+
+  if (normalizedPolicy.maxDays > 0) {
+    const cutoff = ts - normalizedPolicy.maxDays * DAY_MS;
+    next = next.filter((tab) => (
+      (protectTabId && tab.id === protectTabId)
+      || (Number(tab.lastUsedAt) || 0) >= cutoff
+    ));
+  }
+
+  if (normalizedPolicy.maxCount > 0 && next.length > normalizedPolicy.maxCount) {
+    next = evictLeastRecentlyUsed(next, normalizedPolicy.maxCount, protectTabId);
+  }
+
+  const changed = next.length !== source.length || next.some((tab, i) => tab !== source[i]);
+  return { tabs: next, changed };
+}
+
+function resolveLimitOption(limitOrPolicy) {
+  if (limitOrPolicy && typeof limitOrPolicy === 'object') {
+    return normalizeWorkspaceTabPolicy(limitOrPolicy);
+  }
+  if (limitOrPolicy === undefined) {
+    return { maxCount: DEFAULT_WORKSPACE_TABS_LIMIT, maxDays: DEFAULT_WORKSPACE_TABS_MAX_DAYS };
+  }
+  return {
+    maxCount: parseNonNegativeInt(limitOrPolicy, DEFAULT_WORKSPACE_TABS_LIMIT, MAX_CONFIGURABLE_TABS),
+    maxDays: DEFAULT_WORKSPACE_TABS_MAX_DAYS,
+  };
+}
+
+export function normalizeWorkspaceTabs(entries, limitOrPolicy = DEFAULT_WORKSPACE_TABS_LIMIT, { now = Date.now(), protectTabId = '' } = {}) {
+  const policy = resolveLimitOption(limitOrPolicy);
   const seen = new Map();
   const ordered = [];
-  const fallbackNow = Date.now();
+  const fallbackNow = positiveTimestamp(now, Date.now());
   if (Array.isArray(entries)) {
     for (const raw of entries) {
       const tab = normalizeSingleTab(raw, fallbackNow);
@@ -216,7 +310,7 @@ export function normalizeWorkspaceTabs(entries, limit = DEFAULT_WORKSPACE_TABS_L
       }
     }
   }
-  return evictLeastRecentlyUsed(ordered, limit);
+  return applyWorkspaceTabPolicy(ordered, policy, { now: fallbackNow, protectTabId }).tabs;
 }
 
 export function hasStoredWorkspaceTabs(storage) {
@@ -227,18 +321,18 @@ export function hasStoredWorkspaceTabs(storage) {
   }
 }
 
-export function loadWorkspaceTabs(storage, limit = DEFAULT_WORKSPACE_TABS_LIMIT) {
+export function loadWorkspaceTabs(storage, limitOrPolicy = 0, opts = {}) {
   try {
     const raw = storage?.getItem(WORKSPACE_TABS_STORAGE_KEY);
     if (!raw) return [];
-    return normalizeWorkspaceTabs(JSON.parse(raw), limit);
+    return normalizeWorkspaceTabs(JSON.parse(raw), limitOrPolicy, opts);
   } catch {
     return [];
   }
 }
 
-export function saveWorkspaceTabs(storage, tabs, limit = DEFAULT_WORKSPACE_TABS_LIMIT) {
-  const normalized = normalizeWorkspaceTabs(tabs, limit);
+export function saveWorkspaceTabs(storage, tabs, limitOrPolicy = 0, opts = {}) {
+  const normalized = normalizeWorkspaceTabs(tabs, limitOrPolicy, opts);
   try {
     storage?.setItem(WORKSPACE_TABS_STORAGE_KEY, JSON.stringify(normalized));
   } catch {
@@ -250,12 +344,28 @@ export function saveWorkspaceTabs(storage, tabs, limit = DEFAULT_WORKSPACE_TABS_
 export function upsertWorkspaceTab(
   tabs,
   tabInput,
-  { limit = DEFAULT_WORKSPACE_TABS_LIMIT, now = Date.now(), preserveOrder = true, replaceMeta = false } = {},
+  {
+    limit = undefined,
+    maxCount = undefined,
+    maxDays = undefined,
+    now = Date.now(),
+    preserveOrder = true,
+    replaceMeta = false,
+  } = {},
 ) {
   const ts = positiveTimestamp(now, Date.now());
-  const normalizedExisting = normalizeWorkspaceTabs(tabs, limit);
   const incoming = normalizeSingleTab(tabInput, ts);
-  if (!incoming) return normalizedExisting;
+  const policy = normalizeWorkspaceTabPolicy({
+    maxCount: maxCount !== undefined ? maxCount : (limit !== undefined ? limit : DEFAULT_WORKSPACE_TABS_LIMIT),
+    maxDays: maxDays !== undefined ? maxDays : DEFAULT_WORKSPACE_TABS_MAX_DAYS,
+  });
+  const normalizedExisting = normalizeWorkspaceTabs(tabs, { maxCount: 0, maxDays: policy.maxDays }, {
+    now: ts,
+    protectTabId: incoming?.id || '',
+  });
+  if (!incoming) {
+    return applyWorkspaceTabPolicy(normalizedExisting, policy, { now: ts }).tabs;
+  }
 
   const existingIdx = normalizedExisting.findIndex((item) => item.id === incoming.id);
   if (existingIdx >= 0) {
@@ -278,19 +388,18 @@ export function upsertWorkspaceTab(
       copy.splice(existingIdx, 1);
       copy.push(nextTab);
     }
-    return copy;
+    return applyWorkspaceTabPolicy(copy, policy, { now: ts, protectTabId: incoming.id }).tabs;
   }
 
-  const cap = Math.max(1, Number(limit) || DEFAULT_WORKSPACE_TABS_LIMIT);
-  const base = normalizedExisting.length >= cap
-    ? evictLeastRecentlyUsed(normalizedExisting, cap - 1)
+  const base = policy.maxCount > 0 && normalizedExisting.length >= policy.maxCount
+    ? evictLeastRecentlyUsed(normalizedExisting, policy.maxCount - 1)
     : [...normalizedExisting];
   base.push({ ...incoming, openedAt: ts, lastUsedAt: ts });
   return base;
 }
 
 export function closeWorkspaceTab(tabs, tabId, activeTabId = '') {
-  const normalized = normalizeWorkspaceTabs(tabs, DEFAULT_WORKSPACE_TABS_LIMIT);
+  const normalized = normalizeWorkspaceTabs(tabs, 0);
   const idx = normalized.findIndex((tab) => tab.id === tabId);
   if (idx < 0) return { tabs: normalized, nextActiveTab: null, closed: false };
   const next = normalized.filter((tab) => tab.id !== tabId);
@@ -317,10 +426,10 @@ export function pruneWorkspaceSessionTabs(tabs, liveSessionNames) {
   return { tabs: next, changed };
 }
 
-export function renameWorkspaceSessionTab(tabs, oldName, newName, limit = DEFAULT_WORKSPACE_TABS_LIMIT) {
+export function renameWorkspaceSessionTab(tabs, oldName, newName, limitOrPolicy = 0) {
   const from = cleanText(oldName, 120);
   const to = cleanText(newName, 120);
-  if (!from || !to || from === to) return { tabs: normalizeWorkspaceTabs(tabs, limit), changed: false };
+  if (!from || !to || from === to) return { tabs: normalizeWorkspaceTabs(tabs, limitOrPolicy), changed: false };
   let changed = false;
   const mapped = (Array.isArray(tabs) ? tabs : []).map((tab) => {
     if (tab?.kind === 'session' && tab.session === from) {
@@ -329,7 +438,7 @@ export function renameWorkspaceSessionTab(tabs, oldName, newName, limit = DEFAUL
     }
     return tab;
   });
-  return { tabs: normalizeWorkspaceTabs(mapped, limit), changed };
+  return { tabs: normalizeWorkspaceTabs(mapped, limitOrPolicy), changed };
 }
 
 export function seedInitialWorkspaceTabs(
@@ -344,9 +453,11 @@ export function seedInitialWorkspaceTabs(
     now = Date.now(),
   } = {},
 ) {
-  if (Array.isArray(tabs) && tabs.length > 0) return normalizeWorkspaceTabs(tabs, maxLimit);
+  const normalizedCap = parseNonNegativeInt(maxLimit, DEFAULT_WORKSPACE_TABS_LIMIT, MAX_CONFIGURABLE_TABS);
+  if (Array.isArray(tabs) && tabs.length > 0) return normalizeWorkspaceTabs(tabs, normalizedCap, { now });
+  const seedCap = normalizedCap > 0 ? Math.min(initialLimit, normalizedCap) : initialLimit;
   const picked = selectRecentSessions(liveSessions, recentRecords, {
-    limit: Math.min(initialLimit, maxLimit),
+    limit: seedCap,
     activeName,
     getName,
   });
@@ -382,28 +493,37 @@ export function workspaceTabsSignature(tabs, activeTabId = '', getSessionMeta = 
   return parts.join('|');
 }
 
-export function createWorkspaceTabStore({ storage = globalThis.localStorage, limit = DEFAULT_WORKSPACE_TABS_LIMIT } = {}) {
+export function createWorkspaceTabStore({
+  storage = globalThis.localStorage,
+  limit = DEFAULT_WORKSPACE_TABS_LIMIT,
+  maxDays = DEFAULT_WORKSPACE_TABS_MAX_DAYS,
+} = {}) {
+  const defaultPolicy = normalizeWorkspaceTabPolicy({ maxCount: limit, maxDays });
+  let policy = loadWorkspaceTabPolicy(storage, defaultPolicy);
   let initialized = hasStoredWorkspaceTabs(storage);
-  let tabs = loadWorkspaceTabs(storage, limit);
+  let tabs = loadWorkspaceTabs(storage, policy);
   const listeners = new Set();
 
   function emit() {
     for (const listener of listeners) {
-      try { listener(tabs); } catch { /* Ignore subscriber errors. */ }
+      try { listener(tabs, policy); } catch { /* Ignore subscriber errors. */ }
     }
   }
 
-  function persist(nextTabs) {
+  function persist(nextTabs, { protectTabId = '', now = Date.now() } = {}) {
     initialized = true;
-    tabs = saveWorkspaceTabs(storage, nextTabs, limit);
+    tabs = saveWorkspaceTabs(storage, nextTabs, policy, { protectTabId, now });
     emit();
     return tabs;
   }
 
   function reloadFromStorage() {
+    const nextPolicy = loadWorkspaceTabPolicy(storage, defaultPolicy);
+    const policyChanged = nextPolicy.maxCount !== policy.maxCount || nextPolicy.maxDays !== policy.maxDays;
+    policy = nextPolicy;
     initialized = hasStoredWorkspaceTabs(storage);
-    const next = loadWorkspaceTabs(storage, limit);
-    const same = next.length === tabs.length && next.every((t, i) => (
+    const next = loadWorkspaceTabs(storage, policy);
+    const same = !policyChanged && next.length === tabs.length && next.every((t, i) => (
       t.id === tabs[i].id && t.title === tabs[i].title && t.lastUsedAt === tabs[i].lastUsedAt
       && t.inboxProposalId === tabs[i].inboxProposalId && t.bbId === tabs[i].bbId
     ));
@@ -416,7 +536,9 @@ export function createWorkspaceTabStore({ storage = globalThis.localStorage, lim
 
   if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
     window.addEventListener('storage', (event) => {
-      if (event.key === WORKSPACE_TABS_STORAGE_KEY) reloadFromStorage();
+      if (event.key === WORKSPACE_TABS_STORAGE_KEY || event.key === WORKSPACE_TABS_POLICY_STORAGE_KEY) {
+        reloadFromStorage();
+      }
     });
   }
 
@@ -424,13 +546,39 @@ export function createWorkspaceTabStore({ storage = globalThis.localStorage, lim
     getTabs() {
       return tabs;
     },
+    getPolicy() {
+      return { ...policy };
+    },
+    setPolicy(nextPolicy, { activeTabId = '', now = Date.now() } = {}) {
+      const normalized = saveWorkspaceTabPolicy(storage, { ...policy, ...(nextPolicy || {}) });
+      const policyChanged = normalized.maxCount !== policy.maxCount || normalized.maxDays !== policy.maxDays;
+      policy = normalized;
+      const applied = applyWorkspaceTabPolicy(tabs, policy, { now, protectTabId: activeTabId });
+      if (applied.changed) {
+        persist(applied.tabs, { protectTabId: activeTabId, now });
+      } else if (policyChanged) {
+        emit();
+      }
+      return { ...policy };
+    },
+    enforcePolicy({ activeTabId = '', now = Date.now() } = {}) {
+      const applied = applyWorkspaceTabPolicy(tabs, policy, { now, protectTabId: activeTabId });
+      if (applied.changed) persist(applied.tabs, { protectTabId: activeTabId, now });
+      return tabs;
+    },
     isInitialized() {
       return initialized;
     },
     open(tabInput, opts = {}) {
       if (!tabInput) return tabs;
-      const next = upsertWorkspaceTab(tabs, tabInput, { limit, ...opts });
-      return persist(next);
+      const now = opts.now ?? Date.now();
+      const next = upsertWorkspaceTab(tabs, tabInput, {
+        maxCount: policy.maxCount,
+        maxDays: policy.maxDays,
+        ...opts,
+        now,
+      });
+      return persist(next, { protectTabId: tabInput.id || '', now });
     },
     updatePageMeta(pageId, { title, inboxProposalId = '', inboxItemKey = '' } = {}) {
       const id = `page:${cleanText(pageId, 160)}`;
@@ -452,22 +600,26 @@ export function createWorkspaceTabStore({ storage = globalThis.localStorage, lim
     close(tabId, activeTabId = '') {
       const result = closeWorkspaceTab(tabs, tabId, activeTabId);
       if (!result.closed) return null;
-      persist(result.tabs);
+      persist(result.tabs, { protectTabId: result.nextActiveTab?.id || activeTabId });
       return result.nextActiveTab;
     },
-    pruneSessions(liveSessionNames) {
-      const { tabs: next, changed } = pruneWorkspaceSessionTabs(tabs, liveSessionNames);
-      if (changed) persist(next);
+    pruneSessions(liveSessionNames, { activeTabId = '', now = Date.now() } = {}) {
+      const { tabs: pruned, changed } = pruneWorkspaceSessionTabs(tabs, liveSessionNames);
+      const applied = applyWorkspaceTabPolicy(pruned, policy, { now, protectTabId: activeTabId });
+      if (changed || applied.changed) persist(applied.tabs, { protectTabId: activeTabId, now });
       return tabs;
     },
     renameSession(oldName, newName) {
-      const { tabs: next, changed } = renameWorkspaceSessionTab(tabs, oldName, newName, limit);
+      const { tabs: next, changed } = renameWorkspaceSessionTab(tabs, oldName, newName, policy);
       if (changed) persist(next);
       return tabs;
     },
     seedIfEmpty(liveSessions, recentRecords, opts = {}) {
       if (initialized || tabs.length > 0) return tabs;
-      const seeded = seedInitialWorkspaceTabs(tabs, liveSessions, recentRecords, { maxLimit: limit, ...opts });
+      const seeded = seedInitialWorkspaceTabs(tabs, liveSessions, recentRecords, {
+        maxLimit: policy.maxCount,
+        ...opts,
+      });
       if (!seeded.length) return tabs;
       return persist(seeded);
     },

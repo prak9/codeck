@@ -445,7 +445,7 @@ test('Topbar Recent tabs (desktop) and title dropdown (mobile) rank by MRU + ser
   }
   for (const source of [appJs, remoteJs]) {
     assert.match(source, /SESSION_RECENT_INTERACTIONS_STORAGE_KEY/);
-    assert.match(source, /workspace-tabs\.js\?v=1/);
+    assert.match(source, /workspace-tabs\.js\?v=2/);
     assert.match(source, /DEFAULT_WORKSPACE_TABS_LIMIT/);
     assert.match(source, /createWorkspaceTabStore/);
     assert.match(source, /recordRecentSessionInteraction/);

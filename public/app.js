@@ -2,7 +2,7 @@ import { bindWorkfiles, uploadWorkContext } from './workfiles.js?v=5';
 import { renderSessionProgress } from './session-progress.js?v=2';
 import { bindHistorySearch } from './history-search.js?v=4';
 import { bindAlwaysOnPanel } from './always-on-panel.js?v=8';
-import { bindWorkstation, filterQuickSwitchWorkstationItems, workstationTarget } from './workstation.js?v=57';
+import { bindWorkstation, filterQuickSwitchWorkstationItems, workstationTarget } from './workstation.js?v=58';
 import {
   DEFAULT_WORKSPACE_TABS_LIMIT,
   createWorkspaceTabStore,
@@ -10,7 +10,7 @@ import {
   renderWorkspaceDropdownMenu,
   renderWorkspaceTabStrip,
   workspaceTabsSignature,
-} from './workspace-tabs.js?v=1';
+} from './workspace-tabs.js?v=2';
 import { sessionExecutionState, executionLabel, checkpointLabel } from './execution-status.js?v=3';
 import { createTerminalStream, decodeTerminalSocketMessage } from './terminal-stream.js?v=2';
 import { bindMobileScroll } from './mobile-scroll.js?v=3';
@@ -865,8 +865,38 @@ function renderRecentTopbar() {
   if (workstation?.visible?.()) workstation.syncWorkspaceTabs?.();
 }
 
+function syncSelectOptionValue(select, value, suffix) {
+  if (!select) return;
+  const str = String(value);
+  if (![...select.options].some((opt) => opt.value === str)) {
+    const opt = document.createElement('option');
+    opt.value = str;
+    opt.textContent = value === 0 ? '无限' : `${value} ${suffix}`;
+    select.append(opt);
+  }
+  select.value = str;
+}
+
+function syncWorkspaceTabPolicyControls() {
+  const policy = workspaceTabs.getPolicy();
+  syncSelectOptionValue($('#workspaceTabMaxCount'), policy.maxCount, '个');
+  syncSelectOptionValue($('#workspaceTabMaxDays'), policy.maxDays, '天');
+}
+
+function applyWorkspaceTabPolicyFromControls() {
+  const countEl = $('#workspaceTabMaxCount');
+  const daysEl = $('#workspaceTabMaxDays');
+  if (!countEl && !daysEl) return;
+  const current = workspaceTabs.getPolicy();
+  workspaceTabs.setPolicy({
+    maxCount: countEl ? Number(countEl.value) : current.maxCount,
+    maxDays: daysEl ? Number(daysEl.value) : current.maxDays,
+  }, { activeTabId: currentActiveWorkspaceTabId() });
+}
+
 workspaceTabs.subscribe(() => {
   renderRecentTopbar();
+  if ($('#settingsDialog')?.open) syncWorkspaceTabPolicyControls();
 });
 
 function setSessionsSectionCollapsedState(collapsed) {
@@ -1334,8 +1364,12 @@ function renderSessions({ force = false } = {}) {
   const { visible: rawVisible, hidden, botCount, botKey } = sidebarSessionPartition();
   const recentPool = sessionVisibilityPartition().visible;
   if (state.sessions.length > 0) {
-    workspaceTabs.pruneSessions(new Set(state.sessions.map((item) => item.name)));
+    workspaceTabs.pruneSessions(new Set(state.sessions.map((item) => item.name)), {
+      activeTabId: currentActiveWorkspaceTabId(),
+    });
     workspaceTabs.seedIfEmpty(recentPool, state.recentSessions, { activeName: state.active || '' });
+  } else {
+    workspaceTabs.enforcePolicy({ activeTabId: currentActiveWorkspaceTabId() });
   }
   const recentSig = workspaceTabsSignature(workspaceTabs.getTabs(), currentActiveWorkspaceTabId(), getSessionTabMeta);
   const stationCollapsed = workstation?.collapsedState?.() || { signature: '', navItems: [], bots: [] };
@@ -2829,6 +2863,7 @@ document.addEventListener('click', (event) => {
 $('#settingsButton').addEventListener('click', () => {
   $('#localInputToggle').checked = localInputEnabled();
   syncFontSizeControls();
+  syncWorkspaceTabPolicyControls();
   const offlineInput = $('#offlineVpnUrlInput');
   if (offlineInput) {
     try { offlineInput.value = localStorage.getItem(OFFLINE_VPN_URL_STORAGE_KEY) || ''; } catch { offlineInput.value = ''; }
@@ -2837,6 +2872,8 @@ $('#settingsButton').addEventListener('click', () => {
   $('#backgroundServices').hidden = !state.canManage;
   if (state.canManage) refreshBackgroundServices();
 });
+$('#workspaceTabMaxCount')?.addEventListener('change', applyWorkspaceTabPolicyFromControls);
+$('#workspaceTabMaxDays')?.addEventListener('change', applyWorkspaceTabPolicyFromControls);
 async function refreshBackgroundServices() {
   const toggle = $('#telegramServiceToggle');
   try {

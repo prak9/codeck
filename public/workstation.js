@@ -10,7 +10,7 @@ import {
   renderWorkspaceDropdownMenu,
   renderWorkspaceTabStrip,
   routeToWorkspaceTab,
-} from './workspace-tabs.js?v=1';
+} from './workspace-tabs.js?v=2';
 
 const base = '/api/workstation';
 const statuses = { planned: '待开始', active: '进行中', delivered: '已交付', stopped: '已停止' };

@@ -3,20 +3,26 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   DEFAULT_WORKSPACE_TABS_LIMIT,
+  DEFAULT_WORKSPACE_TABS_MAX_DAYS,
   INITIAL_SESSION_SEED_LIMIT,
+  WORKSPACE_TABS_POLICY_STORAGE_KEY,
   WORKSPACE_TABS_STORAGE_KEY,
+  applyWorkspaceTabPolicy,
   closeWorkspaceTab,
   createWorkspaceTabStore,
   hasStoredWorkspaceTabs,
+  loadWorkspaceTabPolicy,
   loadWorkspaceTabs,
   makeInboxItemTab,
   makePageTab,
   makeSessionTab,
   makeViewTab,
+  normalizeWorkspaceTabPolicy,
   orderTabsForDropdown,
   pruneWorkspaceSessionTabs,
   renameWorkspaceSessionTab,
   routeToWorkspaceTab,
+  saveWorkspaceTabPolicy,
   saveWorkspaceTabs,
   seedInitialWorkspaceTabs,
   upsertWorkspaceTab,
@@ -165,12 +171,79 @@ test('store persists to localStorage, seeds initial sessions only once, respects
   assert.deepEqual(loadWorkspaceTabs(memoryStorage({ [WORKSPACE_TABS_STORAGE_KEY]: '{broken' })), []);
 });
 
-test('workstation single-row topbar wires unified workspace tabs and compact overflow menu for Outbox and Inbox', () => {
+test('tab retention policy supports configurable max count, max days, unlimited (0), active protection, and persistence', () => {
+  const DAY = 86_400_000;
+  const now = 1_800_000_000_000;
+
+  // Defaults: 10 tabs, unlimited days (0)
+  assert.equal(DEFAULT_WORKSPACE_TABS_LIMIT, 10);
+  assert.equal(DEFAULT_WORKSPACE_TABS_MAX_DAYS, 0);
+  assert.deepEqual(normalizeWorkspaceTabPolicy(null), { maxCount: 10, maxDays: 0 });
+  assert.deepEqual(normalizeWorkspaceTabPolicy({ maxCount: 0, maxDays: 0 }), { maxCount: 0, maxDays: 0 });
+  assert.deepEqual(normalizeWorkspaceTabPolicy({ maxCount: 'unlimited', maxDays: 'unlimited' }), { maxCount: 0, maxDays: 0 });
+  assert.deepEqual(normalizeWorkspaceTabPolicy({ maxCount: 25, maxDays: 7 }), { maxCount: 25, maxDays: 7 });
+
+  // Unlimited count (maxCount: 0) retains > 15 tabs and closeWorkspaceTab never truncates to 10
+  const storage = memoryStorage();
+  const store = createWorkspaceTabStore({ storage });
+  store.setPolicy({ maxCount: 0, maxDays: 0 });
+  assert.deepEqual(loadWorkspaceTabPolicy(storage), { maxCount: 0, maxDays: 0 });
+  assert.equal(storage.getItem(WORKSPACE_TABS_POLICY_STORAGE_KEY), '{"maxCount":0,"maxDays":0}');
+
+  for (let i = 1; i <= 15; i += 1) {
+    store.open(makePageTab(`p-${i}`, `报告 ${i}`, {}, now - (15 - i) * 1000), { now: now - (15 - i) * 1000 });
+  }
+  assert.equal(store.getTabs().length, 15, 'unlimited maxCount keeps all 15 tabs');
+
+  store.close('page:p-1', 'page:p-15');
+  assert.equal(store.getTabs().length, 14, 'closing one tab under unlimited policy must NOT truncate to 10');
+
+  // Reducing maxCount to 5 immediately evicts LRU while protecting activeTabId
+  store.setPolicy({ maxCount: 5, maxDays: 0 }, { activeTabId: 'page:p-2', now });
+  assert.equal(store.getTabs().length, 5);
+  assert.equal(store.getTabs().some((t) => t.id === 'page:p-2'), true, 'active tab is protected from eviction');
+
+  // Days expiration removes tabs older than maxDays, while keeping recent ones AND protecting active tab
+  const agedTabs = [
+    makePageTab('old-active', '旧但当前查看', {}, now - 10 * DAY),
+    makePageTab('old-inactive', '10天前', {}, now - 10 * DAY),
+    makePageTab('recent-2d', '2天前', {}, now - 2 * DAY),
+    makeSessionTab('live-now', now - 1000),
+  ];
+  const afterDays = applyWorkspaceTabPolicy(agedTabs, { maxCount: 0, maxDays: 7 }, {
+    now,
+    protectTabId: 'page:old-active',
+  });
+  assert.equal(afterDays.changed, true);
+  assert.deepEqual(
+    afterDays.tabs.map((t) => t.id),
+    ['page:old-active', 'page:recent-2d', 'session:live-now'],
+    'expires inactive tabs older than 7 days while protecting active tab',
+  );
+
+  // Combined policy: expire by days first, then cap by count
+  const combined = applyWorkspaceTabPolicy(agedTabs, { maxCount: 2, maxDays: 7 }, {
+    now,
+    protectTabId: 'page:old-active',
+  });
+  assert.deepEqual(combined.tabs.map((t) => t.id), ['page:old-active', 'session:live-now']);
+
+  // Store save/reload roundtrip
+  saveWorkspaceTabPolicy(storage, { maxCount: 20, maxDays: 14 });
+  const reloadedStore = createWorkspaceTabStore({ storage });
+  assert.deepEqual(reloadedStore.getPolicy(), { maxCount: 20, maxDays: 14 });
+});
+
+test('workstation single-row topbar wires unified workspace tabs, retention policy selects, and compact overflow menu for Outbox and Inbox', () => {
   const wsJs = fs.readFileSync(new URL('../public/workstation.js', import.meta.url), 'utf8');
   const inboxJs = fs.readFileSync(new URL('../public/workstation-inbox.js', import.meta.url), 'utf8');
   const wsCss = fs.readFileSync(new URL('../public/workstation.css', import.meta.url), 'utf8');
+  const appHtml = fs.readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
+  const remoteHtml = fs.readFileSync(new URL('../public/remote.html', import.meta.url), 'utf8');
+  const appJs = fs.readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  const remoteJs = fs.readFileSync(new URL('../public/remote.js', import.meta.url), 'utf8');
 
-  assert.match(wsJs, /workspace-tabs\.js\?v=1/);
+  assert.match(wsJs, /workspace-tabs\.js\?v=2/);
   assert.match(wsJs, /data-workspace-tabs/);
   assert.match(wsJs, /data-ws-title-trigger/);
   assert.match(wsJs, /data-ws-tabs-dropdown/);
@@ -182,4 +255,16 @@ test('workstation single-row topbar wires unified workspace tabs and compact ove
   assert.match(wsCss, /\.ws-topbar-more-wrap\s*\{/);
   assert.match(wsCss, /\.ws-topbar-overflow-menu\s*\{/);
   assert.match(wsCss, /\.ws-tab-kind-icon\s*\{/);
+  assert.match(wsCss, /\.ws-tabs-policy-grid\s*\{/);
+
+  for (const html of [appHtml, remoteHtml]) {
+    assert.match(html, /id="workspaceTabMaxCount"[\s\S]*value="10"[\s\S]*value="0">无限/);
+    assert.match(html, /id="workspaceTabMaxDays"[\s\S]*value="0">无限（默认）[\s\S]*value="7"/);
+  }
+  for (const js of [appJs, remoteJs]) {
+    assert.match(js, /syncWorkspaceTabPolicyControls/);
+    assert.match(js, /applyWorkspaceTabPolicyFromControls/);
+    assert.match(js, /#workspaceTabMaxCount/);
+    assert.match(js, /#workspaceTabMaxDays/);
+  }
 });

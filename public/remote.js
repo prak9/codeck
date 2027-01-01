@@ -2,7 +2,7 @@ import { bindWorkfiles, uploadWorkContext } from './workfiles.js?v=5';
 import { renderSessionProgress } from './session-progress.js?v=2';
 import { bindHistorySearch } from './history-search.js?v=4';
 import { bindAlwaysOnPanel } from './always-on-panel.js?v=8';
-import { bindWorkstation, filterQuickSwitchWorkstationItems, sameWorkstationTarget, workstationTarget } from './workstation.js?v=57';
+import { bindWorkstation, filterQuickSwitchWorkstationItems, sameWorkstationTarget, workstationTarget } from './workstation.js?v=58';
 import {
   DEFAULT_WORKSPACE_TABS_LIMIT,
   createWorkspaceTabStore,
@@ -10,7 +10,7 @@ import {
   renderWorkspaceDropdownMenu,
   renderWorkspaceTabStrip,
   workspaceTabsSignature,
-} from './workspace-tabs.js?v=1';
+} from './workspace-tabs.js?v=2';
 import { turnStatusLabel, executionLabel, checkpointLabel } from './execution-status.js?v=3';
 import { filterSessionNames } from './session-search.js?v=1';
 import { filterQuickSwitchSessions } from './terminal-ux.js?v=2';
@@ -1896,8 +1896,38 @@ function renderRecentTopbar() {
   if (workstation?.visible?.()) workstation.syncWorkspaceTabs?.();
 }
 
+function syncSelectOptionValue(select, value, suffix) {
+  if (!select) return;
+  const str = String(value);
+  if (![...select.options].some((opt) => opt.value === str)) {
+    const opt = document.createElement('option');
+    opt.value = str;
+    opt.textContent = value === 0 ? '无限' : `${value} ${suffix}`;
+    select.append(opt);
+  }
+  select.value = str;
+}
+
+function syncWorkspaceTabPolicyControls() {
+  const policy = workspaceTabs.getPolicy();
+  syncSelectOptionValue($('#workspaceTabMaxCount'), policy.maxCount, '个');
+  syncSelectOptionValue($('#workspaceTabMaxDays'), policy.maxDays, '天');
+}
+
+function applyWorkspaceTabPolicyFromControls() {
+  const countEl = $('#workspaceTabMaxCount');
+  const daysEl = $('#workspaceTabMaxDays');
+  if (!countEl && !daysEl) return;
+  const current = workspaceTabs.getPolicy();
+  workspaceTabs.setPolicy({
+    maxCount: countEl ? Number(countEl.value) : current.maxCount,
+    maxDays: daysEl ? Number(daysEl.value) : current.maxDays,
+  }, { activeTabId: currentActiveWorkspaceTabId() });
+}
+
 workspaceTabs.subscribe(() => {
   renderRecentTopbar();
+  if ($('#settingsDialog')?.open) syncWorkspaceTabPolicyControls();
 });
 
 function setSessionsSectionCollapsedState(collapsed) {
@@ -2546,11 +2576,13 @@ function renderThreadList({ force = false } = {}) {
   const recentPool = sessionVisibilityPartition().visible;
   if (state.threads.length > 0) {
     const liveNames = new Set(state.threads.map((thread) => thread.tmux?.name).filter(Boolean));
-    workspaceTabs.pruneSessions(liveNames);
+    workspaceTabs.pruneSessions(liveNames, { activeTabId: currentActiveWorkspaceTabId() });
     workspaceTabs.seedIfEmpty(recentPool, state.recentSessions, {
       activeName: state.thread?.tmux?.name || '',
       getName: (thread) => thread.tmux?.name || thread.name || thread.id,
     });
+  } else {
+    workspaceTabs.enforcePolicy({ activeTabId: currentActiveWorkspaceTabId() });
   }
   const recentSig = computeRecentThreadsSignature();
   syncSessionVisibilityButton(hidden.length);
@@ -4642,6 +4674,7 @@ function openNewSession() {
 
 function openSettings() {
   $('#settingsTheme').value = state.theme;
+  syncWorkspaceTabPolicyControls();
   $('#settingsReplyFormat').value = state.replyFormat;
   $('#settingsProvider').value = preferredNewSessionProvider();
   $('#cwdInput').value = state.cwd || state.defaultCwd;
@@ -4945,6 +4978,8 @@ $('#showAllSessionsButton').addEventListener('click', () => {
 $('#newThreadButton').addEventListener('click', openNewSession);
 $('#providerButton').addEventListener('click', openProviderDialog);
 $('#settingsButton').addEventListener('click', openSettings);
+$('#workspaceTabMaxCount')?.addEventListener('change', applyWorkspaceTabPolicyFromControls);
+$('#workspaceTabMaxDays')?.addEventListener('change', applyWorkspaceTabPolicyFromControls);
 $('#closeSessionButton').addEventListener('click', openCloseSessionDialog);
 $('#handoffSessionButton')?.addEventListener('click', () => { void handoffCurrentSession(); });
 $('#composerPlus').addEventListener('click', openAttachmentDialog);
@@ -5162,6 +5197,7 @@ $('#settingsForm').addEventListener('submit', (event) => {
     localStorage.removeItem('codeck-offline-vpn-url');
   }
   const provider = $('#settingsProvider').value;
+  applyWorkspaceTabPolicyFromControls();
   state.cwd = cwd;
   localStorage.setItem('codeck-remote-provider', provider);
   localStorage.setItem('codeck-remote-cwd', cwd);
