@@ -110,9 +110,9 @@ test('remote light theme uses the neutral floating surfaces from the supplied re
   assert.match(css, /:root\[data-theme="light"\] \.composer\s*\{[^}]*border-radius:\s*29px;[^}]*background:\s*#fff;[^}]*box-shadow:\s*0 12px 36px #00000012/s);
   assert.match(css, /:root\[data-theme="light"\] \.sheet\s*\{[^}]*background:\s*#fff;/s);
   assert.match(html, /\/remote\.css\?v=66/);
-  assert.match(html, /\/remote\.js\?v=243/);
-  assert.match(html, /\/workstation\.css\?v=24/);
-  assert.match(appHtml, /\/workstation\.css\?v=24/);
+  assert.match(html, /\/remote\.js\?v=244/);
+  assert.match(html, /\/workstation\.css\?v=25/);
+  assert.match(appHtml, /\/workstation\.css\?v=25/);
 });
 
 test('a closed mobile drawer cannot cast a shadow over the conversation', () => {
@@ -332,7 +332,7 @@ test('an open Agent session has a labelled touch-sized progress shortcut above t
   assert.match(remoteJs, /const PROGRESS_PROMPT = AUTONOMY_PROGRESS_PROMPT/);
   assert.match(remoteJs, /progressButton'\)\.addEventListener\('click', askProgress\)/);
   assert.match(html, /remote\.css\?v=66/);
-  assert.match(html, /remote\.js\?v=243/);
+  assert.match(html, /remote\.js\?v=244/);
 });
 
 test('remote supports code block copy, scroll memory across thread switches, and Cmd/Ctrl+K quick switch', () => {
@@ -355,8 +355,8 @@ test('remote supports code block copy, scroll memory across thread switches, and
   assert.match(appHtml, /id="docsButton"[^>]*>[\s\S]*?Docs/);
   assert.match(html, /id="driveButton"[^>]*>[\s\S]*?Drive/);
   assert.match(appHtml, /id="driveButton"[^>]*>[\s\S]*?Drive/);
-  assert.match(html, /id="stationSpacesToggle"[^>]*>[\s\S]*?Workspace/);
-  assert.match(appHtml, /id="stationSpacesToggle"[^>]*>[\s\S]*?Workspace/);
+  assert.match(html, /id="stationCollapsedDock"[^>]*hidden/);
+  assert.match(appHtml, /id="stationCollapsedDock"[^>]*hidden/);
   assert.match(appHtml, /Inbox、Outbox、Docs、Drive 与 Bots/);
   assert.doesNotMatch(appHtml, /Inbox、Pages 与 Bots/);
   const wsJs = fs.readFileSync(new URL('../public/workstation.js', import.meta.url), 'utf8');
@@ -368,7 +368,7 @@ test('remote supports code block copy, scroll memory across thread switches, and
   const swJs = fs.readFileSync(new URL('../public/sw.js', import.meta.url), 'utf8');
   assert.doesNotMatch(wsJs, /\bloadOverview\(/);
   assert.match(wsJs, /pages:\s*'Outbox',\s*docs:\s*'Docs',\s*drive:\s*'Drive'/);
-  assert.match(wsJs, /codeck-workspace-nav-collapsed/);
+  assert.match(wsJs, /codeck-collapsed-nav-items/);
   assert.match(inboxJs, /view\.closest\('\[hidden\]'\)/);
   assert.match(inboxJs, /\['codex', 'claude', 'qodercli', 'agy'\]\.includes\(u\.provider\)/);
   assert.match(copyJs, /remote-autonomy\.js\?v=30/);

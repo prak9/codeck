@@ -423,9 +423,13 @@ test('both terminal and remote views wire Inbox navigation and owner-only defaul
     fs.readFile(new URL('../public/workstation.css', import.meta.url), 'utf8'),
   ]);
   for (const [name, html] of [['index.html', indexHtml], ['remote.html', remoteHtml]]) {
-    assert.match(html, /id="stationSpacesSection"[^>]*hidden/, `${name} hides collapsible Workspace nav section by default for non-owner isolation`);
-    assert.match(html, /id="stationSpacesToggle"[^>]*aria-controls="stationSpaces"/, `${name} wires Workspace collapse toggle`);
-    assert.match(html, /id="spacesInboxBadge"[^>]*hidden/, `${name} includes collapsed Workspace unread badge`);
+    assert.doesNotMatch(html, /id="stationSpacesSection"/, `${name} keeps Inbox/Outbox/Docs/Drive/Bots flat at first level`);
+    assert.match(html, /id="stationCollapsedDock"[^>]*hidden/, `${name} hides collapsed nav dock by default for non-owner isolation`);
+    assert.match(html, /data-collapse-nav="inbox"/, `${name} supports collapsing Inbox individually`);
+    assert.match(html, /data-collapse-nav="pages"/, `${name} supports collapsing Outbox individually`);
+    assert.match(html, /data-collapse-nav="docs"/, `${name} supports collapsing Docs individually`);
+    assert.match(html, /data-collapse-nav="drive"/, `${name} supports collapsing Drive individually`);
+    assert.match(html, /data-collapse-nav="bots"/, `${name} supports collapsing Bots individually`);
     assert.match(html, /id="inboxButton"[^>]*hidden/, `${name} hides inboxButton by default for non-owner isolation`);
     assert.match(html, /id="pagesButton"[^>]*hidden/, `${name} hides pagesButton by default for non-owner isolation`);
     assert.match(html, /id="docsButton"[^>]*hidden/, `${name} hides docsButton by default for non-owner isolation`);

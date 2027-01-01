@@ -14,20 +14,55 @@
 .session-search .history-search-entry:hover { background: var(--raised); color: var(--ink); }
 
 .station-nav { flex: none; padding: 0 10px 6px; margin-bottom: 3px; border-bottom: 1px solid var(--line); color: var(--ink); }
-.station-nav[hidden], .station-group[hidden], .station-spaces-section[hidden], .station-spaces[hidden], .station-bots-section[hidden], .station-bots[hidden], .station-panel[hidden] { display: none; }
+.station-nav[hidden], .station-group[hidden], .station-nav-row[hidden], .station-bots-section[hidden], .station-bots[hidden], .station-collapsed-dock[hidden], .station-panel[hidden] { display: none; }
 .station-nav button, .station-panel button { font: inherit; color: inherit; cursor: pointer; }
 .station-nav button { background: transparent; border: 0; border-radius: 6px; text-align: left; }
 .station-nav .station-entry {
   display: flex; align-items: center; gap: 8px; width: 100%; min-height: 30px;
   padding: 3px 8px; font-size: 13px; line-height: 18px; font-weight: 550;
 }
-.station-nav .station-section-toggle {
-  min-height: 26px; padding: 2px 6px; gap: 6px;
-  font-size: 11.5px; font-weight: 600; letter-spacing: 0.02em; color: var(--muted);
+.station-nav-row { display: flex; align-items: center; }
+.station-nav-row .station-entry,
+.station-bots-head .station-entry { flex: 1; min-width: 0; }
+.station-nav .station-collapse-btn {
+  display: grid; place-items: center; flex: none; width: 22px; height: 24px; padding: 0;
+  color: var(--muted); font-size: 15px; line-height: 1; font-weight: 600;
+  opacity: 0; pointer-events: none; transition: opacity 120ms ease, color 120ms ease, background 120ms ease;
 }
-.station-nav .station-section-toggle:hover,
-.station-nav .station-section-toggle[aria-current="location"] { color: var(--ink); }
-.station-spaces { padding-inline-start: 6px; margin-bottom: 2px; }
+.station-nav-row:hover .station-collapse-btn,
+.station-nav-row:focus-within .station-collapse-btn,
+.station-bots-head:hover .station-collapse-btn,
+.station-bots-head:focus-within .station-collapse-btn { opacity: 0.9; pointer-events: auto; }
+.station-nav .station-collapse-btn:hover { opacity: 1; color: var(--ink); background: var(--selected); }
+@media (hover: none), (pointer: coarse) {
+  .station-nav .station-collapse-btn { opacity: 0.65; pointer-events: auto; }
+}
+.station-collapsed-dock {
+  display: flex; flex-wrap: wrap; gap: 4px;
+  padding: 4px 4px 2px; margin-top: 2px;
+}
+.station-nav button.station-collapsed-chip {
+  display: inline-flex; align-items: center; gap: 4px;
+  min-height: 24px; padding: 2px 7px; border-radius: 999px;
+  border: 1px solid var(--line); background: var(--raised); color: var(--muted);
+  font-size: 11.5px; line-height: 16px; font-weight: 550;
+}
+.station-nav button.station-collapsed-chip svg {
+  width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.8;
+  stroke-linecap: round; stroke-linejoin: round; flex: none;
+}
+.station-nav button.station-collapsed-chip:hover { color: var(--ink); border-color: var(--line-strong); background: var(--selected); }
+.station-nav button.station-collapsed-chip[aria-current="page"],
+.station-nav button.station-collapsed-chip[aria-current="location"] {
+  color: var(--ink); border-color: var(--accent); background: var(--selected);
+}
+.station-nav button.station-collapsed-chip[aria-current="page"] svg,
+.station-nav button.station-collapsed-chip[aria-current="location"] svg { color: var(--accent); }
+.station-chip-count {
+  font-size: 10.5px; line-height: 14px; padding: 0 4px; border-radius: 999px;
+  background: var(--surface, rgba(128, 128, 128, 0.16)); color: var(--muted);
+}
+.station-chip-count.is-alert { background: var(--accent); color: var(--base); font-weight: 700; }
 .station-entry[hidden] { display: none; }
 .station-entry svg { color: var(--muted); }
 .station-group > summary { cursor: pointer; list-style: none; border-radius: 6px; }

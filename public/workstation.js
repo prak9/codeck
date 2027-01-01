@@ -117,10 +117,7 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
   }
   const expanded = new Set(), inerted = new Set();
   const legacy = new URLSearchParams(location.search).get('workstation') === 'legacy';
-  const stationSpacesSection = document.getElementById('stationSpacesSection');
-  const stationSpacesToggle = document.getElementById('stationSpacesToggle');
-  const stationSpaces = document.getElementById('stationSpaces');
-  const spacesInboxBadge = document.getElementById('spacesInboxBadge');
+  const collapsedDock = document.getElementById('stationCollapsedDock');
   const inboxButton = document.getElementById('inboxButton');
   const inboxCountBadge = document.getElementById('inboxCountBadge');
   const pagesButton = document.getElementById('pagesButton');
@@ -135,30 +132,89 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
   const automationButton = document.getElementById('alwaysOnButton');
   const showWorkstationStorageKey = 'codeck-show-workstation';
   const botsCollapsedStorageKey = 'codeck-bots-collapsed';
-  const workspaceNavCollapsedStorageKey = 'codeck-workspace-nav-collapsed';
-  let lastInboxTotal = 0;
-  function isWorkspaceNavCollapsed() {
-    try { return localStorage.getItem(workspaceNavCollapsedStorageKey) === '1'; } catch { return false; }
-  }
-  function setWorkspaceNavCollapsed(collapsed) {
+  const collapsedNavItemsStorageKey = 'codeck-collapsed-nav-items';
+  const NAV_ITEMS = [
+    { key: 'inbox', label: 'Inbox', button: () => inboxButton, icon: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 13V6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v7m-16 0h5l1.5 2h3L15 13h5m-16 0v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5"/></svg>' },
+    { key: 'pages', label: 'Outbox', button: () => pagesButton, icon: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 13v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5m-16 0h5l1.5 2h3L15 13h5M12 11V4m0 0-3 3m3-3 3 3"/></svg>' },
+    { key: 'docs', label: 'Docs', button: () => docsButton, icon: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v17H6.5A2.5 2.5 0 0 0 4 22V5.5Z"/><path d="M4 18.5A2.5 2.5 0 0 1 6.5 16H20"/></svg>' },
+    { key: 'drive', label: 'Drive', button: () => driveButton, icon: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M3 13h18M7 16h.01M10.5 16h.01"/></svg>' },
+    { key: 'bots', label: 'Bots', button: () => botsToggle, icon: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="7" width="16" height="12" rx="3"/><path d="M9 12h.01M15 12h.01M12 7V4M9 16h6"/></svg>' },
+  ];
+  const VALID_NAV_KEYS = new Set(NAV_ITEMS.map(item => item.key));
+  const navCounts = { inbox: 0, pages: 0, docs: 0, drive: 0, bots: 0 };
+  function loadCollapsedNavItems() {
     try {
-      if (collapsed) localStorage.setItem(workspaceNavCollapsedStorageKey, '1');
-      else localStorage.removeItem(workspaceNavCollapsedStorageKey);
+      const raw = JSON.parse(localStorage.getItem(collapsedNavItemsStorageKey) || '[]');
+      if (!Array.isArray(raw)) return new Set();
+      return new Set(raw.filter(key => VALID_NAV_KEYS.has(key)));
+    } catch {
+      return new Set();
+    }
+  }
+  const collapsedNavItems = loadCollapsedNavItems();
+  function saveCollapsedNavItems() {
+    try {
+      if (collapsedNavItems.size) localStorage.setItem(collapsedNavItemsStorageKey, JSON.stringify([...collapsedNavItems]));
+      else localStorage.removeItem(collapsedNavItemsStorageKey);
     } catch {}
   }
-  function syncSpacesBadge() {
-    if (!spacesInboxBadge) return;
-    const collapsed = Boolean(stationSpaces?.hidden);
-    const show = collapsed && lastInboxTotal > 0;
-    spacesInboxBadge.hidden = !show;
-    spacesInboxBadge.textContent = show ? (lastInboxTotal > 99 ? '99+' : String(lastInboxTotal)) : '';
-  }
-  function syncSpacesDisclosure(collapsed = isWorkspaceNavCollapsed()) {
-    if (!stationSpaces || !stationSpacesToggle) return;
-    stationSpaces.hidden = collapsed;
-    stationSpacesToggle.setAttribute('aria-expanded', String(!collapsed));
-    syncSpacesBadge();
+  function renderCollapsedDock() {
+    if (!collapsedDock) return;
+    const activeOwner = Boolean(authenticated && !legacy);
+    if (!activeOwner || !collapsedNavItems.size) {
+      collapsedDock.hidden = true;
+      collapsedDock.replaceChildren();
+      return;
+    }
+    const chips = [];
+    for (const item of NAV_ITEMS) {
+      if (!collapsedNavItems.has(item.key)) continue;
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'station-collapsed-chip';
+      chip.dataset.expandNav = item.key;
+      chip.title = `展开 ${item.label}`;
+      chip.setAttribute('aria-label', `展开 ${item.label}`);
+      chip.innerHTML = item.icon;
+      chip.append(el('span', item.label));
+      const count = navCounts[item.key] || 0;
+      if (count > 0) {
+        const badge = el('span', count > 99 ? '99+' : String(count), 'station-chip-count' + (item.key === 'inbox' ? ' is-alert' : ''));
+        chip.append(badge);
+      }
+      chip.onclick = () => {
+        collapsedNavItems.delete(item.key);
+        saveCollapsedNavItems();
+        syncCollapsedNav();
+        item.button()?.focus({ preventScroll: true });
+      };
+      chips.push(chip);
+    }
+    collapsedDock.replaceChildren(...chips);
+    collapsedDock.hidden = chips.length === 0;
     syncNavigation();
+  }
+  function syncCollapsedNav() {
+    const activeOwner = Boolean(authenticated && !legacy);
+    for (const item of NAV_ITEMS) {
+      const container = nav.querySelector(`[data-nav-item="${item.key}"]`);
+      const hidden = !activeOwner || collapsedNavItems.has(item.key);
+      if (container) container.hidden = hidden;
+      const btn = item.button();
+      if (btn && item.key !== 'bots') btn.hidden = !authenticated;
+    }
+    renderCollapsedDock();
+  }
+  for (const collapseBtn of nav.querySelectorAll('[data-collapse-nav]')) {
+    collapseBtn.addEventListener('click', (event) => {
+      event.stopPropagation();
+      const key = collapseBtn.dataset.collapseNav;
+      if (!VALID_NAV_KEYS.has(key)) return;
+      collapsedNavItems.add(key);
+      saveCollapsedNavItems();
+      syncCollapsedNav();
+      collapsedDock?.querySelector(`[data-expand-nav="${CSS.escape(key)}"]`)?.focus({ preventScroll: true });
+    });
   }
   function isBotsCollapsed() {
     try { return localStorage.getItem(botsCollapsedStorageKey) === '1'; } catch { return false; }
@@ -226,7 +282,7 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
 
   function updateInboxBadges(counts) {
     const total = Number(counts?.todos) || 0;
-    lastInboxTotal = total;
+    navCounts.inbox = total;
     const label = total > 99 ? '99+' : String(total);
     if (inboxCountBadge) {
       inboxCountBadge.hidden = total <= 0;
@@ -236,28 +292,37 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
       stationInboxBadge.hidden = true;
       stationInboxBadge.textContent = '';
     }
-    syncSpacesBadge();
+    if (collapsedNavItems.has('inbox')) renderCollapsedDock();
   }
 
   function updatePagesBadge(count) {
-    if (!pagesCountBadge) return;
     const total = Number(count) || 0;
-    pagesCountBadge.hidden = total <= 0;
-    pagesCountBadge.textContent = total > 99 ? '99+' : (total > 0 ? String(total) : '');
+    navCounts.pages = total;
+    if (pagesCountBadge) {
+      pagesCountBadge.hidden = total <= 0;
+      pagesCountBadge.textContent = total > 99 ? '99+' : (total > 0 ? String(total) : '');
+    }
+    if (collapsedNavItems.has('pages')) renderCollapsedDock();
   }
 
   function updateDocsBadge(count) {
-    if (!docsCountBadge) return;
     const total = Number(count) || 0;
-    docsCountBadge.hidden = total <= 0;
-    docsCountBadge.textContent = total > 99 ? '99+' : (total > 0 ? String(total) : '');
+    navCounts.docs = total;
+    if (docsCountBadge) {
+      docsCountBadge.hidden = total <= 0;
+      docsCountBadge.textContent = total > 99 ? '99+' : (total > 0 ? String(total) : '');
+    }
+    if (collapsedNavItems.has('docs')) renderCollapsedDock();
   }
 
   function updateDriveBadge(count) {
-    if (!driveCountBadge) return;
     const total = Number(count) || 0;
-    driveCountBadge.hidden = total <= 0;
-    driveCountBadge.textContent = total > 99 ? '99+' : (total > 0 ? String(total) : '');
+    navCounts.drive = total;
+    if (driveCountBadge) {
+      driveCountBadge.hidden = total <= 0;
+      driveCountBadge.textContent = total > 99 ? '99+' : (total > 0 ? String(total) : '');
+    }
+    if (collapsedNavItems.has('drive')) renderCollapsedDock();
   }
 
   let pagesCountInflight = null;
@@ -477,6 +542,9 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
         const matched = bots.find(bot => bot?.target && sameWorkstationTarget(bot.target, currentTarget));
         if (matched) {
           botsList.querySelector(`[data-focus-key="bot:${CSS.escape(matched.id)}"]`)?.setAttribute('aria-current', 'page');
+          if (collapsedNavItems.has('bots')) {
+            collapsedDock?.querySelector('[data-expand-nav="bots"]')?.setAttribute('aria-current', 'location');
+          }
         }
       }
       return;
@@ -491,9 +559,12 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
       const control = route.view === 'bind' ? document.getElementById('bindBotButton')
         : botsList.querySelector(`[data-focus-key="${route.view === 'detail' ? 'task' : 'manage'}:${CSS.escape(route.id)}"]`);
       control?.setAttribute('aria-current', 'page');
+      if (collapsedNavItems.has('bots')) {
+        collapsedDock?.querySelector('[data-expand-nav="bots"]')?.setAttribute('aria-current', 'location');
+      }
     }
-    if (stationSpaces?.hidden && ['inbox', 'pages', 'docs', 'drive'].includes(route.view)) {
-      stationSpacesToggle?.setAttribute('aria-current', 'location');
+    if (['inbox', 'pages', 'docs', 'drive'].includes(route.view) && collapsedNavItems.has(route.view)) {
+      collapsedDock?.querySelector(`[data-expand-nav="${CSS.escape(route.view)}"]`)?.setAttribute('aria-current', 'page');
     }
   }
 
@@ -517,10 +588,12 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
     const liveSessions = typeof sessions === 'function' ? (sessions() || []) : [];
     const ordered = sortWorkstationBots(bots, liveSessions);
     lastBotLiveSignature = ordered.map(item => `${item.bot.id}:${item.bot.role || ''}:${item.live ? 1 : 0}:${item.presence.state}`).join('|');
+    navCounts.bots = ordered.length;
     if (botsCountBadge) {
       botsCountBadge.hidden = ordered.length <= 0;
       botsCountBadge.textContent = ordered.length > 99 ? '99+' : (ordered.length > 0 ? String(ordered.length) : '');
     }
+    if (collapsedNavItems.has('bots')) renderCollapsedDock();
     const nodes = [];
     for (const { bot, live, presence } of ordered) {
       const row = el('div', null, `station-bot-row${live ? ' is-live' : ' is-offline'}`);
@@ -3451,13 +3524,6 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
     panel.scrollTop = 0;
   }
 
-  if (stationSpacesToggle) {
-    stationSpacesToggle.onclick = () => {
-      const nextCollapsed = !stationSpaces.hidden;
-      setWorkspaceNavCollapsed(nextCollapsed);
-      syncSpacesDisclosure(nextCollapsed);
-    };
-  }
   if (inboxButton) inboxButton.onclick = () => { if (route?.view !== 'inbox') navigate({ view: 'inbox' }, inboxButton); else closeDrawer(); };
   if (pagesButton) pagesButton.onclick = () => { if (route?.view !== 'pages') navigate({ view: 'pages' }, pagesButton); else closeDrawer(); };
   if (docsButton) docsButton.onclick = () => { if (route?.view !== 'docs') navigate({ view: 'docs' }, docsButton); else closeDrawer(); };
@@ -3496,13 +3562,7 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
     renderBots(); clearInterval(timer);
     nav.hidden = !owner || legacy;
     applyWorkstationGroupVisibility(owner);
-    if (stationSpacesSection) stationSpacesSection.hidden = !owner || legacy;
-    if (inboxButton) inboxButton.hidden = !owner;
-    if (pagesButton) pagesButton.hidden = !owner;
-    if (docsButton) docsButton.hidden = !owner;
-    if (driveButton) driveButton.hidden = !owner;
-    if (owner && !legacy) syncSpacesDisclosure();
-    if (botsSection) botsSection.hidden = !owner || legacy;
+    syncCollapsedNav();
     document.getElementById('legacyStationEntry').hidden = !owner || !legacy;
     if (!owner || legacy) { if (route) close(); return; }
     const poll = () => {
