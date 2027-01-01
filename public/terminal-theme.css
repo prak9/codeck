@@ -18,7 +18,8 @@
   --danger: #b42318;
 }
 :root[data-terminal-theme="mac"] body { font-family: -apple-system, BlinkMacSystemFont, "Inter Variable", "Noto Sans SC Variable", sans-serif; }
-:root[data-terminal-theme="mac"] .terminal-header { background: #ffffff; border-bottom-color: #ececec; backdrop-filter: none; -webkit-backdrop-filter: none; }
+:root[data-terminal-theme="mac"] .terminal-header,
+:root[data-terminal-theme="mac"] .station-panel.is-native-workspace > .station-inner > .station-heading { background: #ffffff; border-bottom-color: #ececec; backdrop-filter: none; -webkit-backdrop-filter: none; }
 :root[data-terminal-theme="mac"] .terminal-overflow-menu { background: #fffffffa; border-color: #d8d8dc; box-shadow: 0 12px 32px #0000001c; }
 :root[data-terminal-theme="mac"] .terminal-overflow-menu .danger-button { border-color: transparent; border-top-color: #ececec; background: transparent; color: #b42318; }
 :root[data-terminal-theme="mac"] .terminal-overflow-menu .danger-button:hover { background: #b4231814; color: #b42318; }
@@ -464,7 +465,8 @@
   --accent-ink: #ffffff;
   --danger: #f85149;
 }
-:root[data-terminal-theme="github"] .terminal-header { background: #010409; border-bottom-color: #30363d; backdrop-filter: none; -webkit-backdrop-filter: none; }
+:root[data-terminal-theme="github"] .terminal-header,
+:root[data-terminal-theme="github"] .station-panel.is-native-workspace > .station-inner > .station-heading { background: #010409; border-bottom-color: #30363d; backdrop-filter: none; -webkit-backdrop-filter: none; }
 :root[data-terminal-theme="github"] .terminal-header :is(.sidebar-toggle, .terminal-header-icon, .remote-entry, .mobile-terminal-more) { border-color: transparent; background: transparent; color: #8b949e; }
 :root[data-terminal-theme="github"] .terminal-header :is(.sidebar-toggle, .terminal-header-icon, .remote-entry, .mobile-terminal-more):hover,
 :root[data-terminal-theme="github"] .terminal-header .session-progress-toggle[aria-expanded="true"] { border-color: transparent; background: #21262d; color: #e6edf3; }

@@ -229,8 +229,8 @@ test('Docs UI exposes standalone Project Blackboard view and stylesheet cleanly'
   assert.match(wsCss, /\.ws-bb-workspace/);
   assert.match(indexHtml, /id="docsButton"[^>]*hidden[^>]*>[\s\S]*?Docs/);
   assert.match(remoteHtml, /id="docsButton"[^>]*hidden[^>]*>[\s\S]*?Docs/);
-  assert.match(indexHtml, /workstation\.css\?v=34/);
-  assert.match(remoteHtml, /workstation\.css\?v=34/);
+  assert.match(indexHtml, /workstation\.css\?v=35/);
+  assert.match(remoteHtml, /workstation\.css\?v=35/);
 });
 
 test('Project Blackboard fair quota prevents a huge docs directory from starving sibling journal/plan directories', async (t) => {

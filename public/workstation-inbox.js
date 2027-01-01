@@ -250,22 +250,42 @@ export async function renderInbox(host, {
   focusItemKey = '',
   initialData = null,
   onSelectItem = null,
+  headerMeta = null,
+  headerTools = null,
+  backLabel = '返回会话',
+  onBack = null,
 }) {
-  const view = el('section', null, 'ws-inbox');
+  const singleItemMode = Boolean(focusItemKey);
+  const view = el('section', null, singleItemMode ? 'ws-inbox ws-inbox-native' : 'ws-inbox');
   const toolbar = el('div', null, 'ws-inbox-toolbar');
   const summaryLine = el('p', '正在加载收件箱…', 'station-meta');
   const toolbarActions = el('div', null, 'station-actions');
   toolbar.append(summaryLine, toolbarActions);
-  const notice = el('p', '', 'station-error');
+  const notice = el('div', null, 'station-error ws-inbox-notice');
   notice.setAttribute('role', 'status');
   notice.hidden = true;
   const composerHost = el('div');
   composerHost.hidden = true;
   const content = el('div', null, 'ws-inbox-sections');
-  view.append(toolbar, notice, composerHost, content);
+  let nativeScroll = null;
+  let nativeActionBar = null;
+  let nativeActionBarInner = null;
+  if (singleItemMode) {
+    nativeScroll = el('div', null, 'ws-inbox-native-scroll');
+    const nativeInner = el('div', null, 'ws-inbox-native-inner');
+    nativeInner.append(composerHost, content);
+    nativeScroll.append(nativeInner);
+    nativeActionBar = el('div', null, 'ws-inbox-native-bar');
+    nativeActionBar.hidden = true;
+    nativeActionBarInner = el('div', null, 'ws-inbox-native-bar-inner');
+    nativeActionBar.append(nativeActionBarInner);
+    notice.className = 'ws-inbox-native-notice';
+    view.append(nativeScroll, notice, nativeActionBar);
+  } else {
+    view.append(toolbar, notice, composerHost, content);
+  }
   host.replaceChildren(view);
 
-  const singleItemMode = Boolean(focusItemKey);
   let activeItemKey = String(focusItemKey || '');
   let activeItemIndex = 0;
   let singleItemEntries = [];
@@ -422,10 +442,22 @@ export async function renderInbox(host, {
   }
   window.addEventListener('keydown', onQuickKeyDown);
 
-  function showNotice(message, isError = true) {
+  function showNotice(message, isError = true, { undoLabel = '', onUndo = null } = {}) {
     notice.hidden = !message;
-    notice.textContent = message || '';
+    notice.replaceChildren();
+    if (!message) return;
+    if (singleItemMode) {
+      notice.className = `ws-inbox-native-notice${isError ? ' is-error' : ''}`;
+      const inner = el('div', null, 'ws-inbox-native-notice-inner');
+      inner.append(el('span', message));
+      if (undoLabel && typeof onUndo === 'function') {
+        inner.append(actionButton(undoLabel, onUndo, 'ws-notice-undo'));
+      }
+      notice.append(inner);
+      return;
+    }
     notice.className = isError ? 'station-error' : 'station-meta';
+    notice.append(el('span', message));
   }
 
   async function request(path, method = 'GET', data) {
@@ -823,14 +855,34 @@ export async function renderInbox(host, {
       await load();
       const spawned = result.proposal?.dispatchResult?.sessionName;
       if (spawned) showNotice(`已批准并派工至会话 ${spawned}。`, false);
-      else showNotice(`已处理「${display.title}」。`, false);
+      else if (singleItemMode && proposal.dispatchMode === 'none') {
+        showNotice(`已处理「${display.title}」。`, false, {
+          undoLabel: '撤回',
+          onUndo: async () => {
+            await request(`/api/workstation/proposals/${encodeURIComponent(proposal.id)}/reopen`, 'POST', {});
+            activeItemKey = inboxItemKey('proposal', proposal);
+            await load();
+            showNotice(`已撤回「${display.title}」。`, false);
+          },
+        });
+      } else showNotice(`已处理「${display.title}」。`, false);
     };
     const doDismiss = async () => {
       const note = noteCtrl ? noteCtrl.value() : '';
       await request(`/api/workstation/proposals/${encodeURIComponent(proposal.id)}/dismiss`, 'POST', note ? { note } : {});
       if (!autoAdvance) focusedDecisionIndex = 0;
       await load();
-      if (singleItemMode) showNotice(`已忽略「${display.title}」。`, false);
+      if (singleItemMode) {
+        showNotice(`已忽略「${display.title}」。`, false, {
+          undoLabel: '撤回',
+          onUndo: async () => {
+            await request(`/api/workstation/proposals/${encodeURIComponent(proposal.id)}/reopen`, 'POST', {});
+            activeItemKey = inboxItemKey('proposal', proposal);
+            await load();
+            showNotice(`已撤回「${display.title}」。`, false);
+          },
+        });
+      }
     };
 
     const footer = el('div', null, 'ws-card-footer');
@@ -1169,16 +1221,34 @@ export async function renderInbox(host, {
   function paintReadView(readData) {
     latestReadData = readData;
     const total = Number(readData?.counts?.total) || 0;
-    summaryLine.textContent = total
+    const readSummary = total
       ? `已读列表 · 共 ${total} 条已处理记录`
       : '已读列表 · 暂无已读记录';
-    toolbarActions.replaceChildren(
-      actionButton('← 返回收件箱', async () => {
+    if (singleItemMode && headerTools) {
+      if (nativeActionBar) nativeActionBar.hidden = true;
+      if (headerMeta) { headerMeta.textContent = readSummary; headerMeta.hidden = false; }
+      const backToInbox = actionButton('← 返回待处理', async () => {
         viewMode = 'inbox';
         await load();
-      }, 'station-primary'),
-      actionButton('刷新', () => loadReadList()),
-    );
+      }, 'ws-topbar-btn');
+      const refreshBtn = actionButton('刷新', () => loadReadList(), 'ws-topbar-btn');
+      const barNodes = [backToInbox, refreshBtn];
+      if (typeof onBack === 'function') {
+        const closeBtn = actionButton(backLabel, () => onBack(), 'ws-topbar-btn ws-topbar-close');
+        closeBtn.title = '返回会话（Esc）';
+        barNodes.push(closeBtn);
+      }
+      headerTools.replaceChildren(...barNodes);
+    } else {
+      summaryLine.textContent = readSummary;
+      toolbarActions.replaceChildren(
+        actionButton('← 返回收件箱', async () => {
+          viewMode = 'inbox';
+          await load();
+        }, 'station-primary'),
+        actionButton('刷新', () => loadReadList()),
+      );
+    }
 
     composerHost.hidden = true;
     composerHost.replaceChildren();
@@ -1511,11 +1581,31 @@ export async function renderInbox(host, {
     if (latestData) paintSingleItem(latestData);
   }
 
+  function paintSingleHeader(metaText, buttons = []) {
+    if (headerMeta) {
+      headerMeta.textContent = metaText || '';
+      headerMeta.hidden = !metaText;
+    }
+    if (headerTools) {
+      const nodes = [...buttons];
+      if (typeof onBack === 'function') {
+        const closeBtn = actionButton(backLabel, () => onBack(), 'ws-topbar-btn ws-topbar-close');
+        closeBtn.title = '返回会话（Esc）';
+        nodes.push(closeBtn);
+      }
+      headerTools.replaceChildren(...nodes);
+      return;
+    }
+    summaryLine.textContent = metaText || '';
+    toolbarActions.replaceChildren(...buttons);
+  }
+
   function paintSingleItem(data) {
     latestData = data;
     onCountsChange?.(data.counts, data);
     disposeSpeechInputs();
     content.replaceChildren();
+    if (nativeActionBarInner) nativeActionBarInner.replaceChildren();
     activeDecisionDeck = [];
 
     const entries = orderedPendingEntries(data);
@@ -1523,25 +1613,27 @@ export async function renderInbox(host, {
 
     if (!entries.length) {
       activeItemIndex = 0;
-      summaryLine.textContent = 'Inbox · 待处理已清空';
+      if (nativeActionBar) nativeActionBar.hidden = true;
       const bar = [];
-      if (typeof openAllInbox === 'function') bar.push(actionButton('全部 Inbox', () => openAllInbox()));
-      bar.push(actionButton('已读列表', async () => { viewMode = 'read'; await loadReadList(); }));
-      bar.push(actionButton('刷新', () => load()));
-      toolbarActions.replaceChildren(...bar);
+      if (typeof openAllInbox === 'function') {
+        const allBtn = actionButton('全部', () => openAllInbox(), 'ws-topbar-btn');
+        allBtn.title = '打开全部 Inbox 视图';
+        bar.push(allBtn);
+      }
+      bar.push(actionButton('已读列表', async () => { viewMode = 'read'; await loadReadList(); }, 'ws-topbar-btn'));
+      bar.push(actionButton('刷新', () => load(), 'ws-topbar-btn'));
+      paintSingleHeader('待处理已清空', bar);
 
-      const doneCard = el('article', null, 'station-card ws-inbox-card ws-inbox-single-done');
+      const doneCard = el('article', null, 'ws-inbox-single-done');
       doneCard.append(
-        el('h4', '当前待处理事项已全部处理完成', 'ws-card-title'),
-        el('p', '可以从左侧继续切换会话，或查看已读记录。', 'station-meta'),
+        el('h3', '当前待处理事项已全部清空', 'ws-native-done-title'),
+        el('p', '可以从左侧继续切换会话，或查看历史已读记录。', 'station-meta'),
       );
-      const footer = el('div', null, 'ws-card-footer');
       const actions = el('div', null, 'station-actions');
       if (typeof onClose === 'function') actions.append(actionButton('返回会话', () => onClose(), 'station-primary'));
       actions.append(actionButton('查看已读列表', async () => { viewMode = 'read'; await loadReadList(); }, 'station-secondary'));
       if (typeof openAllInbox === 'function') actions.append(actionButton('打开完整 Inbox', () => openAllInbox(), 'station-secondary'));
-      footer.append(actions);
-      doneCard.append(footer);
+      doneCard.append(actions);
       content.append(doneCard);
       return;
     }
@@ -1556,22 +1648,49 @@ export async function renderInbox(host, {
     }
     activeItemIndex = idx;
 
-    summaryLine.textContent = `Inbox · 第 ${idx + 1} / ${entries.length} 条 · 快捷键 T 采纳 · S 忽略 · J/K 切换`;
     const bar = [];
     if (entries.length > 1) {
-      const prevBtn = actionButton('← 上一条', () => selectSingleEntryByIndex(idx - 1), 'station-secondary');
+      const prevBtn = actionButton('↑', () => selectSingleEntryByIndex(idx - 1), 'ws-topbar-btn ws-topbar-icon');
       prevBtn.disabled = idx <= 0;
-      const nextBtn = actionButton('下一条 →', () => selectSingleEntryByIndex(idx + 1), 'station-secondary');
+      prevBtn.title = '上一条（K）';
+      prevBtn.setAttribute('aria-label', '上一条');
+      const nextBtn = actionButton('↓', () => selectSingleEntryByIndex(idx + 1), 'ws-topbar-btn ws-topbar-icon');
       nextBtn.disabled = idx >= entries.length - 1;
+      nextBtn.title = '下一条（J）';
+      nextBtn.setAttribute('aria-label', '下一条');
       bar.push(prevBtn, nextBtn);
     }
-    if (typeof openAllInbox === 'function') bar.push(actionButton('全部 Inbox', () => openAllInbox(), 'station-secondary'));
-    bar.push(actionButton('刷新', () => load()));
-    toolbarActions.replaceChildren(...bar);
+    if (typeof openAllInbox === 'function') {
+      const allBtn = actionButton('全部', () => openAllInbox(), 'ws-topbar-btn');
+      allBtn.title = '打开全部 Inbox 视图';
+      bar.push(allBtn);
+    }
+    const refreshBtn = actionButton('刷新', () => load(), 'ws-topbar-btn');
+    bar.push(refreshBtn);
+    paintSingleHeader(`第 ${idx + 1} / ${entries.length} 条`, bar);
+
+    const card = entries[idx].render();
+    card.classList.add('ws-inbox-card-native');
+    const noteRow = card.querySelector(':scope > .ws-quick-note-row');
+    const inlineForm = card.querySelector(':scope > .ws-inline-form');
+    const footer = card.querySelector(':scope > .ws-card-footer');
+    if (nativeActionBar && nativeActionBarInner && (noteRow || inlineForm || footer)) {
+      if (noteRow) nativeActionBarInner.append(noteRow);
+      if (inlineForm) nativeActionBarInner.append(inlineForm);
+      if (footer) {
+        const hint = el('span', 'T 采纳 · S 忽略 · J/K 切换', 'ws-native-shortcut-hint');
+        footer.append(hint);
+        nativeActionBarInner.append(footer);
+      }
+      nativeActionBar.hidden = false;
+    } else if (nativeActionBar) {
+      nativeActionBar.hidden = true;
+    }
 
     const list = el('div', null, 'ws-inbox-list ws-inbox-single');
-    list.append(entries[idx].render());
+    list.append(card);
     content.append(list);
+    if (nativeScroll) nativeScroll.scrollTop = 0;
     focusedDecisionIndex = 0;
     syncFocusedDecisionCard();
   }

@@ -1,6 +1,6 @@
 import { reconcileChildOrder } from './keyed-children.js?v=1';
 import { renderAutomations, workstationRunLabel } from './workstation-automations.js?v=4';
-import { renderInbox } from './workstation-inbox.js?v=16';
+import { renderInbox } from './workstation-inbox.js?v=17';
 import { formatNightlyDisplay, inboxItemKey, parseProposalDisplay, safeInboxUrl, trimCleanTitle } from './inbox-format.js?v=4';
 import { executionLabel, sessionExecutionState } from './execution-status.js?v=3';
 import { clipboardFiles, readClipboardPayload } from './clipboard-files.js?v=1';
@@ -229,9 +229,23 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
   const botsToggle = document.getElementById('botsToggle'), botsList = document.getElementById('stationBots');
   const panel = el('section', null, 'station-panel'); panel.hidden = true;
   panel.setAttribute('aria-labelledby', 'stationTitle');
-  panel.innerHTML = '<div class="station-inner"><header class="station-heading"><h2 id="stationTitle" tabindex="-1"></h2><div class="station-actions" data-tools></div></header><p class="station-error" role="status" hidden></p><div data-body></div></div>';
+  panel.innerHTML = '<div class="station-inner"><header class="station-heading"><div class="ws-heading-main"><button class="ws-native-sidebar-toggle" type="button" aria-label="切换左边栏" title="切换左边栏" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><rect class="sidebar-toggle-pane" x="4.5" y="5.5" width="4.5" height="13" rx="1.2"/><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M9.5 4.5v15"/></svg></button><h2 id="stationTitle" tabindex="-1"></h2><span class="ws-native-head-meta" data-head-meta hidden></span></div><div class="station-actions" data-tools></div></header><p class="station-error" role="status" hidden></p><div data-body></div></div>';
   host.append(panel);
-  const heading = panel.querySelector('h2'), tools = panel.querySelector('[data-tools]'), body = panel.querySelector('[data-body]'), error = panel.querySelector('[role=status]');
+  const heading = panel.querySelector('h2'), headMeta = panel.querySelector('[data-head-meta]'), nativeSidebarBtn = panel.querySelector('.ws-native-sidebar-toggle'), tools = panel.querySelector('[data-tools]'), body = panel.querySelector('[data-body]'), error = panel.querySelector('[role=status]');
+  nativeSidebarBtn?.addEventListener('click', () => {
+    const drawerBtn = document.getElementById('drawerButton');
+    if (drawerBtn) { drawerBtn.click(); return; }
+    const isMobile = window.matchMedia('(max-width: 720px), (max-width: 932px) and (orientation: landscape)').matches;
+    if (isMobile) {
+      const menuBtn = document.getElementById('menuButton');
+      if (menuBtn) { menuBtn.click(); return; }
+      openDrawer?.();
+      return;
+    }
+    const toggleBtn = document.getElementById('sidebarToggleButton');
+    if (toggleBtn) { toggleBtn.click(); return; }
+    openDrawer?.();
+  });
   let tasks = [], bots = [], inboxPreviewData = null, outboxPreviewPages = null, authenticated = '', timer, generation = 0, lastBotLiveSignature = '', lastBotSessionsKey = '', lastCollapsedSignature = '';
   let route = null, opener = null, revision = 0, inflight, loaded = false, pendingRead = 0, cleanupCurrentView = null, activeInboxHandle = null;
   function disposeCurrentView() {
@@ -463,7 +477,6 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
           }
           if (route?.view === 'inbox-item' && activeInboxHandle?.focusItem) {
             route = { view: 'inbox-item', itemKey: item.itemKey, title: item.title };
-            heading.textContent = item.title || 'Inbox';
             if (history.state?.stationKey === pageKey) {
               history.replaceState({ ...history.state, stationRoute: route }, '');
             }
@@ -1788,8 +1801,8 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
   }
 
   async function renderSinglePageView(hostNode, pageId, currentRevision) {
-    const view = el('section', null, 'ws-pages ws-page-reader');
-    const loading = el('p', '正在加载页面内容…', 'station-empty');
+    const view = el('section', null, 'ws-native-page-reader');
+    const loading = el('p', '正在加载页面内容…', 'station-empty ws-native-loading');
     view.append(loading);
     hostNode.replaceChildren(view);
 
@@ -1797,6 +1810,7 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
     if (currentRevision !== revision) return;
     const title = page.title || page.id || 'Outbox';
     heading.textContent = title;
+    heading.title = title;
     if (route?.view === 'page-item' && route.id === pageId) {
       route = { ...route, title };
       if (history.state?.stationKey === pageKey) {
@@ -1804,23 +1818,21 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
       }
     }
 
-    const head = el('div', null, 'ws-bb-doc-head ws-page-reader-head');
-    const metaBox = el('div', null, 'ws-page-meta');
-    if (page.folder) metaBox.append(el('span', page.folder, 'ws-pill ws-pill-info'));
     const timeLabel = formatPageTime(page.updatedAt || page.createdAt);
-    if (timeLabel) metaBox.append(el('span', `更新于 ${timeLabel}`, 'station-meta'));
-    if (page.source?.session) metaBox.append(el('span', `来源 ${page.source.session}`, 'ws-pill ws-pill-session'));
-
-    const actions = el('div', null, 'station-actions ws-page-actions');
-    if (page.source?.session) {
-      actions.append(button(`打开会话 ${page.source.session}`, btn => withAction(btn, () => jumpByName(page.source.session))));
+    const metaParts = [page.folder || '', timeLabel ? `更新于 ${timeLabel}` : ''].filter(Boolean);
+    if (headMeta) {
+      headMeta.textContent = metaParts.join(' · ');
+      headMeta.hidden = !metaParts.length;
     }
-    const openNewTab = el('a', '新标签打开 ↗', 'station-secondary ws-page-open');
-    openNewTab.href = '/pages/' + encodeURIComponent(page.id);
-    openNewTab.target = '_blank';
-    openNewTab.rel = 'noopener';
 
-    const shareBtn = el('button', '分享', 'station-secondary ws-page-share-btn');
+    const barNodes = [];
+    if (page.source?.session) {
+      const sessBtn = button(`会话 ${page.source.session}`, btn => withAction(btn, () => jumpByName(page.source.session)), 'ws-topbar-btn');
+      sessBtn.title = `打开来源会话 ${page.source.session}`;
+      barNodes.push(sessBtn);
+    }
+
+    const shareBtn = el('button', '分享', 'ws-topbar-btn');
     shareBtn.type = 'button';
     shareBtn.title = '生成 7 天安全分享链接并复制';
     shareBtn.onclick = async () => {
@@ -1847,8 +1859,16 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
         shareBtn.disabled = false;
       }
     };
+    barNodes.push(shareBtn);
 
-    const deleteBtn = el('button', '删除', 'ws-page-delete-btn');
+    const openNewTab = el('a', '新标签 ↗', 'ws-topbar-btn');
+    openNewTab.href = '/pages/' + encodeURIComponent(page.id);
+    openNewTab.target = '_blank';
+    openNewTab.rel = 'noopener';
+    openNewTab.title = '在新标签页打开完整页面（支持段落批注）';
+    barNodes.push(openNewTab);
+
+    const deleteBtn = el('button', '删除', 'ws-topbar-btn ws-topbar-danger');
     deleteBtn.type = 'button';
     deleteBtn.title = '永久删除此页面';
     deleteBtn.onclick = async () => {
@@ -1873,19 +1893,25 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
         showError(err.message || '删除页面失败');
       }
     };
+    barNodes.push(deleteBtn);
 
-    const allPagesBtn = button('全部 Outbox', () => navigate({ view: 'pages' }, allPagesBtn, true), 'station-secondary');
-    actions.append(openNewTab, shareBtn, deleteBtn, allPagesBtn);
-    head.append(metaBox, actions);
+    const allPagesBtn = button('全部', () => navigate({ view: 'pages' }, allPagesBtn, true), 'ws-topbar-btn');
+    allPagesBtn.title = '打开 Outbox 全部页面列表';
+    barNodes.push(allPagesBtn);
+
+    const backBtn = button(depth < 2 ? '返回会话' : '返回', back, 'ws-topbar-btn ws-topbar-close');
+    backBtn.title = '返回会话（Esc）';
+    barNodes.push(backBtn);
+    tools.replaceChildren(...barNodes);
 
     const frame = document.createElement('iframe');
-    frame.className = 'ws-bb-frame ws-page-reader-frame';
+    frame.className = 'ws-native-frame';
     frame.title = title;
     frame.setAttribute('sandbox', 'allow-scripts');
     frame.setAttribute('referrerpolicy', 'no-referrer');
     frame.srcdoc = buildSandboxedPageSrcdoc(page.html);
 
-    view.replaceChildren(head, frame);
+    view.replaceChildren(frame);
   }
 
   async function renderDocsView(hostNode, currentRevision) {
@@ -3997,28 +4023,36 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
   function paint() {
     if (!route) return;
     const current = revision, view = route.view;
+    const isNativeWorkspace = view === 'inbox-item' || view === 'page-item';
+    panel.classList.toggle('is-native-workspace', isNativeWorkspace);
+    if (nativeSidebarBtn) nativeSidebarBtn.hidden = !isNativeWorkspace;
+    if (headMeta) { headMeta.hidden = true; headMeta.textContent = ''; }
     const task = tasks.find(t => t.id === route.id), bot = bots.find(b => b.id === route.id);
     heading.textContent = ({
       inbox: 'Inbox',
       pages: 'Outbox',
       docs: 'Docs',
       drive: 'Drive',
-      'inbox-item': route.title || 'Inbox',
+      'inbox-item': 'Inbox',
       'page-item': route.title || 'Outbox',
       automations: 'Automations',
       bind: '绑定 Bot',
       detail: task?.title || '任务详情',
       bot: bot?.name || 'Bot',
     })[view];
-    tools.replaceChildren(button(depth < 2 ? '返回会话' : '返回', back));
-    if (openDrawer) {
+    heading.title = heading.textContent;
+    const backBtn = button(depth < 2 ? '返回会话' : '返回', back, isNativeWorkspace ? 'ws-topbar-btn ws-topbar-close' : '');
+    if (isNativeWorkspace) backBtn.title = '返回会话（Esc）';
+    tools.replaceChildren(backBtn);
+    if (openDrawer && !isNativeWorkspace) {
       const menu = button('☰', openDrawer);
       menu.id = 'stationMenu'; menu.setAttribute('aria-label', '打开会话列表'); menu.setAttribute('aria-controls', 'threadDrawer');
       tools.prepend(menu);
     }
     showError(''); disposeCurrentView(); body.replaceChildren();
     if (view === 'inbox' || view === 'inbox-item') {
-      const content = el('div'); body.append(content);
+      const content = el('div', null, isNativeWorkspace ? 'ws-native-body-fill' : '');
+      body.append(content);
       const isSingle = view === 'inbox-item';
       void renderInbox(content, {
         token,
@@ -4032,11 +4066,14 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
         ...(isSingle ? {
           focusItemKey: route.itemKey || '',
           initialData: inboxPreviewData,
+          headerMeta: headMeta,
+          headerTools: tools,
+          backLabel: depth < 2 ? '返回会话' : '返回',
+          onBack: back,
           onSelectItem: (itemKey, title) => {
             if (current !== revision || route?.view !== 'inbox-item') return;
             const changed = route.itemKey !== itemKey || route.title !== title;
             route = { view: 'inbox-item', itemKey, title: title || 'Inbox' };
-            heading.textContent = route.title;
             if (changed && history.state?.stationKey === pageKey) {
               history.replaceState({ ...history.state, stationRoute: route }, '');
             }
@@ -4060,7 +4097,7 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
         if (current === revision) { showError(e.message); body.append(button('重试', () => paint())); }
       });
     } else if (view === 'page-item') {
-      const content = el('div'); body.append(content);
+      const content = el('div', null, 'ws-native-body-fill'); body.append(content);
       void renderSinglePageView(content, route.id, current).catch(e => {
         if (current === revision) { showError(e.message); body.append(button('重试', () => paint())); }
       });
