@@ -1191,7 +1191,7 @@ export async function renderInbox(host, { token, jump, jumpByName, openTask, onC
 
   function paintData(data) {
     latestData = data;
-    onCountsChange?.(data.counts);
+    onCountsChange?.(data.counts, data);
     const readCount = Number(data.counts?.read ?? data.recentProposals?.length) || 0;
     const primaryTodoCount = (data.todos.interactions?.length || 0) + (data.todos.approvals?.length || 0) + (data.todos.proposals?.length || 0);
     const nightlyCount = data.todos.nightlyReviews?.length || 0;
@@ -1414,7 +1414,7 @@ export async function renderInbox(host, { token, jump, jumpByName, openTask, onC
     if (ticket !== generation || disposed || !view.isConnected) return;
     if (inboxData?.counts) {
       latestData = inboxData;
-      onCountsChange?.(inboxData.counts);
+      onCountsChange?.(inboxData.counts, inboxData);
     }
     paintReadView(readData);
   }

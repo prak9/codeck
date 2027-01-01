@@ -431,7 +431,11 @@ test('both terminal and remote views wire Inbox navigation and owner-only defaul
     assert.match(html, /data-collapse-nav="drive"/, `${name} supports collapsing Drive individually`);
     assert.match(html, /data-collapse-nav="bots"/, `${name} supports collapsing Bots individually`);
     assert.match(html, /id="inboxButton"[^>]*hidden/, `${name} hides inboxButton by default for non-owner isolation`);
+    assert.match(html, /id="inboxPreviewToggle"[^>]*aria-controls="stationInboxPreview"/, `${name} wires Inbox inline preview toggle`);
+    assert.match(html, /id="stationInboxPreview"[^>]*hidden/, `${name} hides Inbox inline preview by default`);
     assert.match(html, /id="pagesButton"[^>]*hidden/, `${name} hides pagesButton by default for non-owner isolation`);
+    assert.match(html, /id="pagesPreviewToggle"[^>]*aria-controls="stationPagesPreview"/, `${name} wires Outbox inline preview toggle`);
+    assert.match(html, /id="stationPagesPreview"[^>]*hidden/, `${name} hides Outbox inline preview by default`);
     assert.match(html, /id="docsButton"[^>]*hidden/, `${name} hides docsButton by default for non-owner isolation`);
     assert.match(html, /id="docsCountBadge"[^>]*hidden/, `${name} includes docs count badge`);
     assert.match(html, /id="driveButton"[^>]*hidden/, `${name} hides driveButton by default for non-owner isolation`);
@@ -443,7 +447,35 @@ test('both terminal and remote views wire Inbox navigation and owner-only defaul
     assert.match(html, /id="inboxCountBadge"[^>]*hidden/, `${name} includes inbox count badge`);
     assert.match(html, /id="stationInboxBadge"[^>]*hidden/, `${name} includes workstation summary badge`);
   }
-  const { sortWorkstationBots } = await import('../public/workstation.js');
+  const { sortWorkstationBots, buildInboxPreviewItems, buildOutboxPreviewItems } = await import('../public/workstation.js');
+  const inboxPreview = buildInboxPreviewItems({
+    counts: { todos: 7 },
+    todos: {
+      interactions: [{ title: '需要确认参数', target: { session: 'quant-exp' } }],
+      approvals: [{ title: '执行发布命令', sessionName: 'codeck' }],
+      proposals: [
+        { id: 'p1', title: '[TOP 1] 2027-01-01 · Intel 公告', source: 'invest_monitor', createdAt: 1700000000000 },
+        { id: 'p2', title: '[HARD_BLOCKER] 回归异常', source: 'quant_researcher', createdAt: 1700000001000 },
+      ],
+      nightlyReviews: [{ id: 'n1', title: '夜间复盘：重复交代' }, { id: 'n2', title: '夜间复盘：纠偏' }],
+    },
+  }, 4);
+  assert.equal(inboxPreview.items.length, 4);
+  assert.equal(inboxPreview.remaining, 3);
+  assert.equal(inboxPreview.items[0].kind, 'interaction');
+  assert.equal(inboxPreview.items[0].tone, 'danger');
+  assert.equal(inboxPreview.items[1].kind, 'approval');
+  assert.equal(inboxPreview.items[2].tone, 'danger');
+  const outboxPreview = buildOutboxPreviewItems([
+    { id: 'old', title: 'Old Page', updatedAt: '2026-12-20T00:00:00.000Z' },
+    { id: 'new', title: 'Joe 期货日报', folder: '期货日报', updatedAt: '2026-12-31T10:00:00.000Z' },
+    { id: 'mid', title: 'Mid Page', updatedAt: '2026-12-28T00:00:00.000Z' },
+  ], 2);
+  assert.equal(outboxPreview.items.length, 2);
+  assert.equal(outboxPreview.remaining, 1);
+  assert.equal(outboxPreview.items[0].id, 'new');
+  assert.equal(outboxPreview.items[0].url, '/pages/new');
+  assert.equal(outboxPreview.items[1].id, 'mid');
   const sorted = sortWorkstationBots([
     { id: 'w1', name: 'codeckbot', role: 'worker', target: { session: 'codeckbot', provider: 'codex', threadId: 't1', createdAt: 100 } },
     { id: 'l2', name: 'quant-lead', role: 'lead', target: { session: 'quant-lead', provider: 'agy', threadId: 't2', createdAt: 200 } },

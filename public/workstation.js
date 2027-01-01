@@ -1,7 +1,7 @@
 import { reconcileChildOrder } from './keyed-children.js?v=1';
 import { renderAutomations, workstationRunLabel } from './workstation-automations.js?v=4';
-import { renderInbox } from './workstation-inbox.js?v=14';
-import { safeInboxUrl } from './inbox-format.js?v=3';
+import { renderInbox } from './workstation-inbox.js?v=15';
+import { formatNightlyDisplay, parseProposalDisplay, safeInboxUrl, trimCleanTitle } from './inbox-format.js?v=3';
 import { executionLabel, sessionExecutionState } from './execution-status.js?v=3';
 import { clipboardFiles, readClipboardPayload } from './clipboard-files.js?v=1';
 
@@ -88,6 +88,110 @@ export function sortWorkstationBots(bots, liveSessions = []) {
       || (a.index - b.index));
 }
 
+const INBOX_PREVIEW_TONE_PRIORITY = { danger: 0, warn: 1, accent: 2, success: 3, info: 4, neutral: 5 };
+
+function compactPreviewDate(isoOrMs) {
+  if (!isoOrMs) return '';
+  const ts = typeof isoOrMs === 'number' ? isoOrMs : Date.parse(isoOrMs);
+  if (!Number.isFinite(ts) || ts <= 0) return '';
+  const d = new Date(ts);
+  const now = new Date();
+  const sameDay = d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
+  const pad = n => String(n).padStart(2, '0');
+  return sameDay ? `${pad(d.getHours())}:${pad(d.getMinutes())}` : `${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+export function buildInboxPreviewItems(inboxData, limit = 5) {
+  const todos = inboxData?.todos || {};
+  const interactions = Array.isArray(todos.interactions) ? todos.interactions : [];
+  const approvals = Array.isArray(todos.approvals) ? todos.approvals : [];
+  const proposals = Array.isArray(todos.proposals) ? todos.proposals : [];
+  const nightlyReviews = Array.isArray(todos.nightlyReviews) ? todos.nightlyReviews : [];
+  const total = Number(inboxData?.counts?.todos) || (interactions.length + approvals.length + proposals.length + nightlyReviews.length);
+  const items = [];
+  for (const item of interactions) {
+    const session = item?.target?.session || '';
+    const raw = item?.title || item?.prompt || item?.question || item?.summary || item?.label || '等待回复';
+    items.push({
+      kind: 'interaction',
+      tone: 'danger',
+      title: trimCleanTitle(raw, 42),
+      meta: session || '待回答',
+      fullTitle: `${session ? `[${session}] ` : ''}${raw}`,
+    });
+  }
+  for (const item of approvals) {
+    const session = item?.sessionName || item?.target?.session || '';
+    const raw = item?.title || item?.command || item?.summary || '待审批操作';
+    items.push({
+      kind: 'approval',
+      tone: 'danger',
+      title: trimCleanTitle(raw, 42),
+      meta: session || '待审批',
+      fullTitle: `${session ? `[${session}] ` : ''}${raw}`,
+    });
+  }
+  const sortedProposals = proposals.map(proposal => ({
+    proposal,
+    display: parseProposalDisplay(proposal),
+  })).sort((a, b) => (
+    (INBOX_PREVIEW_TONE_PRIORITY[a.display.cardTone] ?? 5) - (INBOX_PREVIEW_TONE_PRIORITY[b.display.cardTone] ?? 5)
+    || (Number(b.proposal?.createdAt) || 0) - (Number(a.proposal?.createdAt) || 0)
+  ));
+  for (const { proposal, display } of sortedProposals) {
+    const tone = display.cardTone === 'danger' ? 'danger'
+      : display.cardTone === 'warn' ? 'warn'
+        : display.cardTone === 'accent' ? 'accent'
+          : 'neutral';
+    items.push({
+      kind: 'proposal',
+      tone,
+      title: trimCleanTitle(display.title || proposal?.title || '未命名消息', 42),
+      meta: compactPreviewDate(proposal?.createdAt) || display.sourceLabel || '',
+      fullTitle: [display.sourceLabel, display.title || proposal?.title].filter(Boolean).join(' · '),
+    });
+  }
+  for (const review of nightlyReviews) {
+    const display = formatNightlyDisplay(review);
+    items.push({
+      kind: 'nightly',
+      tone: 'neutral',
+      title: trimCleanTitle(display.title || review?.title || '夜间复盘', 42),
+      meta: '复盘',
+      fullTitle: display.title || review?.title || '夜间复盘',
+    });
+  }
+  const visible = items.slice(0, Math.max(0, limit));
+  return {
+    items: visible,
+    total,
+    remaining: Math.max(0, total - visible.length),
+  };
+}
+
+export function buildOutboxPreviewItems(pages, limit = 5) {
+  const list = Array.isArray(pages) ? [...pages] : [];
+  list.sort((a, b) => {
+    const ta = Date.parse(a?.updatedAt || a?.createdAt || '') || 0;
+    const tb = Date.parse(b?.updatedAt || b?.createdAt || '') || 0;
+    return tb - ta;
+  });
+  const total = list.length;
+  const visible = list.slice(0, Math.max(0, limit)).map(page => ({
+    id: String(page?.id || ''),
+    title: trimCleanTitle(page?.title || page?.id || '未命名页面', 42),
+    fullTitle: [page?.folder, page?.title || page?.id].filter(Boolean).join(' · '),
+    folder: page?.folder || '',
+    url: '/pages/' + encodeURIComponent(String(page?.id || '')),
+    meta: compactPreviewDate(page?.updatedAt || page?.createdAt),
+  }));
+  return {
+    items: visible,
+    total,
+    remaining: Math.max(0, total - visible.length),
+  };
+}
+
 export function liveBotSessionNames(bots, liveSessions = []) {
   const names = new Set();
   for (const { bot, live } of sortWorkstationBots(bots, liveSessions)) {
@@ -106,7 +210,7 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
   panel.innerHTML = '<div class="station-inner"><header class="station-heading"><h2 id="stationTitle" tabindex="-1"></h2><div class="station-actions" data-tools></div></header><p class="station-error" role="status" hidden></p><div data-body></div></div>';
   host.append(panel);
   const heading = panel.querySelector('h2'), tools = panel.querySelector('[data-tools]'), body = panel.querySelector('[data-body]'), error = panel.querySelector('[role=status]');
-  let tasks = [], bots = [], authenticated = '', timer, generation = 0, lastBotLiveSignature = '', lastBotSessionsKey = '', lastCollapsedSignature = '';
+  let tasks = [], bots = [], inboxPreviewData = null, outboxPreviewPages = [], authenticated = '', timer, generation = 0, lastBotLiveSignature = '', lastBotSessionsKey = '', lastCollapsedSignature = '';
   let route = null, opener = null, revision = 0, inflight, loaded = false, pendingRead = 0, cleanupCurrentView = null;
   function disposeCurrentView() {
     const fn = cleanupCurrentView;
@@ -120,8 +224,12 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
   const collapsedDock = document.getElementById('stationCollapsedDock');
   const inboxButton = document.getElementById('inboxButton');
   const inboxCountBadge = document.getElementById('inboxCountBadge');
+  const inboxPreviewToggle = document.getElementById('inboxPreviewToggle');
+  const inboxPreviewList = document.getElementById('stationInboxPreview');
   const pagesButton = document.getElementById('pagesButton');
   const pagesCountBadge = document.getElementById('pagesCountBadge');
+  const pagesPreviewToggle = document.getElementById('pagesPreviewToggle');
+  const pagesPreviewList = document.getElementById('stationPagesPreview');
   const docsButton = document.getElementById('docsButton');
   const docsCountBadge = document.getElementById('docsCountBadge');
   const driveButton = document.getElementById('driveButton');
@@ -132,6 +240,8 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
   const automationButton = document.getElementById('alwaysOnButton');
   const showWorkstationStorageKey = 'codeck-show-workstation';
   const botsCollapsedStorageKey = 'codeck-bots-collapsed';
+  const inboxPreviewOpenStorageKey = 'codeck-inbox-preview-open';
+  const outboxPreviewOpenStorageKey = 'codeck-outbox-preview-open';
   const collapsedBotsStorageKey = 'codeck-collapsed-bots';
   const collapsedNavItemsStorageKey = 'codeck-collapsed-nav-items';
   const NAV_ITEMS = [
@@ -253,6 +363,8 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
       const btn = item.button();
       if (btn && item.key !== 'bots') btn.hidden = !authenticated;
     }
+    renderInboxPreview();
+    renderOutboxPreview();
     renderCollapsedDock();
   }
   function focusCollapsedRootOr(selector) {
@@ -275,6 +387,121 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
       syncCollapsedNav();
       focusCollapsedRootOr(`[data-open-collapsed-nav="${CSS.escape(key)}"]`);
     });
+  }
+  function isPreviewOpen(storageKey) {
+    try { return localStorage.getItem(storageKey) === '1'; } catch { return false; }
+  }
+  function setPreviewOpen(storageKey, open) {
+    try {
+      if (open) localStorage.setItem(storageKey, '1');
+      else localStorage.removeItem(storageKey);
+    } catch {}
+  }
+  function renderInboxPreview() {
+    if (!inboxPreviewList || !inboxPreviewToggle) return;
+    const activeOwner = Boolean(authenticated && !legacy && !collapsedNavItems.has('inbox'));
+    const open = activeOwner && isPreviewOpen(inboxPreviewOpenStorageKey);
+    inboxPreviewToggle.setAttribute('aria-expanded', String(open));
+    const toggleLabel = open ? '收起 Inbox 预览' : '展开 Inbox 预览';
+    inboxPreviewToggle.setAttribute('aria-label', toggleLabel);
+    inboxPreviewToggle.title = toggleLabel;
+    inboxPreviewList.hidden = !open;
+    if (!open) {
+      inboxPreviewList.replaceChildren();
+      return;
+    }
+    const { items, total, remaining } = buildInboxPreviewItems(inboxPreviewData, 5);
+    const nodes = [];
+    if (!items.length) {
+      nodes.push(el('p', inboxPreviewData ? '暂无待处理' : '正在读取…', 'station-preview-empty'));
+    } else {
+      for (const item of items) {
+        const row = el('button', null, 'station-preview-row');
+        row.type = 'button';
+        row.title = item.fullTitle || item.title;
+        const dot = el('span', '', `station-preview-dot is-${item.tone}`);
+        dot.setAttribute('aria-hidden', 'true');
+        row.append(dot, el('span', item.title, 'station-preview-title'));
+        if (item.meta) row.append(el('span', item.meta, 'station-preview-meta'));
+        row.onclick = () => {
+          if (route?.view !== 'inbox') navigate({ view: 'inbox' }, row);
+          else closeDrawer?.();
+        };
+        nodes.push(row);
+      }
+      if (remaining > 0) {
+        const more = el('button', `还有 ${remaining} 条 · 查看全部 ›`, 'station-preview-row station-preview-more');
+        more.type = 'button';
+        more.title = `打开 Inbox 查看全部 ${total} 条待办`;
+        more.onclick = () => {
+          if (route?.view !== 'inbox') navigate({ view: 'inbox' }, more);
+          else closeDrawer?.();
+        };
+        nodes.push(more);
+      }
+    }
+    inboxPreviewList.replaceChildren(...nodes);
+  }
+  function renderOutboxPreview() {
+    if (!pagesPreviewList || !pagesPreviewToggle) return;
+    const activeOwner = Boolean(authenticated && !legacy && !collapsedNavItems.has('pages'));
+    const open = activeOwner && isPreviewOpen(outboxPreviewOpenStorageKey);
+    pagesPreviewToggle.setAttribute('aria-expanded', String(open));
+    const toggleLabel = open ? '收起 Outbox 预览' : '展开 Outbox 预览';
+    pagesPreviewToggle.setAttribute('aria-label', toggleLabel);
+    pagesPreviewToggle.title = toggleLabel;
+    pagesPreviewList.hidden = !open;
+    if (!open) {
+      pagesPreviewList.replaceChildren();
+      return;
+    }
+    const { items, total, remaining } = buildOutboxPreviewItems(outboxPreviewPages, 5);
+    const nodes = [];
+    if (!items.length) {
+      nodes.push(el('p', '暂无已发布页面', 'station-preview-empty'));
+    } else {
+      for (const item of items) {
+        const link = el('a', null, 'station-preview-row');
+        link.href = item.url;
+        link.target = '_blank';
+        link.rel = 'noopener';
+        link.title = item.fullTitle || item.title;
+        const dot = el('span', '', 'station-preview-dot is-neutral');
+        dot.setAttribute('aria-hidden', 'true');
+        link.append(dot, el('span', item.title, 'station-preview-title'));
+        if (item.meta) link.append(el('span', item.meta, 'station-preview-meta'));
+        nodes.push(link);
+      }
+      if (remaining > 0) {
+        const more = el('button', `查看全部 ${total} 篇 ›`, 'station-preview-row station-preview-more');
+        more.type = 'button';
+        more.title = `打开 Outbox 查看全部 ${total} 篇页面`;
+        more.onclick = () => {
+          if (route?.view !== 'pages') navigate({ view: 'pages' }, more);
+          else closeDrawer?.();
+        };
+        nodes.push(more);
+      }
+    }
+    pagesPreviewList.replaceChildren(...nodes);
+  }
+  if (inboxPreviewToggle) {
+    inboxPreviewToggle.onclick = (event) => {
+      event.stopPropagation();
+      const next = !isPreviewOpen(inboxPreviewOpenStorageKey);
+      setPreviewOpen(inboxPreviewOpenStorageKey, next);
+      renderInboxPreview();
+      if (next) void refreshInboxCounts();
+    };
+  }
+  if (pagesPreviewToggle) {
+    pagesPreviewToggle.onclick = (event) => {
+      event.stopPropagation();
+      const next = !isPreviewOpen(outboxPreviewOpenStorageKey);
+      setPreviewOpen(outboxPreviewOpenStorageKey, next);
+      renderOutboxPreview();
+      if (next) void refreshPagesCount();
+    };
   }
   function isBotsCollapsed() {
     try { return localStorage.getItem(botsCollapsedStorageKey) === '1'; } catch { return false; }
@@ -358,7 +585,9 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
     return button(text, control => withAction(control, () => fn(control)), style);
   }
 
-  function updateInboxBadges(counts) {
+  function updateInboxBadges(counts, data = undefined) {
+    if (data !== undefined) inboxPreviewData = data;
+    else if (counts === null) inboxPreviewData = null;
     const total = Number(counts?.todos) || 0;
     navCounts.inbox = total;
     const label = total > 99 ? '99+' : String(total);
@@ -370,16 +599,20 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
       stationInboxBadge.hidden = true;
       stationInboxBadge.textContent = '';
     }
+    renderInboxPreview();
     if (collapsedNavItems.has('inbox')) renderCollapsedDock();
   }
 
-  function updatePagesBadge(count) {
+  function updatePagesBadge(count, pages = undefined) {
+    if (Array.isArray(pages)) outboxPreviewPages = pages;
+    else if (count === 0 && pages === null) outboxPreviewPages = [];
     const total = Number(count) || 0;
     navCounts.pages = total;
     if (pagesCountBadge) {
       pagesCountBadge.hidden = total <= 0;
       pagesCountBadge.textContent = total > 99 ? '99+' : (total > 0 ? String(total) : '');
     }
+    renderOutboxPreview();
     if (collapsedNavItems.has('pages')) renderCollapsedDock();
   }
 
@@ -409,7 +642,8 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
     const owner = generation;
     const job = request('/api/pages').then(data => {
       if (owner !== generation) return;
-      updatePagesBadge(data?.pages?.length || 0);
+      const pages = Array.isArray(data?.pages) ? data.pages : [];
+      updatePagesBadge(pages.length, pages);
     }).catch(() => {}).finally(() => { if (pagesCountInflight === job) pagesCountInflight = null; });
     pagesCountInflight = job;
     return job;
@@ -450,7 +684,7 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
     const owner = generation;
     const job = request(base + '/inbox').then(data => {
       if (owner !== generation) return;
-      updateInboxBadges(data.counts);
+      updateInboxBadges(data.counts, data);
     }).catch(() => {}).finally(() => { if (inboxPollInflight === job) inboxPollInflight = null; });
     inboxPollInflight = job;
     return job;
@@ -1200,7 +1434,7 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
         await request('/api/pages/' + encodeURIComponent(page.id), 'DELETE');
         selectedIds.delete(page.id);
         allPages = allPages.filter(item => item.id !== page.id);
-        updatePagesBadge(allPages.length);
+        updatePagesBadge(allPages.length, allPages);
         paintList();
       } catch (err) {
         if (triggerBtn) {
@@ -1460,7 +1694,7 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
       for (const id of [...selectedIds]) {
         if (!liveSet.has(id)) selectedIds.delete(id);
       }
-      updatePagesBadge(allPages.length);
+      updatePagesBadge(allPages.length, allPages);
       paintList();
     }
 
@@ -3670,8 +3904,8 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
     botsList.hidden = true;
     botsToggle.setAttribute('aria-expanded', 'false');
     generation++; authenticated = owner; loaded = false; inflight = null; inboxPollInflight = null; pagesCountInflight = null; docsCountInflight = null; driveCountInflight = null; tasks = []; bots = []; pendingRead++;
-    updateInboxBadges(null);
-    updatePagesBadge(0);
+    updateInboxBadges(null, null);
+    updatePagesBadge(0, null);
     updateDocsBadge(0);
     updateDriveBadge(0);
     renderBots(); clearInterval(timer);
@@ -3756,6 +3990,8 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
   }
 
   window.addEventListener('storage', (event) => {
+    if (event.key === inboxPreviewOpenStorageKey) { renderInboxPreview(); return; }
+    if (event.key === outboxPreviewOpenStorageKey) { renderOutboxPreview(); return; }
     if (event.key !== null && event.key !== collapsedNavItemsStorageKey && event.key !== collapsedBotsStorageKey) return;
     collapsedNavItems.clear();
     for (const key of loadCollapsedNavItems()) collapsedNavItems.add(key);

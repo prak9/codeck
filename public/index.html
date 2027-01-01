@@ -30,7 +30,7 @@
   <link rel="stylesheet" href="/session-progress.css?v=2">
   <link rel="stylesheet" href="/workfiles.css?v=2">
   <link rel="stylesheet" href="/always-on-panel.css?v=2">
-  <link rel="stylesheet" href="/workstation.css?v=30">
+  <link rel="stylesheet" href="/workstation.css?v=31">
 </head>
 <body>
   <a class="skip-link" href="#workspace">跳到工作区</a>
@@ -63,8 +63,14 @@
       </div>
       <div id="legacyStationEntry" hidden><button id="legacyStationButton" class="always-on-entry" type="button">个人行动台</button></div>
       <nav id="workstationNav" class="station-nav" aria-label="工作台" hidden>
-        <div class="station-nav-row" data-nav-item="inbox" hidden><button id="inboxButton" class="station-entry station-top-entry" type="button" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 13V6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v7m-16 0h5l1.5 2h3L15 13h5m-16 0v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5"/></svg>Inbox<span id="inboxCountBadge" class="station-badge" hidden></span></button><button class="station-collapse-btn" type="button" data-collapse-nav="inbox" aria-label="收起 Inbox" title="收起 Inbox">−</button></div>
-        <div class="station-nav-row" data-nav-item="pages" hidden><button id="pagesButton" class="station-entry station-top-entry" type="button" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 13v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5m-16 0h5l1.5 2h3L15 13h5M12 11V4m0 0-3 3m3-3 3 3"/></svg>Outbox<span id="pagesCountBadge" class="station-badge station-badge-muted" hidden></span></button><button class="station-collapse-btn" type="button" data-collapse-nav="pages" aria-label="收起 Outbox" title="收起 Outbox">−</button></div>
+        <div id="inboxSection" class="station-nav-section" data-nav-item="inbox" hidden>
+          <div class="station-nav-row"><button id="inboxButton" class="station-entry station-top-entry" type="button" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 13V6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v7m-16 0h5l1.5 2h3L15 13h5m-16 0v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5"/></svg>Inbox<span id="inboxCountBadge" class="station-badge" hidden></span></button><button id="inboxPreviewToggle" class="station-preview-toggle" type="button" aria-controls="stationInboxPreview" aria-expanded="false" aria-label="展开 Inbox 预览" title="展开 Inbox 预览"><span class="station-chevron" aria-hidden="true"></span></button><button class="station-collapse-btn" type="button" data-collapse-nav="inbox" aria-label="收起 Inbox" title="收起 Inbox">−</button></div>
+          <div id="stationInboxPreview" class="station-preview-list" hidden></div>
+        </div>
+        <div id="pagesSection" class="station-nav-section" data-nav-item="pages" hidden>
+          <div class="station-nav-row"><button id="pagesButton" class="station-entry station-top-entry" type="button" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 13v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5m-16 0h5l1.5 2h3L15 13h5M12 11V4m0 0-3 3m3-3 3 3"/></svg>Outbox<span id="pagesCountBadge" class="station-badge station-badge-muted" hidden></span></button><button id="pagesPreviewToggle" class="station-preview-toggle" type="button" aria-controls="stationPagesPreview" aria-expanded="false" aria-label="展开 Outbox 预览" title="展开 Outbox 预览"><span class="station-chevron" aria-hidden="true"></span></button><button class="station-collapse-btn" type="button" data-collapse-nav="pages" aria-label="收起 Outbox" title="收起 Outbox">−</button></div>
+          <div id="stationPagesPreview" class="station-preview-list" hidden></div>
+        </div>
         <div class="station-nav-row" data-nav-item="docs" hidden><button id="docsButton" class="station-entry station-top-entry" type="button" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v17H6.5A2.5 2.5 0 0 0 4 22V5.5Z"/><path d="M4 18.5A2.5 2.5 0 0 1 6.5 16H20"/></svg>Docs<span id="docsCountBadge" class="station-badge station-badge-muted" hidden></span></button><button class="station-collapse-btn" type="button" data-collapse-nav="docs" aria-label="收起 Docs" title="收起 Docs">−</button></div>
         <div class="station-nav-row" data-nav-item="drive" hidden><button id="driveButton" class="station-entry station-top-entry" type="button" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M3 13h18M7 16h.01M10.5 16h.01"/></svg>Drive<span id="driveCountBadge" class="station-badge station-badge-muted" hidden></span></button><button class="station-collapse-btn" type="button" data-collapse-nav="drive" aria-label="收起 Drive" title="收起 Drive">−</button></div>
         <div id="botsSection" class="station-bots-section" data-nav-item="bots" hidden>
@@ -335,6 +341,6 @@
   <script src="/vendor/web-links/addon-web-links.js"></script>
   <script src="/vendor/search/addon-search.js"></script>
   <script src="/vendor/unicode11/addon-unicode11.js"></script>
-    <script type="module" src="/app.js?v=255"></script>
+    <script type="module" src="/app.js?v=256"></script>
 </body>
 </html>
