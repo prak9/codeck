@@ -954,8 +954,8 @@ function renderSessions({ force = false } = {}) {
   list.innerHTML = [
     ...visibleFoldersHtml,
     minimizedSessionFoldersDockHtml(minimizedFolders),
-    minimizedSessionsDockHtml(minimizedLooseSessions),
     ...looseSessionsHtml,
+    minimizedSessionsDockHtml(minimizedLooseSessions),
   ].join('');
   bindSessionListDelegates(list);
   if (focusedSession) {

@@ -102,7 +102,7 @@ button { cursor: pointer; }
 .session-folder-children { margin-left: 15px; padding-left: 4px; border-left: 1px solid var(--line); }
 .session-folder-children .thread-row { min-height: 56px; }
 .session-item-dock { display: flex; flex-wrap: wrap; gap: 4px; padding: 4px 4px 6px; }
-.session-item-dock:not(.in-folder):not(:last-child) { margin-bottom: 2px; border-bottom: 1px solid var(--line); }
+.session-item-dock:not(.in-folder):not(:first-child) { margin-top: 4px; padding-top: 6px; border-top: 1px solid var(--line); }
 .session-item-dock.in-folder { padding: 4px 2px 4px 4px; }
 .session-item-chip { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; min-height: 24px; padding: 2px 8px; border: 1px solid var(--line); border-radius: 999px; background: var(--raised); color: var(--muted); font: inherit; font-size: 11.5px; line-height: 16px; font-weight: 550; cursor: pointer; }
 .session-item-chip:hover { color: var(--ink); border-color: var(--line-strong, var(--line)); background: var(--selected, #ffffff14); }
