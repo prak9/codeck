@@ -109,10 +109,13 @@ test('remote light theme uses the neutral floating surfaces from the supplied re
   assert.match(css, /:root\[data-theme="light"\] \.tool-card\s*\{[^}]*background:\s*#f7f7f8;/s);
   assert.match(css, /:root\[data-theme="light"\] \.composer\s*\{[^}]*border-radius:\s*29px;[^}]*background:\s*#fff;[^}]*box-shadow:\s*0 12px 36px #00000012/s);
   assert.match(css, /:root\[data-theme="light"\] \.sheet\s*\{[^}]*background:\s*#fff;/s);
-  assert.match(html, /\/remote\.css\?v=78/);
-  assert.match(html, /\/remote\.js\?v=264/);
-  assert.match(html, /\/workstation\.css\?v=40/);
-  assert.match(appHtml, /\/workstation\.css\?v=40/);
+  assert.match(html, /\/remote\.css\?v=79/);
+  assert.match(html, /\/remote\.js\?v=266/);
+  assert.match(html, /\/workstation\.css\?v=41/);
+  assert.match(appHtml, /\/workstation\.css\?v=41/);
+  assert.match(html, /\/history-search\.css\?v=3/);
+  assert.match(appHtml, /\/history-search\.css\?v=3/);
+  assert.match(appHtml, /\/terminal-theme\.js\?v=6/);
 });
 
 test('a closed mobile drawer cannot cast a shadow over the conversation', () => {
@@ -331,8 +334,8 @@ test('an open Agent session has a labelled touch-sized progress shortcut above t
   assert.doesNotMatch(css, /progress-enabled/);
   assert.match(remoteJs, /const PROGRESS_PROMPT = AUTONOMY_PROGRESS_PROMPT/);
   assert.match(remoteJs, /progressButton'\)\.addEventListener\('click', askProgress\)/);
-  assert.match(html, /remote\.css\?v=78/);
-  assert.match(html, /remote\.js\?v=264/);
+  assert.match(html, /remote\.css\?v=79/);
+  assert.match(html, /remote\.js\?v=266/);
 });
 
 test('remote supports code block copy, scroll memory across thread switches, and Cmd/Ctrl+K quick switch', () => {
@@ -535,4 +538,22 @@ test('the conversation surface is the terminal surface', () => {
   // xterm 的前景色就是这个值, 两边必须同源。
   assert.match(fs.readFileSync(new URL('../public/terminal-palette.js', import.meta.url), 'utf8'), /foreground: '#d3d7cf'/);
   assert.match(css, /--terminal-ink:\s*#d3d7cf/i);
+});
+
+test('remote mode shares complete theme parity, cross-mode theme sync, custom light contrast, and sidebar quick-switch', () => {
+  assert.match(html, /localStorage\.getItem\('codeck-terminal-theme'\)/);
+  assert.match(html, /value="github"/);
+  assert.match(html, /value="xcode"/);
+  assert.match(html, /id="quickSwitchButton"/);
+  assert.match(remoteJs, /localStorage\.setItem\('codeck-terminal-theme'/);
+  assert.match(remoteJs, /event\.key === 'codeck-terminal-theme'/);
+  assert.match(remoteJs, /#quickSwitchButton'\)\?\.addEventListener\('click', openQuickSwitcher\)/);
+  assert.match(css, /:root\[data-theme="github"\]/);
+  assert.match(css, /:root\[data-theme="xcode"\]/);
+  assert.match(css, /:root\[data-theme-palette="custom"\] \.station-panel\.is-native-workspace > \.station-inner > \.station-heading/);
+  assert.match(css, /:root\[data-theme-palette="custom"\] \.sheet label\s*\{[^}]*color:\s*var\(--ink\)/s);
+  assert.match(css, /:root\[data-theme-palette="custom"\] \.slash-command-menu/);
+  const wsCss = fs.readFileSync(new URL('../public/workstation.css', import.meta.url), 'utf8');
+  assert.match(wsCss, /\.thread-entry:has\(\.session-collapse\) \.thread-row\s*\{\s*padding-right:\s*12px;/);
+  assert.match(wsCss, /:root\[data-theme-mode="light"\] \.station-bot-dot\.working/);
 });

@@ -2,7 +2,7 @@ import { bindWorkfiles, uploadWorkContext } from './workfiles.js?v=5';
 import { renderSessionProgress } from './session-progress.js?v=2';
 import { bindHistorySearch } from './history-search.js?v=4';
 import { bindAlwaysOnPanel } from './always-on-panel.js?v=8';
-import { bindWorkstation, filterQuickSwitchWorkstationItems, sameWorkstationTarget, workstationTarget } from './workstation.js?v=55';
+import { bindWorkstation, filterQuickSwitchWorkstationItems, sameWorkstationTarget, workstationTarget } from './workstation.js?v=56';
 import { turnStatusLabel, executionLabel, checkpointLabel } from './execution-status.js?v=3';
 import { filterSessionNames } from './session-search.js?v=1';
 import { filterQuickSwitchSessions } from './terminal-ux.js?v=2';
@@ -301,6 +301,8 @@ const REMOTE_THEME_PAIRS = {
 const REMOTE_THEME_COLORS = {
   dark: '#151517',
   light: '#ffffff',
+  github: '#0d1117',
+  xcode: '#1f1f24',
   'gruvbox-material': '#282828',
   'catppuccin-latte': '#eff1f5',
   'catppuccin-frappe': '#303446',
@@ -333,6 +335,17 @@ const remoteColorSchemeMedia = typeof window.matchMedia === 'function'
   ? window.matchMedia('(prefers-color-scheme: dark)')
   : null;
 
+function toTerminalThemePref(pref) {
+  if (pref === 'dark') return 'classic';
+  if (pref === 'light') return 'mac';
+  return pref;
+}
+function fromTerminalThemePref(pref) {
+  if (pref === 'classic') return 'dark';
+  if (pref === 'mac') return 'light';
+  return pref;
+}
+
 function applyTheme(theme, { persist = false } = {}) {
   const isPair = Object.prototype.hasOwnProperty.call(REMOTE_THEME_PAIRS, theme);
   const pref = (isPair || Object.prototype.hasOwnProperty.call(REMOTE_THEME_COLORS, theme)) ? theme : 'dark';
@@ -348,7 +361,12 @@ function applyTheme(theme, { persist = false } = {}) {
   if (meta) meta.content = REMOTE_THEME_COLORS[resolved] || '#151517';
   const select = $('#settingsTheme');
   if (select) select.value = pref;
-  if (persist) localStorage.setItem('codeck-remote-theme', pref);
+  if (persist) {
+    try {
+      localStorage.setItem('codeck-remote-theme', pref);
+      localStorage.setItem('codeck-terminal-theme', toTerminalThemePref(pref));
+    } catch {}
+  }
 }
 if (remoteColorSchemeMedia && typeof remoteColorSchemeMedia.addEventListener === 'function') {
   remoteColorSchemeMedia.addEventListener('change', () => {
@@ -5067,6 +5085,7 @@ function openQuickSwitcher() {
   else dialog.querySelector('.switch-row.active, .switch-row')?.focus();
 }
 
+$('#quickSwitchButton')?.addEventListener('click', openQuickSwitcher);
 $('#switchList')?.addEventListener('click', async (event) => {
   const row = event.target?.closest?.('.switch-row');
   if (row?._codeckWsItem?.open) {
@@ -5186,6 +5205,16 @@ window.visualViewport?.addEventListener('resize', syncViewportHeight);
 window.visualViewport?.addEventListener('scroll', syncViewportHeight);
 window.addEventListener('resize', syncViewportHeight);
 window.addEventListener('storage', (event) => {
+  if (event.key === null || event.key === 'codeck-remote-theme' || event.key === 'codeck-terminal-theme') {
+    let synced = null;
+    try {
+      synced = event.key === 'codeck-terminal-theme'
+        ? fromTerminalThemePref(localStorage.getItem('codeck-terminal-theme'))
+        : (localStorage.getItem('codeck-remote-theme') || fromTerminalThemePref(localStorage.getItem('codeck-terminal-theme')));
+    } catch {}
+    if (synced) applyTheme(synced, { persist: false });
+    if (event.key === 'codeck-remote-theme' || event.key === 'codeck-terminal-theme') return;
+  }
   if (event.key === null || event.key === SIDEBAR_HIDDEN_STORAGE_KEY) {
     const nextHidden = loadSidebarHidden(localStorage);
     if (nextHidden !== state.sidebarHidden) {

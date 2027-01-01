@@ -14,7 +14,9 @@
   <meta name="apple-mobile-web-app-title" content="Codeck">
   <script>
     try {
-      const saved = localStorage.getItem('codeck-remote-theme');
+      const savedRemote = localStorage.getItem('codeck-remote-theme');
+      const savedTerminal = !savedRemote ? localStorage.getItem('codeck-terminal-theme') : null;
+      const saved = savedRemote || (savedTerminal === 'classic' ? 'dark' : savedTerminal === 'mac' ? 'light' : savedTerminal);
       const pairs = {
         'pair-flexoki': ['flexoki-light', 'flexoki-dark'],
         'pair-minimal': ['alabaster-light', 'vesper'],
@@ -26,6 +28,8 @@
       const colors = {
         dark: '#151517',
         light: '#ffffff',
+        github: '#0d1117',
+        xcode: '#1f1f24',
         'gruvbox-material': '#282828',
         'catppuccin-latte': '#eff1f5',
         'catppuccin-frappe': '#303446',
@@ -62,12 +66,12 @@
   </script>
   <link rel="stylesheet" href="/fonts/inter/wght.css">
   <link rel="stylesheet" href="/fonts/noto-sans-sc/wght.css">
-  <link rel="stylesheet" href="/remote.css?v=78">
-  <link rel="stylesheet" href="/history-search.css?v=2">
+  <link rel="stylesheet" href="/remote.css?v=79">
+  <link rel="stylesheet" href="/history-search.css?v=3">
   <link rel="stylesheet" href="/session-progress.css?v=2">
   <link rel="stylesheet" href="/workfiles.css?v=2">
   <link rel="stylesheet" href="/always-on-panel.css?v=2">
-  <link rel="stylesheet" href="/workstation.css?v=40">
+  <link rel="stylesheet" href="/workstation.css?v=41">
 </head>
 <body>
   <a class="skip-link" href="#transcript">跳到对话</a>
@@ -136,8 +140,8 @@
         <div class="session-collapsed-host" id="collapsedSessionsHost" hidden></div>
       </div>
       <div class="drawer-footer">
-        <span><i class="connection-dot" id="drawerConnectionDot"></i><span id="drawerConnectionText">正在连接</span></span>
-        <a href="/" data-terminal-mode>终端模式</a>
+        <span class="drawer-connection-hidden" hidden><i class="connection-dot" id="drawerConnectionDot"></i><span id="drawerConnectionText">正在连接</span></span>
+        <button id="quickSwitchButton" type="button" aria-label="打开会话快速切换"><kbd>⌘ K</kbd><span>快速切换</span></button>
       </div>
     </aside>
 
@@ -323,6 +327,8 @@
           <option value="catppuccin-frappe">Catppuccin Frappé · 柔雾灰蓝</option>
           <option value="catppuccin-macchiato">Catppuccin Macchiato · 雅致深灰蓝</option>
           <option value="catppuccin-mocha">Catppuccin Mocha · 深梅紫黑</option>
+          <option value="github">GitHub 风格 · 深色</option>
+          <option value="xcode">macOS Sequoia · Xcode 深色</option>
         </optgroup>
         <optgroup label="精选浅色（字重自动补偿）">
           <option value="flexoki-light">Flexoki Light · 暖白印刷纸</option>
@@ -335,7 +341,7 @@
           <option value="light">浅色（白底黑字）</option>
         </optgroup>
       </select>
-      <p class="field-help">自动保存，只影响 Remote 界面。</p>
+      <p class="field-help">自动保存，与终端模式同步生效。</p>
       <label for="settingsReplyFormat">回复显示</label>
       <select id="settingsReplyFormat"><option value="formatted">排版</option><option value="source">原文</option></select>
       <label for="settingsProvider">默认 Agent</label>
@@ -387,6 +393,6 @@
     <p class="switch-help"><kbd>⌘K</kbd> / <kbd>Ctrl+K</kbd> 打开，输入过滤，<kbd>↑</kbd><kbd>↓</kbd> 选择，<kbd>Enter</kbd> 切换，<kbd>Esc</kbd> 关闭</p>
   </dialog>
 
-  <script type="module" src="/remote.js?v=264"></script>
+  <script type="module" src="/remote.js?v=266"></script>
 </body>
 </html>

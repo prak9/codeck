@@ -99,7 +99,7 @@ function pillClassForTone(tone) {
   }
 }
 
-function renderSafeMarkdown(container, text) {
+function renderSafeMarkdown(container, text, openPage = null) {
   container.innerHTML = inboxMarkdown.render(String(text || ''));
   for (const link of [...container.querySelectorAll('a')]) {
     const safe = safeInboxUrl(link.getAttribute('href') || '');
@@ -107,6 +107,7 @@ function renderSafeMarkdown(container, text) {
       link.setAttribute('href', safe);
       link.target = '_blank';
       link.rel = 'noopener noreferrer';
+      bindInPlacePageLink(link, safe, openPage);
     } else {
       link.replaceWith(...link.childNodes);
     }
@@ -121,7 +122,7 @@ function renderSafeMarkdown(container, text) {
   }
 }
 
-function renderFormattedProse(rawText, { mode = 'summary', collapsible = true } = {}) {
+function renderFormattedProse(rawText, { mode = 'summary', collapsible = true, openPage = null } = {}) {
   const wrap = el('div', null, 'ws-inbox-prose-wrap');
   const prose = el('div', null, 'ws-inbox-prose');
   let telemetry = [];
@@ -139,7 +140,7 @@ function renderFormattedProse(rawText, { mode = 'summary', collapsible = true } 
         block.append(el('div', sec.label, 'ws-inbox-section-label'));
       }
       const mdHost = el('div', null, 'ws-inbox-md');
-      renderSafeMarkdown(mdHost, sec.markdown);
+      renderSafeMarkdown(mdHost, sec.markdown, openPage);
       block.append(mdHost);
       prose.append(block);
     }
@@ -149,7 +150,7 @@ function renderFormattedProse(rawText, { mode = 'summary', collapsible = true } 
     const lineCount = formatted.split('\n').filter((l) => l.trim()).length;
     shouldCollapse = collapsible && (charCount > 320 || lineCount > 6);
     const mdHost = el('div', null, 'ws-inbox-md');
-    renderSafeMarkdown(mdHost, formatted);
+    renderSafeMarkdown(mdHost, formatted, openPage);
     prose.append(mdHost);
   }
 
@@ -179,14 +180,14 @@ function localPageIdFromUrl(url) {
   return match ? match[1] : '';
 }
 
-function bindInPlacePageLink(anchor, url, openPage) {
+function bindInPlacePageLink(anchor, url, openPage, meta = undefined) {
   if (typeof openPage !== 'function') return;
   const pageId = localPageIdFromUrl(url);
   if (!pageId) return;
   anchor.addEventListener('click', (event) => {
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
     event.preventDefault();
-    openPage(pageId, anchor);
+    openPage(pageId, anchor, meta);
   });
 }
 
@@ -818,15 +819,30 @@ export async function renderInbox(host, {
     if (timeLabel) top.append(el('span', timeLabel, 'ws-card-time'));
     card.append(top);
 
-    // Zone 2: Dedicated full-width title
-    const titleEl = el('h4', display.title, 'ws-card-title');
+    // Zone 2: Dedicated full-width title (directly links to archived report page when available)
+    const pageMeta = {
+      title: display.title,
+      inboxProposalId: proposal.id,
+      inboxItemKey: inboxItemKey('proposal', proposal),
+    };
+    const titleEl = el('h4', null, 'ws-card-title');
+    if (linkUrl) {
+      const titleLink = el('a', display.title, 'ws-card-title-link');
+      titleLink.href = linkUrl;
+      titleLink.target = '_blank';
+      titleLink.rel = 'noopener noreferrer';
+      bindInPlacePageLink(titleLink, linkUrl, openPage, pageMeta);
+      titleEl.append(titleLink);
+    } else {
+      titleEl.textContent = display.title;
+    }
     if (display.rawTitle && display.rawTitle !== display.title) titleEl.title = display.rawTitle;
     card.append(titleEl);
 
     // Zone 3: Rich formatted summary + subtle telemetry + clickable evidence chips
     let telemetry = [];
     if (proposal.summary) {
-      const rendered = renderFormattedProse(proposal.summary, { mode: 'summary', collapsible: !expandProse });
+      const rendered = renderFormattedProse(proposal.summary, { mode: 'summary', collapsible: !expandProse, openPage });
       telemetry = rendered.telemetry;
       card.append(rendered.node);
     }
@@ -894,7 +910,7 @@ export async function renderInbox(host, {
       openLink.href = linkUrl;
       openLink.target = '_blank';
       openLink.rel = 'noopener noreferrer';
-      bindInPlacePageLink(openLink, linkUrl, openPage);
+      bindInPlacePageLink(openLink, linkUrl, openPage, pageMeta);
       actions.append(openLink);
     }
     if (sourceSession) {
@@ -1081,13 +1097,24 @@ export async function renderInbox(host, {
     }
     badgesWrap.append(el('span', statusText, 'ws-pill'));
     top.append(badgesWrap, el('span', formatAge(proposal.decidedAt || proposal.updatedAt), 'ws-card-time'));
-    card.append(top, el('h4', display.title, 'ws-card-title'));
+    const readTitleEl = el('h4', null, 'ws-card-title');
+    if (linkUrl) {
+      const readTitleLink = el('a', display.title, 'ws-card-title-link');
+      readTitleLink.href = linkUrl;
+      readTitleLink.target = '_blank';
+      readTitleLink.rel = 'noopener noreferrer';
+      bindInPlacePageLink(readTitleLink, linkUrl, openPage, { title: display.title });
+      readTitleEl.append(readTitleLink);
+    } else {
+      readTitleEl.textContent = display.title;
+    }
+    card.append(top, readTitleEl);
 
     if (proposal.summary) {
-      const rendered = renderFormattedProse(proposal.summary, { mode: 'summary' });
+      const rendered = renderFormattedProse(proposal.summary, { mode: 'summary', openPage });
       card.append(rendered.node);
     }
-    const evidenceRow = renderEvidenceRow(proposal.evidence, linkUrl, sourceSession);
+    const evidenceRow = renderEvidenceRow(proposal.evidence, linkUrl, sourceSession, openPage);
     if (evidenceRow) card.append(evidenceRow);
 
     const meta = [
@@ -1104,7 +1131,7 @@ export async function renderInbox(host, {
       openLink.href = linkUrl;
       openLink.target = '_blank';
       openLink.rel = 'noopener noreferrer';
-      bindInPlacePageLink(openLink, linkUrl, openPage);
+      bindInPlacePageLink(openLink, linkUrl, openPage, { title: display.title });
       actions.append(openLink);
     }
     if (sourceSession) {

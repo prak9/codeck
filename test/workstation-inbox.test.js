@@ -506,6 +506,37 @@ test('both terminal and remote views wire Inbox navigation and owner-only defaul
   assert.equal(inboxGroups[1].items.length, 1);
   assert.equal(inboxGroups[2].items.length, 1);
   assert.equal(inboxGroups[3].items.length, 2);
+  const dailyReportPreview = buildInboxPreviewItems({
+    counts: { todos: 2 },
+    todos: {
+      interactions: [],
+      approvals: [],
+      proposals: [
+        {
+          id: 'p-daily',
+          source: 'daily_report',
+          title: 'Joe 期货日报 · 2026-12-31',
+          dispatchMode: 'none',
+          evidence: '已归档至 Pages（期货日报）：/pages/source-cd738187746d196d78aa8e00c419558d · 完整 PDF',
+          createdAt: 1700000002000,
+        },
+        {
+          id: 'p-alert',
+          source: 'invest_monitor',
+          title: '[TOP 1] 公告提醒',
+          dispatchMode: 'none',
+          evidence: '附带链接 /pages/source-999',
+          createdAt: 1700000001000,
+        },
+      ],
+      nightlyReviews: [],
+    },
+  });
+  const dailyItem = dailyReportPreview.items.find(i => i.itemKey === 'proposal:p-daily');
+  const alertItem = dailyReportPreview.items.find(i => i.itemKey === 'proposal:p-alert');
+  assert.equal(dailyItem.pageId, 'source-cd738187746d196d78aa8e00c419558d');
+  assert.equal(dailyItem.groupLabel, '日报与简报');
+  assert.equal(alertItem.pageId, '');
   const fullDoc = buildSandboxedPageSrcdoc('<!doctype html><html><head><title>R</title></head><body>ok</body></html>', { leftAlign: true, enablePicker: true });
   assert.match(fullDoc, /^<!doctype html><html data-codeck-embed="1"><head><meta http-equiv="Content-Security-Policy" content="[^"]*connect-src 'none'[^"]*"><title>R<\/title>/);
   assert.doesNotMatch(fullDoc, /data-theme="dark"/, 'preserves original HTML theme without forcing dark mode');
