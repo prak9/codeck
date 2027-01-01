@@ -108,6 +108,11 @@
             <div class="station-nav-row"><button id="inboxButton" class="station-entry station-top-entry" type="button" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 13V6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v7m-16 0h5l1.5 2h3L15 13h5m-16 0v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5"/></svg>Inbox<span id="inboxCountBadge" class="station-badge" hidden></span></button><button id="inboxPreviewToggle" class="station-preview-toggle" type="button" aria-controls="stationInboxPreview" aria-expanded="false" aria-label="展开 Inbox 预览" title="展开 Inbox 预览"><span class="station-chevron" aria-hidden="true"></span></button><button class="station-collapse-btn" type="button" data-collapse-nav="inbox" aria-label="收起 Inbox" title="收起 Inbox">−</button></div>
             <div id="stationInboxPreview" class="station-preview-list" hidden></div>
           </div>
+          <div id="botsSection" class="station-bots-section" data-nav-item="bots" hidden>
+            <div class="station-bots-head"><button id="botsToggle" class="station-entry station-top-entry" type="button" aria-controls="stationBots" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="7" width="16" height="12" rx="3"/><path d="M9 12h.01M15 12h.01M12 7V4M9 16h6"/></svg>Bots<span id="botsCountBadge" class="station-badge station-badge-muted" hidden></span><span class="station-chevron" aria-hidden="true"></span></button><button class="station-collapse-btn" type="button" data-collapse-nav="bots" aria-label="收起 Bots" title="收起 Bots">−</button></div>
+            <div id="stationBots" class="station-bots" hidden></div>
+            <button id="bindBotButton" class="station-bots-add" type="button" aria-label="绑定 Bot" title="绑定 Bot" hidden>＋ 绑定 Bot</button>
+          </div>
           <div id="pagesSection" class="station-nav-section" data-nav-item="pages" hidden>
             <div class="station-nav-row"><button id="pagesButton" class="station-entry station-top-entry" type="button" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 13v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5m-16 0h5l1.5 2h3L15 13h5M12 11V4m0 0-3 3m3-3 3 3"/></svg>Outbox<span id="pagesCountBadge" class="station-badge station-badge-muted" hidden></span></button><button id="pagesPreviewToggle" class="station-preview-toggle" type="button" aria-controls="stationPagesPreview" aria-expanded="false" aria-label="展开 Outbox 预览" title="展开 Outbox 预览"><span class="station-chevron" aria-hidden="true"></span></button><button class="station-collapse-btn" type="button" data-collapse-nav="pages" aria-label="收起 Outbox" title="收起 Outbox">−</button></div>
             <div id="stationPagesPreview" class="station-preview-list" hidden></div>
@@ -115,11 +120,6 @@
           <div id="driveSection" class="station-nav-section" data-nav-item="drive" hidden>
             <div class="station-nav-row"><button id="driveButton" class="station-entry station-top-entry" type="button" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M3 13h18M7 16h.01M10.5 16h.01"/></svg>Drive<span id="driveCountBadge" class="station-badge station-badge-muted" hidden></span></button><button id="drivePreviewToggle" class="station-preview-toggle" type="button" aria-controls="stationDrivePreview" aria-expanded="false" aria-label="展开 Drive 预览" title="展开 Drive 预览"><span class="station-chevron" aria-hidden="true"></span></button><button class="station-collapse-btn" type="button" data-collapse-nav="drive" aria-label="收起 Drive" title="收起 Drive">−</button></div>
             <div id="stationDrivePreview" class="station-preview-list" hidden></div>
-          </div>
-          <div id="botsSection" class="station-bots-section" data-nav-item="bots" hidden>
-            <div class="station-bots-head"><button id="botsToggle" class="station-entry station-top-entry" type="button" aria-controls="stationBots" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="7" width="16" height="12" rx="3"/><path d="M9 12h.01M15 12h.01M12 7V4M9 16h6"/></svg>Bots<span id="botsCountBadge" class="station-badge station-badge-muted" hidden></span><span class="station-chevron" aria-hidden="true"></span></button><button class="station-collapse-btn" type="button" data-collapse-nav="bots" aria-label="收起 Bots" title="收起 Bots">−</button></div>
-            <div id="stationBots" class="station-bots" hidden></div>
-            <button id="bindBotButton" class="station-bots-add" type="button" aria-label="绑定 Bot" title="绑定 Bot" hidden>＋ 绑定 Bot</button>
           </div>
           <div id="stationCollapsedDock" class="station-collapsed-dock" aria-label="已收起的入口" hidden></div>
           <details id="workstationGroup" class="station-group" hidden>
@@ -420,6 +420,6 @@
     <p class="switch-help"><kbd>⌘K</kbd> / <kbd>Ctrl+K</kbd> 打开，输入过滤，<kbd>↑</kbd><kbd>↓</kbd> 选择，<kbd>Enter</kbd> 切换，<kbd>Esc</kbd> 关闭</p>
   </dialog>
 
-  <script type="module" src="/remote.js?v=274"></script>
+  <script type="module" src="/remote.js?v=275"></script>
 </body>
 </html>

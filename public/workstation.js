@@ -728,9 +728,9 @@ export function bindWorkstation({
   const collapsedNavItemsStorageKey = 'codeck-collapsed-nav-items';
   const NAV_ITEMS = [
     { key: 'inbox', label: 'Inbox', button: () => inboxButton, icon: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 13V6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v7m-16 0h5l1.5 2h3L15 13h5m-16 0v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5"/></svg>' },
+    { key: 'bots', label: 'Bots', button: () => botsToggle, icon: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="7" width="16" height="12" rx="3"/><path d="M9 12h.01M15 12h.01M12 7V4M9 16h6"/></svg>' },
     { key: 'pages', label: 'Outbox', button: () => pagesButton, icon: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 13v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5m-16 0h5l1.5 2h3L15 13h5M12 11V4m0 0-3 3m3-3 3 3"/></svg>' },
     { key: 'drive', label: 'Drive', button: () => driveButton, icon: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M3 13h18M7 16h.01M10.5 16h.01"/></svg>' },
-    { key: 'bots', label: 'Bots', button: () => botsToggle, icon: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="7" width="16" height="12" rx="3"/><path d="M9 12h.01M15 12h.01M12 7V4M9 16h6"/></svg>' },
   ];
   const VALID_NAV_KEYS = new Set(NAV_ITEMS.map(item => item.key));
   const navCounts = { inbox: 0, pages: 0, drive: 0, bots: 0 };

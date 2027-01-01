@@ -445,6 +445,9 @@ test('both terminal and remote views wire Inbox navigation and owner-only defaul
     assert.match(html, /id="botsSection"[^>]*hidden/, `${name} promotes Bots to a top-level owner-only section`);
     assert.match(html, /id="botsCountBadge"[^>]*hidden/, `${name} includes bots count badge`);
     assert.match(html, /id="workstationGroup"[^>]*hidden/, `${name} hides 工作台 (Automations) by default`);
+    assert.ok(html.indexOf('id="inboxSection"') < html.indexOf('id="botsSection"'), `${name} places Bots right after Inbox`);
+    assert.ok(html.indexOf('id="botsSection"') < html.indexOf('id="pagesSection"'), `${name} places Bots ahead of Outbox`);
+    assert.ok(html.indexOf('id="pagesSection"') < html.indexOf('id="driveSection"'), `${name} places Outbox ahead of Drive`);
     assert.ok(html.indexOf('id="botsSection"') < html.indexOf('id="workstationGroup"'), `${name} renders Bots outside hidden workstationGroup`);
     assert.match(html, /id="inboxCountBadge"[^>]*hidden/, `${name} includes inbox count badge`);
     assert.match(html, /id="stationInboxBadge"[^>]*hidden/, `${name} includes workstation summary badge`);
