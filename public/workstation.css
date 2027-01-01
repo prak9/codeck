@@ -72,6 +72,7 @@
     top: -2px; right: -2px; min-width: 14px; height: 14px; padding: 0 3px; line-height: 10px;
   }
   .session-search input { min-height: 30px; font-size: 12.5px; }
+  .session-folder-summary { min-height: 34px; padding: 4px 8px; }
 }
 @media (hover: none), (pointer: coarse) {
   .session-search input { min-height: 40px; padding-inline-end: 68px; }
@@ -184,12 +185,12 @@
   background: color-mix(in srgb, var(--accent) 12%, transparent);
   color: var(--accent);
 }
-.station-bot-dot { flex: none; margin-inline-start: auto; width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
-.station-bot-dot.done { background: #65d46e; box-shadow: 0 0 0 3px #65d46e18; }
+.station-bot-dot { flex: none; margin-inline-start: auto; width: 6px; height: 6px; border-radius: 50%; background: var(--subtle); opacity: .5; }
+.station-bot-dot.done { background: #65d46e4d; opacity: 1; box-shadow: none; }
 .station-bot-dot.working,
-.station-bot-dot.background { background: #ffd45a; box-shadow: 0 0 0 3px #ffd45a1f; }
-.station-bot-dot.intervention { background: #ff5c5c; box-shadow: 0 0 0 3px #ff5c5c18; }
-:root[data-theme="light"] .station-bot-dot.done { background: #24823c; box-shadow: 0 0 0 3px #24823c18; }
+.station-bot-dot.background { background: #ffd45a; opacity: 1; box-shadow: 0 0 0 3px #ffd45a22; }
+.station-bot-dot.intervention { background: #ff5c5c; opacity: 1; box-shadow: 0 0 0 3px #ff5c5c22; }
+:root[data-theme="light"] .station-bot-dot.done { background: #24823c48; box-shadow: none; }
 :root[data-theme="light"] .station-bot-dot.working,
 :root[data-theme="light"] .station-bot-dot.background { background: #a66d00; box-shadow: 0 0 0 3px #a66d001c; }
 :root[data-theme="light"] .station-bot-dot.intervention { background: #b42318; box-shadow: 0 0 0 3px #b4231818; }

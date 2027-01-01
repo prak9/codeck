@@ -1656,7 +1656,7 @@ function isThreadActive(thread) {
     && findTmuxThreadTarget([thread], state.thread) === thread;
 }
 
-function threadRow(thread, index) {
+function threadRow(thread) {
   const active = isThreadActive(thread);
   const details = providerDetails(thread.provider);
   const button = element('button', `thread-row${active ? ' active' : ''}`);
@@ -1669,8 +1669,11 @@ function threadRow(thread, index) {
   const title = tmux.name || thread.name || thread.preview || '未命名会话';
   const execution = threadExecutionState(thread);
   const status = execution === 'idle' ? 'done' : execution;
-  const statusText = executionLabel(execution);
-  const meta = [statusText, timeAgo(tmux.activityAt)].filter(Boolean).join(' · ');
+  const statusLabel = executionLabel(execution);
+  const timeText = timeAgo(tmux.activityAt);
+  const statusText = (execution === 'working' || execution === 'background' || !timeText) ? statusLabel : '';
+  const meta = [statusText, timeText].filter(Boolean).join(' · ');
+  button.dataset.status = status;
   copy.append(
     element('b', '', title),
     element('small', '', meta),
@@ -1684,9 +1687,8 @@ function threadRow(thread, index) {
     copy.append(note);
   }
   const presence = element('span', `presence ${status}`);
-  presence.title = statusText;
+  presence.title = statusLabel;
   button.append(
-    element('span', 'thread-index', index >= 0 ? index + 1 : 'B'),
     element('span', 'thread-glyph', details.glyph),
     copy,
     presence,
@@ -3378,6 +3380,11 @@ function renderComposerState() {
   if (voiceButton.disabled && speechInput.active) speechInput.abort();
   for (const remove of document.querySelectorAll('.attachment-remove')) remove.disabled = opening || pending;
   const status = $('#composerStatus');
+  const quietStatus = Boolean(
+    state.connected && !closing && !opening && !waitingForInput && !state.thread?.historyStale
+    && execution !== 'failed' && execution !== 'unknown' && !active && !background && !readOnly,
+  );
+  status.dataset.quiet = quietStatus ? 'true' : 'false';
   status.replaceChildren();
   const dot = element('i', `connection-dot ${!state.connected || execution === 'failed' || execution === 'unknown'
     ? 'problem' : active || background || waitingForInput ? 'busy' : 'online'}`);

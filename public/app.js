@@ -157,6 +157,7 @@ const state = {
   minimizedSessions: loadMinimizedSessions(localStorage),
   sessionSearchCollapsed: loadSessionSearchCollapsed(localStorage),
   sidebarHidden: loadSidebarHidden(localStorage),
+  progressBannerPinnedKey: '',
   active: null,
   socket: null,
   sessionFeedSocket: null,
@@ -738,17 +739,19 @@ function sessionListEmpty(hiddenCount, botCount = 0) {
   return empty;
 }
 
-function sessionEntryHtml(session, index) {
+function sessionEntryHtml(session) {
+  const execState = sessionExecutionState(session);
   const status = resolveSessionStatus(session);
-  const statusText = sessionExecutionLabel(session);
+  const statusLabel = sessionExecutionLabel(session);
+  const timeText = timeAgo(session.activityAt);
+  const statusText = (execState === 'working' || execState === 'background' || !timeText) ? statusLabel : '';
   const meta = [statusText, timeAgo(session.activityAt)].filter(Boolean).join(' · ');
   return `
     <div class="session-entry">
-      <button type="button" class="session-row ${session.name === state.active ? 'active' : ''}" data-session="${escapeHtml(session.name)}" data-attention="${escapeHtml(session.checkpoint?.attention?.id || '')}">
-        <span class="session-index">${index >= 0 ? index + 1 : 'B'}</span>
+      <button type="button" class="session-row ${session.name === state.active ? 'active' : ''}" data-session="${escapeHtml(session.name)}" data-status="${escapeHtml(status)}" data-attention="${escapeHtml(session.checkpoint?.attention?.id || '')}">
         <span class="session-icon">${session.agent ? agentLabels[session.agent.kind]?.icon || '›_' : '$_'}</span>
         <span class="session-copy"><b title="${escapeHtml(session.name)}">${escapeHtml(session.name)}</b><small>${escapeHtml(meta)}</small>${checkpointLabel(session.checkpoint) ? `<small title="${escapeHtml((session.checkpoint?.updatedAt || '') + ' · ' + checkpointLabel(session.checkpoint))}">${escapeHtml(checkpointLabel(session.checkpoint))}</small>` : ''}</span>
-        <span class="presence ${status}" title="${statusText}"></span>
+        <span class="presence ${status}" title="${escapeHtml(statusLabel)}"></span>
       </button>
       <div class="session-entry-actions">
         ${state.canManage ? `<button type="button" class="rename-session" data-rename-session="${escapeHtml(session.name)}" title="重命名 tmux 会话" aria-label="重命名 ${escapeHtml(session.name)}">✎</button>` : ''}
@@ -888,12 +891,30 @@ function bindSessionListDelegates(list) {
 
 let sessionRenderSignature = null;
 
+function syncSessionProgressBanner(progressSession) {
+  const host = $('#sessionProgress');
+  const toggle = $('#sessionProgressToggle');
+  const checkpoint = progressSession?.checkpoint;
+  const progressKey = `${progressSession?.createdAt}:${checkpoint?.taskId || ''}`;
+  renderSessionProgress(host, checkpoint, { key: progressKey, onRespond: () => { state.terminal?.focus(); } });
+  const hasProgress = Boolean(host?.firstElementChild);
+  const needsUser = Boolean(checkpoint?.progress?.needsUser && !checkpoint?.stale);
+  const pinned = hasProgress && state.progressBannerPinnedKey === progressKey;
+  if (host) host.hidden = !hasProgress || (!needsUser && !pinned);
+  if (toggle) {
+    toggle.hidden = !hasProgress || needsUser;
+    toggle.setAttribute('aria-expanded', String(pinned));
+    const summaryText = checkpointLabel(checkpoint) || '查看进度便签';
+    toggle.title = pinned ? '收起进度便签' : `查看进度便签：${summaryText}`;
+  }
+}
+
 function renderSessions({ force = false } = {}) {
   workfilesPanel?.sync();
   alwaysOnPanel?.sync();
   workstation?.sync();
   const progressSession = state.sessions.find(item => item.name === state.active);
-  renderSessionProgress($('#sessionProgress'), progressSession?.checkpoint, { key: `${progressSession?.createdAt}:${progressSession?.checkpoint?.taskId || ''}`, onRespond: () => { state.terminal?.focus(); } });
+  syncSessionProgressBanner(progressSession);
   const list = $('#sessionList');
   // 服务端在任一会话工作时按 750ms 推送, 而 activityAt / agent.activity 每秒都在
   // 变。侧栏显示的相对时间是分桶的, 多数帧渲染结果完全一样 —— 没变就别重建 DOM,
@@ -1612,9 +1633,15 @@ function openQuickSwitcher() {
 }
 
 function setConnectionMessage(message, restore = true) {
-  $('#connectionState').textContent = message;
+  const el = $('#connectionState');
+  el.textContent = message;
+  if (el.dataset) el.dataset.quiet = message === connectedStateLabel() ? 'true' : 'false';
   if (restore) setTimeout(() => {
-    if ($('#connectionState').textContent === message) $('#connectionState').textContent = state.socket?.readyState === WebSocket.OPEN ? connectedStateLabel() : '连接已断开';
+    if (el.textContent === message) {
+      const next = state.socket?.readyState === WebSocket.OPEN ? connectedStateLabel() : '连接已断开';
+      el.textContent = next;
+      if (el.dataset) el.dataset.quiet = next === connectedStateLabel() ? 'true' : 'false';
+    }
   }, 1800);
 }
 
@@ -1630,6 +1657,7 @@ function isCurrentTerminalTarget(target) {
 
 function showTerminalDisconnect(message) {
   $('#connectionState').textContent = message;
+  if ($('#connectionState').dataset) $('#connectionState').dataset.quiet = 'false';
   $('#terminalDisconnectMessage').textContent = message;
   $('#terminalDisconnect').hidden = false;
   $('#reconnectTerminalButton').disabled = false;
@@ -1860,6 +1888,7 @@ function markActiveSession(session) {
       [...folder.querySelectorAll('[data-session]')].find((row) => row.dataset.session === session),
     ));
   }
+  syncSessionProgressBanner(state.sessions.find((item) => item.name === session));
 }
 
 async function connect(session, { recovery = false, recoveryAttempt = 0 } = {}) {
@@ -1905,6 +1934,7 @@ async function connect(session, { recovery = false, recoveryAttempt = 0 } = {}) 
   $('#terminalTitle').textContent = sessionDetails?.agent?.name || session;
   $('#terminalTitle').title = sessionDetails?.agent ? `tmux: ${session}` : '';
   $('#connectionState').textContent = '正在连接';
+  if ($('#connectionState').dataset) $('#connectionState').dataset.quiet = 'false';
   $('#terminalDisconnect').hidden = true;
   $('#sidebar').classList.remove('open');
   $('#sidebarScrim')?.classList.remove('open');
@@ -2004,6 +2034,7 @@ async function connect(session, { recovery = false, recoveryAttempt = 0 } = {}) 
   const markConnected = () => {
     if (disconnected || state.connectionId !== connectionId || socket.readyState !== WebSocket.OPEN) return;
     $('#connectionState').textContent = connectedStateLabel();
+    if ($('#connectionState').dataset) $('#connectionState').dataset.quiet = 'true';
     syncTerminalAccess();
     if (displayReady) focusTerminalInput();
   };
@@ -2666,14 +2697,19 @@ window.addEventListener('pageshow', (event) => {
   if (state.token) refreshSessions().catch(() => {});
 });
 window.addEventListener('online', () => {
-  if ($('#connectionState').textContent === '网络已断开，等待恢复…') {
-    $('#connectionState').textContent = state.socket?.readyState === WebSocket.OPEN ? connectedStateLabel() : '网络已恢复，正在重连…';
+  const el = $('#connectionState');
+  if (el.textContent === '网络已断开，等待恢复…') {
+    const next = state.socket?.readyState === WebSocket.OPEN ? connectedStateLabel() : '网络已恢复，正在重连…';
+    el.textContent = next;
+    if (el.dataset) el.dataset.quiet = next === connectedStateLabel() ? 'true' : 'false';
   }
   if (state.canManage) connectSessionFeed();
   if (state.token) refreshSessions().catch(() => {});
 });
 window.addEventListener('offline', () => {
-  $('#connectionState').textContent = '网络已断开，等待恢复…';
+  const el = $('#connectionState');
+  el.textContent = '网络已断开，等待恢复…';
+  if (el.dataset) el.dataset.quiet = 'false';
 });
 window.addEventListener('storage', (event) => {
   if (event.key === null || event.key === TERMINAL_FONT_SIZE_STORAGE_KEY) {
@@ -2977,6 +3013,7 @@ function syncZenMode({ fit = false } = {}) {
   const button = $('#zenModeButton');
   if (button) {
     button.setAttribute('aria-pressed', String(state.zenMode));
+    button.textContent = state.zenMode ? '退出专注模式' : '专注模式';
     const label = state.zenMode ? '退出专注模式（Alt+Shift+Z）' : '专注模式（Alt+Shift+Z）';
     button.setAttribute('aria-label', label);
     button.title = label;
@@ -3023,16 +3060,68 @@ function handleTerminalKeydown(event) {
 }
 state.handleTerminalKeydown = handleTerminalKeydown;
 
-$('#mobileTerminalMoreButton')?.addEventListener('click', () => {
-  const dialog = $('#terminalActionsDialog');
-  if (!dialog) return;
-  for (const action of ['share', 'handoff', 'kill']) {
-    const btn = dialog.querySelector(`[data-sheet-action="${action}"]`);
-    if (btn) btn.hidden = !state.canManage;
+function closeTerminalOverflowMenu({ restoreFocus = false } = {}) {
+  const menu = $('#terminalOverflowMenu');
+  const button = $('#mobileTerminalMoreButton');
+  if (!menu || menu.hidden) return;
+  menu.hidden = true;
+  button?.setAttribute('aria-expanded', 'false');
+  if (restoreFocus) button?.focus({ preventScroll: true });
+}
+
+$('#sessionProgressToggle')?.addEventListener('click', () => {
+  const progressSession = state.sessions.find(item => item.name === state.active);
+  const checkpoint = progressSession?.checkpoint;
+  const progressKey = `${progressSession?.createdAt}:${checkpoint?.taskId || ''}`;
+  const nextPinned = state.progressBannerPinnedKey === progressKey ? '' : progressKey;
+  state.progressBannerPinnedKey = nextPinned;
+  syncSessionProgressBanner(progressSession);
+  if (nextPinned) {
+    const details = $('#sessionProgress details');
+    if (details) details.open = true;
   }
-  const zenBtn = dialog.querySelector('[data-sheet-action="zen"]');
-  if (zenBtn) zenBtn.textContent = state.zenMode ? '退出专注模式' : '进入专注模式';
-  if (!dialog.open) dialog.showModal();
+  if (state.terminal && !$('#terminalView').hidden) requestAnimationFrame(() => fitTerminalView());
+});
+
+$('#mobileTerminalMoreButton')?.addEventListener('click', (event) => {
+  event.stopPropagation();
+  if (matchMedia(MOBILE_SIDEBAR_MEDIA).matches) {
+    const dialog = $('#terminalActionsDialog');
+    if (!dialog) return;
+    for (const action of ['share', 'handoff', 'kill']) {
+      const btn = dialog.querySelector(`[data-sheet-action="${action}"]`);
+      if (btn) btn.hidden = !state.canManage;
+    }
+    const zenBtn = dialog.querySelector('[data-sheet-action="zen"]');
+    if (zenBtn) zenBtn.textContent = state.zenMode ? '退出专注模式' : '进入专注模式';
+    if (!dialog.open) dialog.showModal();
+    return;
+  }
+  const menu = $('#terminalOverflowMenu');
+  const button = $('#mobileTerminalMoreButton');
+  if (!menu) return;
+  const willOpen = menu.hidden;
+  menu.hidden = !willOpen;
+  button?.setAttribute('aria-expanded', String(willOpen));
+});
+
+$('#terminalOverflowMenu')?.addEventListener('click', (event) => {
+  const btn = event.target?.closest?.('button');
+  if (btn && !btn.disabled) closeTerminalOverflowMenu();
+});
+
+document.addEventListener('click', (event) => {
+  const menu = $('#terminalOverflowMenu');
+  if (!menu || menu.hidden) return;
+  if (menu.contains(event.target) || $('#mobileTerminalMoreButton')?.contains(event.target)) return;
+  closeTerminalOverflowMenu();
+});
+
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && $('#terminalOverflowMenu') && !$('#terminalOverflowMenu').hidden) {
+    event.preventDefault();
+    closeTerminalOverflowMenu({ restoreFocus: true });
+  }
 });
 
 $('#terminalActionsDialog')?.addEventListener('click', (event) => {

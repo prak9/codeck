@@ -23,33 +23,25 @@
   <link rel="stylesheet" href="/fonts/inter/wght.css">
   <link rel="stylesheet" href="/fonts/noto-sans-sc/wght.css">
   <link rel="stylesheet" href="/vendor/xterm.css">
-    <link rel="stylesheet" href="/styles.css?v=83">
-  <link rel="stylesheet" href="/terminal-theme.css?v=11">
+    <link rel="stylesheet" href="/styles.css?v=84">
+  <link rel="stylesheet" href="/terminal-theme.css?v=12">
   <link rel="stylesheet" href="/terminal-image-preview.css?v=2">
   <link rel="stylesheet" href="/history-search.css?v=2">
-  <link rel="stylesheet" href="/session-progress.css?v=1">
+  <link rel="stylesheet" href="/session-progress.css?v=2">
   <link rel="stylesheet" href="/workfiles.css?v=2">
   <link rel="stylesheet" href="/always-on-panel.css?v=2">
-  <link rel="stylesheet" href="/workstation.css?v=28">
+  <link rel="stylesheet" href="/workstation.css?v=29">
 </head>
 <body>
   <a class="skip-link" href="#workspace">跳到工作区</a>
   <div class="app-shell">
-    <header class="topbar">
-      <div class="topbar-start">
-        <button class="icon-button sidebar-toggle" id="sidebarToggleButton" type="button" aria-label="隐藏左边栏" aria-controls="sidebar" aria-expanded="true" title="隐藏左边栏">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><rect class="sidebar-toggle-pane" x="4.5" y="5.5" width="4.5" height="13" rx="1.2"/><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M9.5 4.5v15"/></svg>
-        </button>
-        <a class="brand" href="/" aria-label="Codeck 首页"><span class="brand-mark">C/</span><span>CODECK</span></a>
-      </div>
-      <div class="topbar-actions"><a class="remote-entry" href="/remote.html">对话模式</a><button class="icon-button zen-mode-button" id="zenModeButton" type="button" aria-label="切换专注模式" aria-pressed="false" title="专注模式（Alt+Shift+Z）"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9V5h4M20 9V5h-4M4 15v4h4M20 15v4h-4"/></svg></button><button class="icon-button" id="settingsButton" type="button" aria-label="终端设置" aria-haspopup="dialog" aria-controls="settingsDialog">⚙</button><div class="server-state"><span class="status-dot"></span><span id="serverLabel">本机服务器</span></div>
-        <button class="icon-button mobile-only" id="menuButton" aria-label="打开会话列表" aria-controls="sidebar" aria-expanded="false">☰</button>
-      </div>
-    </header>
     <button class="exit-zen-button" id="exitZenButton" type="button" aria-label="退出专注模式" title="退出专注模式（Alt+Shift+Z）">退出专注</button>
     <button class="sidebar-scrim" id="sidebarScrim" type="button" aria-label="关闭会话列表" tabindex="-1"></button>
 
     <aside class="sidebar" id="sidebar">
+      <div class="sidebar-brand">
+        <a class="brand" href="/" aria-label="Codeck 首页"><span class="brand-mark">C/</span><span>CODECK</span></a>
+      </div>
       <div class="sidebar-heading">
         <h1 class="visually-hidden">运行中的会话</h1>
         <div class="session-search" id="sessionSearchBox">
@@ -92,6 +84,42 @@
     </aside>
 
     <main class="workspace" id="workspace">
+      <header class="terminal-header">
+        <div class="terminal-heading">
+          <button class="icon-button sidebar-toggle" id="sidebarToggleButton" type="button" aria-label="隐藏左边栏" aria-controls="sidebar" aria-expanded="true" title="隐藏左边栏">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect class="sidebar-toggle-pane" x="4.5" y="5.5" width="4.5" height="13" rx="1.2"/><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M9.5 4.5v15"/></svg>
+          </button>
+          <button class="icon-button mobile-only" id="menuButton" type="button" aria-label="打开会话列表" aria-controls="sidebar" aria-expanded="false">☰</button>
+          <h2 id="terminalTitle"></h2>
+          <span class="server-state" hidden><span class="status-dot"></span><span id="serverLabel">本机服务器</span></span>
+          <span id="connectionState" role="status" aria-live="polite" data-quiet="true">正在连接</span>
+        </div>
+        <div class="terminal-actions">
+          <button class="terminal-header-icon session-progress-toggle" id="sessionProgressToggle" type="button" aria-label="查看进度便签" aria-expanded="false" title="查看进度便签" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h10M8 12h10M8 18h6M4.5 6h.01M4.5 12h.01M4.5 18h.01"/></svg></button>
+          <button id="workfilesButton" type="button" class="terminal-progress-button terminal-header-icon workfiles-button" aria-label="工作文件" title="工作文件" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h7l2-3h9v16H3z"/></svg></button>
+          <button class="terminal-header-icon terminal-search-trigger" id="terminalSearchButton" type="button" aria-label="搜索终端内容" title="屏内搜索（⌘F / Ctrl+Shift+F）"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg></button>
+          <a class="remote-entry" href="/remote.html" aria-label="切换到对话模式" title="切换到对话模式"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 6.5A2.5 2.5 0 0 1 7.5 4h9A2.5 2.5 0 0 1 19 6.5v6A2.5 2.5 0 0 1 16.5 15H11l-4 4v-4H7.5A2.5 2.5 0 0 1 5 12.5v-6Z"/></svg></a>
+          <button class="view-mode-button" id="viewModeButton" type="button" aria-pressed="true">全览</button>
+          <button class="icon-button mobile-terminal-more" id="mobileTerminalMoreButton" type="button" aria-label="更多终端操作" aria-haspopup="menu" aria-expanded="false" aria-controls="terminalOverflowMenu" title="更多操作">⋯</button>
+          <div class="terminal-overflow-menu" id="terminalOverflowMenu" role="menu" hidden>
+            <div class="terminal-agent-controls" role="group" aria-label="会话助手">
+              <button class="terminal-progress-button" id="terminalProgressButton" type="button" aria-label="询问 Agent 进度" title="询问 Agent 进度" hidden><span class="terminal-autonomy-symbol" aria-hidden="true">?</span></button>
+              <button class="terminal-progress-button" id="terminalContinueButton" type="button" aria-label="确认并继续推进" title="确认并继续推进" hidden><span class="terminal-autonomy-symbol" aria-hidden="true">✓</span></button>
+            </div>
+            <button class="terminal-tool-button mobile-overflow-action" id="shareButton" type="button">分享协作链接</button>
+            <button class="terminal-tool-button mobile-overflow-action" id="handoffButton" type="button" title="提炼交接单并原地重置当前会话（保留工作文件）">交接重置</button>
+            <button class="terminal-tool-button desktop-agent-copy" id="copyLatestOutputButton" type="button" data-agent-output-copy aria-label="复制最新模型输出" disabled hidden>复制最新回复</button>
+            <button class="terminal-tool-button desktop-agent-copy" type="button" data-output-history aria-label="选择其它输出复制" aria-haspopup="dialog" title="选择其它输出复制" hidden>选择历史输出复制</button>
+            <button class="terminal-tool-button zen-mode-button" id="zenModeButton" type="button" aria-label="切换专注模式" aria-pressed="false" title="专注模式（Alt+Shift+Z）">专注模式</button>
+            <button class="terminal-tool-button" id="settingsButton" type="button" aria-label="终端设置" aria-haspopup="dialog" aria-controls="settingsDialog">终端设置与配色</button>
+            <button class="danger-button mobile-overflow-action" id="killButton">结束会话</button>
+          </div>
+        </div>
+        <div class="terminal-disconnect" id="terminalDisconnect" hidden>
+          <span id="terminalDisconnectMessage" role="status" aria-live="polite"></span>
+          <button class="secondary-button" id="reconnectTerminalButton" type="button">重新连接</button>
+        </div>
+      </header>
       <section class="empty-state" id="emptyState">
         <div class="prompt-glyph" aria-hidden="true"><span>›_</span></div>
         <p class="eyebrow">REMOTE AGENT DESK</p>
@@ -101,23 +129,6 @@
       </section>
 
       <section class="terminal-view" id="terminalView" hidden>
-        <header class="terminal-header">
-          <div class="terminal-heading">
-            <div><p class="eyebrow">ACTIVE SESSION</p><h2 id="terminalTitle">—</h2></div>
-          </div>
-          <div class="terminal-actions">
-            <div class="terminal-agent-controls" role="group" aria-label="会话助手">
-              <button class="terminal-progress-button" id="terminalProgressButton" type="button" aria-label="询问 Agent 进度" title="询问 Agent 进度" hidden><span class="terminal-autonomy-symbol" aria-hidden="true">?</span></button>
-              <button class="terminal-progress-button" id="terminalContinueButton" type="button" aria-label="确认并继续推进" title="确认并继续推进" hidden><span class="terminal-autonomy-symbol" aria-hidden="true">✓</span></button>
-            </div>
-            <button id="workfilesButton" type="button" class="terminal-progress-button workfiles-button" aria-label="工作文件" title="工作文件" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h7l2-3h9v16H3z"/></svg></button>
-            <button class="terminal-tool-button mobile-overflow-action" id="shareButton" type="button">分享</button><button class="terminal-tool-button mobile-overflow-action" id="handoffButton" type="button" title="提炼交接单并原地重置当前会话（保留工作文件）">交接重置</button><button class="terminal-tool-button terminal-search-trigger mobile-overflow-action" id="terminalSearchButton" type="button" aria-label="搜索终端内容" title="屏内搜索（⌘F / Ctrl+Shift+F）">搜索</button><button class="terminal-tool-button desktop-agent-copy" id="copyLatestOutputButton" type="button" data-agent-output-copy aria-label="复制最新模型输出" disabled hidden>复制回复</button><button class="terminal-tool-button desktop-agent-copy" type="button" data-output-history aria-label="选择其它输出复制" aria-haspopup="dialog" title="选择其它输出复制" hidden>▾</button><button class="view-mode-button" id="viewModeButton" type="button" aria-pressed="true">全览</button><span id="connectionState" role="status" aria-live="polite">正在连接</span><button class="danger-button mobile-overflow-action" id="killButton">结束会话</button><button class="icon-button mobile-terminal-more" id="mobileTerminalMoreButton" type="button" aria-label="更多终端操作" aria-haspopup="dialog" aria-controls="terminalActionsDialog" title="更多操作">⋯</button>
-          </div>
-          <div class="terminal-disconnect" id="terminalDisconnect" hidden>
-            <span id="terminalDisconnectMessage" role="status" aria-live="polite"></span>
-            <button class="secondary-button" id="reconnectTerminalButton" type="button">重新连接</button>
-          </div>
-        </header>
         <div id="sessionProgress" class="session-progress-host" hidden></div>
         <div class="terminal-frame">
           <div id="terminal" aria-label="远程终端"></div>
@@ -323,6 +334,6 @@
   <script src="/vendor/web-links/addon-web-links.js"></script>
   <script src="/vendor/search/addon-search.js"></script>
   <script src="/vendor/unicode11/addon-unicode11.js"></script>
-    <script type="module" src="/app.js?v=251"></script>
+    <script type="module" src="/app.js?v=252"></script>
 </body>
 </html>
