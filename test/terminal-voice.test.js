@@ -125,11 +125,14 @@ test('normal Agent sessions expose one compact progress action', () => {
   assert.match(appJs, /'#terminalProgressButton'\)\.addEventListener\('click', askTerminalProgress\)/);
 });
 
-test('normal session shortcuts share a right-side group before Share', () => {
+test('normal session shortcuts share a right-side group directly visible outside the overflow menu', () => {
   const actions = html.slice(html.indexOf('<div class="terminal-actions">'), html.indexOf('<div class="terminal-disconnect"'));
-  assert.match(actions, /class="terminal-agent-controls" role="group" aria-label="会话助手"/);
-  assert.ok(actions.indexOf('terminalProgressButton') >= 0);
-  assert.ok(actions.indexOf('terminalProgressButton') < actions.indexOf('terminalContinueButton'));
+  const overflowStart = actions.indexOf('id="terminalOverflowMenu"');
+  assert.ok(overflowStart > 0);
+  const visibleActions = actions.slice(0, overflowStart);
+  assert.match(visibleActions, /class="terminal-agent-controls" role="group" aria-label="会话助手"/);
+  assert.ok(visibleActions.indexOf('terminalProgressButton') >= 0, '? button must stay directly visible outside overflow menu');
+  assert.ok(visibleActions.indexOf('terminalProgressButton') < visibleActions.indexOf('terminalContinueButton'));
   assert.equal(actions.indexOf('terminalAutonomyButton'), -1);
   assert.ok(actions.indexOf('terminalContinueButton') < actions.indexOf('shareButton'));
 });

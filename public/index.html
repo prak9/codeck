@@ -23,7 +23,7 @@
   <link rel="stylesheet" href="/fonts/inter/wght.css">
   <link rel="stylesheet" href="/fonts/noto-sans-sc/wght.css">
   <link rel="stylesheet" href="/vendor/xterm.css">
-    <link rel="stylesheet" href="/styles.css?v=88">
+    <link rel="stylesheet" href="/styles.css?v=89">
   <link rel="stylesheet" href="/terminal-theme.css?v=18">
   <link rel="stylesheet" href="/terminal-image-preview.css?v=2">
   <link rel="stylesheet" href="/history-search.css?v=3">
@@ -122,6 +122,10 @@
           <span id="connectionState" role="status" aria-live="polite" data-quiet="true">正在连接</span>
         </div>
         <div class="terminal-actions">
+          <div class="terminal-agent-controls" role="group" aria-label="会话助手">
+            <button class="terminal-progress-button terminal-header-icon" id="terminalProgressButton" type="button" aria-label="询问 Agent 进度" title="询问 Agent 进度" hidden><span class="terminal-autonomy-symbol" aria-hidden="true">?</span></button>
+            <button class="terminal-progress-button terminal-header-icon" id="terminalContinueButton" type="button" aria-label="确认并继续推进" title="确认并继续推进" hidden><span class="terminal-autonomy-symbol" aria-hidden="true">✓</span></button>
+          </div>
           <button class="terminal-header-icon session-progress-toggle" id="sessionProgressToggle" type="button" aria-label="查看进度便签" aria-expanded="false" title="查看进度便签" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6h10M8 12h10M8 18h6M4.5 6h.01M4.5 12h.01M4.5 18h.01"/></svg></button>
           <button id="workfilesButton" type="button" class="terminal-progress-button terminal-header-icon workfiles-button" aria-label="工作文件" title="工作文件" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h7l2-3h9v16H3z"/></svg></button>
           <button class="terminal-header-icon terminal-search-trigger" id="terminalSearchButton" type="button" aria-label="搜索终端内容" title="屏内搜索（⌘F / Ctrl+Shift+F）"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg></button>
@@ -129,10 +133,6 @@
           <button class="view-mode-button" id="viewModeButton" type="button" aria-pressed="true">全览</button>
           <button class="icon-button mobile-terminal-more" id="mobileTerminalMoreButton" type="button" aria-label="更多终端操作" aria-haspopup="menu" aria-expanded="false" aria-controls="terminalOverflowMenu" title="更多操作">⋯</button>
           <div class="terminal-overflow-menu" id="terminalOverflowMenu" role="menu" hidden>
-            <div class="terminal-agent-controls" role="group" aria-label="会话助手">
-              <button class="terminal-progress-button" id="terminalProgressButton" type="button" aria-label="询问 Agent 进度" title="询问 Agent 进度" hidden><span class="terminal-autonomy-symbol" aria-hidden="true">?</span></button>
-              <button class="terminal-progress-button" id="terminalContinueButton" type="button" aria-label="确认并继续推进" title="确认并继续推进" hidden><span class="terminal-autonomy-symbol" aria-hidden="true">✓</span></button>
-            </div>
             <button class="terminal-tool-button mobile-overflow-action" id="shareButton" type="button">分享协作链接</button>
             <button class="terminal-tool-button mobile-overflow-action" id="handoffButton" type="button" title="提炼交接单并原地重置当前会话（保留工作文件）">交接重置</button>
             <button class="terminal-tool-button desktop-agent-copy" id="copyLatestOutputButton" type="button" data-agent-output-copy aria-label="复制最新模型输出" disabled hidden>复制最新回复</button>
