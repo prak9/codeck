@@ -104,7 +104,6 @@ function compactPreviewDate(isoOrMs) {
 const PAGE_SRCDOC_META_CSP = '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\'; style-src \'unsafe-inline\'; img-src data: blob: https:; font-src data:; media-src data: blob:; connect-src \'none\'; frame-src \'none\'; form-action \'none\'; base-uri \'none\'">';
 
 const PAGE_EMBED_STYLE = `<style id="codeck-embed-style">
-html[data-codeck-embed="1"][data-theme="dark"]{color-scheme:dark;}
 @media (min-width:900px){
   html[data-codeck-embed="1"] main,
   html[data-codeck-embed="1"] .container,
@@ -117,22 +116,14 @@ html[data-codeck-annotating="1"] :is(p,li,h1,h2,h3,h4,blockquote,pre,td):hover{o
 
 const PAGE_EMBED_PICKER_SCRIPT = `<script>(function(){var a=false;function ps(){return Array.prototype.slice.call(document.querySelectorAll('p,li,h1,h2,h3,h4,blockquote,pre,td'));}window.addEventListener('message',function(e){if(e.source!==window.parent||!e.data||e.data.type!=='codeck:annotate')return;a=e.data.enabled===true;document.documentElement.dataset.codeckAnnotating=a?'1':'0';if(document.body)document.body.style.cursor=a?'text':'';});document.addEventListener('click',function(e){if(!a)return;var el=e.target&&e.target.closest?e.target.closest('p,li,h1,h2,h3,h4,blockquote,pre,td'):null;if(!el)return;var sel=window.getSelection?String(window.getSelection()).trim():'';var text=(sel||el.textContent||'').trim().slice(0,8000);if(!text)return;window.parent.postMessage({type:'codeck:quote',quote:text,paragraph:ps().indexOf(el)},'*');});})();</script>`;
 
-function injectEmbedHtmlAttrs(doc, { theme = 'dark', leftAlign = true } = {}) {
-  const attrs = [];
-  if (leftAlign) attrs.push('data-codeck-embed="1"');
-  return doc.replace(/<html(\s[^>]*)?>/i, (match, existing = '') => {
-    let extra = '';
-    for (const attr of attrs) {
-      if (!existing.includes('data-codeck-embed')) extra += ` ${attr}`;
-    }
-    if (theme === 'dark' && !/\bdata-theme\s*=/i.test(existing)) {
-      extra += ' data-theme="dark"';
-    }
-    return `<html${existing}${extra}>`;
-  });
+function injectEmbedHtmlAttrs(doc, { leftAlign = true } = {}) {
+  if (!leftAlign) return doc;
+  return doc.replace(/<html(\s[^>]*)?>/i, (_match, existing = '') => (
+    existing.includes('data-codeck-embed') ? `<html${existing}>` : `<html${existing} data-codeck-embed="1">`
+  ));
 }
 
-export function buildSandboxedPageSrcdoc(html, { theme = 'dark', leftAlign = true, enablePicker = false } = {}) {
+export function buildSandboxedPageSrcdoc(html, { leftAlign = true, enablePicker = false } = {}) {
   const source = String(html || '');
   const trimmed = source.trimStart();
   let doc;
@@ -147,8 +138,8 @@ export function buildSandboxedPageSrcdoc(html, { theme = 'dark', leftAlign = tru
       doc = `<!doctype html><html><head><meta charset="utf-8">${PAGE_SRCDOC_META_CSP}</head><body>${source}</body></html>`;
     }
   }
-  doc = injectEmbedHtmlAttrs(doc, { theme, leftAlign });
-  if (leftAlign || theme === 'dark') {
+  doc = injectEmbedHtmlAttrs(doc, { leftAlign });
+  if (leftAlign || enablePicker) {
     const closeHead = /<\/head>/i.exec(doc);
     if (closeHead) {
       doc = `${doc.slice(0, closeHead.index)}${PAGE_EMBED_STYLE}${doc.slice(closeHead.index)}`;
@@ -398,11 +389,6 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
       const oldest = pageDetailCache.keys().next().value;
       pageDetailCache.delete(oldest);
     }
-  }
-  function currentHostTheme() {
-    const ds = document.documentElement.dataset;
-    if (ds.theme === 'light' || ds.terminalTheme === 'mac') return 'light';
-    return 'dark';
   }
   let sidebarToastNode = null, sidebarToastTimer = null;
   function showSidebarToast(message, { undoLabel = '', onUndo = null, isError = false } = {}) {
@@ -2314,7 +2300,6 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
       nextFrame.addEventListener('load', () => requestAnimationFrame(reveal), { once: true });
       setTimeout(reveal, 450);
       nextFrame.srcdoc = buildSandboxedPageSrcdoc(page.html, {
-        theme: currentHostTheme(),
         leftAlign: true,
         enablePicker: true,
       });

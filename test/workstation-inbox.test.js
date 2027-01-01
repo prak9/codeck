@@ -491,13 +491,14 @@ test('both terminal and remote views wire Inbox navigation and owner-only defaul
   assert.equal(inboxAll.items[5].itemKey, 'nightly:2027-01-01:n1');
   assert.equal(inboxAll.items[5].quickAction.canDismiss, true);
   assert.equal(inboxAll.items[6].quickAction.canDismiss, false);
-  const fullDoc = buildSandboxedPageSrcdoc('<!doctype html><html><head><title>R</title></head><body>ok</body></html>', { theme: 'dark', leftAlign: true, enablePicker: true });
-  assert.match(fullDoc, /^<!doctype html><html data-codeck-embed="1" data-theme="dark"><head><meta http-equiv="Content-Security-Policy" content="[^"]*connect-src 'none'[^"]*"><title>R<\/title>/);
+  const fullDoc = buildSandboxedPageSrcdoc('<!doctype html><html><head><title>R</title></head><body>ok</body></html>', { leftAlign: true, enablePicker: true });
+  assert.match(fullDoc, /^<!doctype html><html data-codeck-embed="1"><head><meta http-equiv="Content-Security-Policy" content="[^"]*connect-src 'none'[^"]*"><title>R<\/title>/);
+  assert.doesNotMatch(fullDoc, /data-theme="dark"/, 'preserves original HTML theme without forcing dark mode');
   assert.match(fullDoc, /id="codeck-embed-style"/);
   assert.match(fullDoc, /margin-left:0 !important/);
   assert.match(fullDoc, /codeck:quote/);
   const fragDoc = buildSandboxedPageSrcdoc('<div><script>const s = "<head>";</script>hi</div>');
-  assert.match(fragDoc, /^<!doctype html><html data-codeck-embed="1" data-theme="dark"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="[^"]*connect-src 'none'[^"]*">/);
+  assert.match(fragDoc, /^<!doctype html><html data-codeck-embed="1"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="[^"]*connect-src 'none'[^"]*">/);
   const nowMs = Date.parse('2027-01-01T12:00:00+08:00');
   const timeGrouped = groupOutboxPreviewItems([
     { id: '1', updatedAtMs: Date.parse('2027-01-01T10:00:00+08:00') },
