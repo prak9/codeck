@@ -257,6 +257,7 @@ test('workstation single-row topbar wires unified workspace tabs, retention poli
   assert.match(wsCss, /\.ws-tab-kind-icon\s*\{/);
   assert.match(wsCss, /\.ws-tabs-policy-grid\s*\{/);
   assert.match(wsCss, /\.conversation-header:has\(\.conversation-heading\.has-recent-tabs\)/);
+  assert.match(wsCss, /\(max-width:\s*980px\)\s*and\s*\(max-height:\s*480px\)\s*and\s*\(orientation:\s*landscape\)/);
   assert.match(remoteJs, /workspaceTabs\.close\(`session:\$\{sessionName\}`/);
 
   for (const html of [appHtml, remoteHtml]) {

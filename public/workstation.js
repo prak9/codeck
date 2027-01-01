@@ -471,7 +471,11 @@ export function bindWorkstation({
     const activeTabId = currentWorkspaceTabId();
     const hasTabs = tabs.length > 0;
     headingMain?.classList.toggle('has-recent-tabs', hasTabs);
-    if (wsTitleTrigger) wsTitleTrigger.dataset.hasRecent = tabs.length > 0 ? '1' : '0';
+    if (wsTitleTrigger) {
+      wsTitleTrigger.dataset.hasRecent = tabs.length > 0 ? '1' : '0';
+      const caret = wsTitleTrigger.querySelector('.recent-title-caret');
+      if (caret) caret.textContent = tabs.length > 0 ? `${tabs.length} ▾` : '▾';
+    }
     renderWorkspaceTabStrip(wsTabsHost, tabs, {
       activeTabId,
       getSessionMeta,
