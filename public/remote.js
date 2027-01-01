@@ -2,7 +2,7 @@ import { bindWorkfiles, uploadWorkContext } from './workfiles.js?v=5';
 import { renderSessionProgress } from './session-progress.js?v=2';
 import { bindHistorySearch } from './history-search.js?v=4';
 import { bindAlwaysOnPanel } from './always-on-panel.js?v=8';
-import { bindWorkstation, filterQuickSwitchWorkstationItems, sameWorkstationTarget, workstationTarget } from './workstation.js?v=54';
+import { bindWorkstation, filterQuickSwitchWorkstationItems, sameWorkstationTarget, workstationTarget } from './workstation.js?v=55';
 import { turnStatusLabel, executionLabel, checkpointLabel } from './execution-status.js?v=3';
 import { filterSessionNames } from './session-search.js?v=1';
 import { filterQuickSwitchSessions } from './terminal-ux.js?v=2';
@@ -155,7 +155,7 @@ const state = {
   historyGeneration: 0,
   token: localStorage.getItem('codeck-token') || '',
   replyFormat: localStorage.getItem('codeck-remote-reply-format') === 'source' ? 'source' : 'formatted',
-  theme: document.documentElement.dataset.theme || 'dark',
+  theme: document.documentElement.dataset.themePref || document.documentElement.dataset.theme || 'dark',
   provider: localStorage.getItem('codeck-remote-provider') || 'codex',
   providers: Object.keys(PROVIDERS),
   providerCapabilities: new Map(),
@@ -290,6 +290,14 @@ function preferredNewSessionProvider() {
   return state.providers.includes(saved) ? saved : preferredAgentProvider();
 }
 
+const REMOTE_THEME_PAIRS = {
+  'pair-flexoki': { light: 'flexoki-light', dark: 'flexoki-dark' },
+  'pair-minimal': { light: 'alabaster-light', dark: 'vesper' },
+  'pair-oriental': { light: 'zenbones-light', dark: 'kanagawa-dragon' },
+  'pair-rose-pine': { light: 'rose-pine-dawn', dark: 'rose-pine-moon' },
+  'pair-melange': { light: 'melange-light', dark: 'melange-dark' },
+  'pair-classic': { light: 'selenized-light', dark: 'everforest-dark' },
+};
 const REMOTE_THEME_COLORS = {
   dark: '#151517',
   light: '#ffffff',
@@ -298,17 +306,54 @@ const REMOTE_THEME_COLORS = {
   'catppuccin-frappe': '#303446',
   'catppuccin-macchiato': '#24273a',
   'catppuccin-mocha': '#1e1e2e',
+  'kanagawa-dragon': '#181616',
+  vesper: '#101010',
+  'flexoki-dark': '#100f0f',
+  'rose-pine-moon': '#232136',
+  'melange-dark': '#292522',
+  'everforest-dark': '#2d353b',
+  'alabaster-light': '#f7f7f7',
+  'flexoki-light': '#fffcf0',
+  'rose-pine-dawn': '#faf4ed',
+  'zenbones-light': '#f0edec',
+  'melange-light': '#f1f1f1',
+  'selenized-light': '#fbf3db',
 };
+const REMOTE_LIGHT_THEMES = new Set([
+  'light',
+  'catppuccin-latte',
+  'alabaster-light',
+  'flexoki-light',
+  'rose-pine-dawn',
+  'zenbones-light',
+  'melange-light',
+  'selenized-light',
+]);
+const remoteColorSchemeMedia = typeof window.matchMedia === 'function'
+  ? window.matchMedia('(prefers-color-scheme: dark)')
+  : null;
 
 function applyTheme(theme, { persist = false } = {}) {
-  const selected = Object.prototype.hasOwnProperty.call(REMOTE_THEME_COLORS, theme) ? theme : 'dark';
-  state.theme = selected;
-  document.documentElement.dataset.theme = selected;
+  const isPair = Object.prototype.hasOwnProperty.call(REMOTE_THEME_PAIRS, theme);
+  const pref = (isPair || Object.prototype.hasOwnProperty.call(REMOTE_THEME_COLORS, theme)) ? theme : 'dark';
+  const prefersDark = remoteColorSchemeMedia ? Boolean(remoteColorSchemeMedia.matches) : true;
+  const resolved = isPair ? (prefersDark ? REMOTE_THEME_PAIRS[pref].dark : REMOTE_THEME_PAIRS[pref].light) : pref;
+  state.theme = pref;
+  document.documentElement.dataset.themePref = pref;
+  document.documentElement.dataset.theme = resolved;
+  document.documentElement.dataset.themeMode = REMOTE_LIGHT_THEMES.has(resolved) ? 'light' : 'dark';
+  if (resolved !== 'dark' && resolved !== 'light') document.documentElement.dataset.themePalette = 'custom';
+  else delete document.documentElement.dataset.themePalette;
   const meta = document.querySelector('meta[name="theme-color"]');
-  if (meta) meta.content = REMOTE_THEME_COLORS[selected];
+  if (meta) meta.content = REMOTE_THEME_COLORS[resolved] || '#151517';
   const select = $('#settingsTheme');
-  if (select) select.value = selected;
-  if (persist) localStorage.setItem('codeck-remote-theme', selected);
+  if (select) select.value = pref;
+  if (persist) localStorage.setItem('codeck-remote-theme', pref);
+}
+if (remoteColorSchemeMedia && typeof remoteColorSchemeMedia.addEventListener === 'function') {
+  remoteColorSchemeMedia.addEventListener('change', () => {
+    if (Object.prototype.hasOwnProperty.call(REMOTE_THEME_PAIRS, state.theme)) applyTheme(state.theme);
+  });
 }
 
 function syncReconnectStrip(status, message) {

@@ -453,6 +453,7 @@ test('both terminal and remote views wire Inbox navigation and owner-only defaul
   const {
     sortWorkstationBots,
     buildInboxPreviewItems,
+    groupInboxPreviewItems,
     buildOutboxPreviewItems,
     buildSandboxedPageSrcdoc,
     groupOutboxPreviewItems,
@@ -494,6 +495,17 @@ test('both terminal and remote views wire Inbox navigation and owner-only defaul
   assert.equal(inboxAll.items[5].itemKey, 'nightly:2027-01-01:n1');
   assert.equal(inboxAll.items[5].quickAction.canDismiss, true);
   assert.equal(inboxAll.items[6].quickAction.canDismiss, false);
+  const inboxGroups = groupInboxPreviewItems([
+    ...inboxAll.items,
+    { itemKey: 'proposal:d1', kind: 'proposal', groupLabel: '日报与简报', tone: 'neutral', title: '期货日报' },
+  ]);
+  assert.deepEqual(inboxGroups.map(g => g.label), ['需决策', '告警与信号', '日报与简报', '夜间复盘']);
+  assert.equal(inboxGroups[0].tone, 'danger');
+  assert.equal(inboxGroups[0].items.length, 4);
+  assert.equal(inboxGroups[1].tone, 'accent');
+  assert.equal(inboxGroups[1].items.length, 1);
+  assert.equal(inboxGroups[2].items.length, 1);
+  assert.equal(inboxGroups[3].items.length, 2);
   const fullDoc = buildSandboxedPageSrcdoc('<!doctype html><html><head><title>R</title></head><body>ok</body></html>', { leftAlign: true, enablePicker: true });
   assert.match(fullDoc, /^<!doctype html><html data-codeck-embed="1"><head><meta http-equiv="Content-Security-Policy" content="[^"]*connect-src 'none'[^"]*"><title>R<\/title>/);
   assert.doesNotMatch(fullDoc, /data-theme="dark"/, 'preserves original HTML theme without forcing dark mode');

@@ -174,6 +174,7 @@ export function buildInboxPreviewItems(inboxData, limit = Infinity) {
     items.push({
       itemKey: inboxItemKey('interaction', item),
       kind: 'interaction',
+      groupLabel: '需决策',
       tone: 'danger',
       title: trimCleanTitle(raw, 42),
       meta: session || '待回答',
@@ -187,6 +188,7 @@ export function buildInboxPreviewItems(inboxData, limit = Infinity) {
     items.push({
       itemKey: inboxItemKey('approval', item),
       kind: 'approval',
+      groupLabel: '需决策',
       tone: 'danger',
       title: trimCleanTitle(raw, 42),
       meta: session || '待审批',
@@ -209,9 +211,17 @@ export function buildInboxPreviewItems(inboxData, limit = Infinity) {
     const isDispatching = proposal?.status === 'dispatching';
     const isNoDispatch = !proposal?.dispatchMode || proposal.dispatchMode === 'none';
     const isSignal = SIGNAL_PROPOSAL_SOURCES.has(proposal?.source);
+    const groupLabel = display.category === 'decision'
+      ? '需决策'
+      : display.category === 'alert'
+        ? '告警与信号'
+        : display.category === 'digest'
+          ? '日报与简报'
+          : '其他消息';
     items.push({
       itemKey: inboxItemKey('proposal', proposal),
       kind: 'proposal',
+      groupLabel,
       tone,
       title: trimCleanTitle(display.title || proposal?.title || '未命名消息', 42),
       meta: compactPreviewDate(proposal?.createdAt) || display.sourceLabel || '',
@@ -229,6 +239,7 @@ export function buildInboxPreviewItems(inboxData, limit = Infinity) {
     items.push({
       itemKey: inboxItemKey('nightly', review),
       kind: 'nightly',
+      groupLabel: '夜间复盘',
       tone: 'neutral',
       title: trimCleanTitle(display.title || review?.title || '夜间复盘', 42),
       meta: '复盘',
@@ -248,6 +259,34 @@ export function buildInboxPreviewItems(inboxData, limit = Infinity) {
     total,
     remaining: Math.max(0, total - visible.length),
   };
+}
+
+const INBOX_GROUP_ORDER = ['需决策', '告警与信号', '日报与简报', '夜间复盘', '其他消息'];
+const INBOX_TONE_RANK = { danger: 0, warn: 1, accent: 2, neutral: 3 };
+
+export function groupInboxPreviewItems(items) {
+  const list = Array.isArray(items) ? items : [];
+  if (!list.length) return [];
+  const buckets = new Map();
+  for (const item of list) {
+    const label = item?.groupLabel
+      || (item?.kind === 'nightly' ? '夜间复盘' : (item?.kind === 'interaction' || item?.kind === 'approval' ? '需决策' : '其他消息'));
+    if (!buckets.has(label)) buckets.set(label, []);
+    buckets.get(label).push(item);
+  }
+  const orderedLabels = [
+    ...INBOX_GROUP_ORDER.filter(label => buckets.has(label)),
+    ...[...buckets.keys()].filter(label => !INBOX_GROUP_ORDER.includes(label)),
+  ];
+  return orderedLabels.map(label => {
+    const entries = buckets.get(label);
+    let tone = 'neutral';
+    for (const entry of entries) {
+      const next = entry?.tone || 'neutral';
+      if ((INBOX_TONE_RANK[next] ?? 3) < (INBOX_TONE_RANK[tone] ?? 3)) tone = next;
+    }
+    return { label, tone, items: entries };
+  });
 }
 
 export function buildOutboxPreviewItems(pages, limit = Infinity) {
@@ -459,25 +498,32 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
   const showWorkstationStorageKey = 'codeck-show-workstation';
   const botsCollapsedStorageKey = 'codeck-bots-collapsed';
   const inboxPreviewOpenStorageKey = 'codeck-inbox-preview-open';
+  const inboxExpandedGroupsStorageKey = 'codeck-inbox-expanded-groups-v1';
   const outboxPreviewOpenStorageKey = 'codeck-outbox-preview-open';
+  const outboxExpandedGroupsStorageKey = 'codeck-outbox-expanded-groups-v1';
   const outboxCollapsedGroupsStorageKey = 'codeck-outbox-collapsed-groups-v1';
   const docsPreviewOpenStorageKey = 'codeck-docs-preview-open';
-  function loadCollapsedOutboxGroups() {
+  function loadStringSet(storageKey) {
     try {
-      const raw = JSON.parse(localStorage.getItem(outboxCollapsedGroupsStorageKey) || '[]');
+      const raw = JSON.parse(localStorage.getItem(storageKey) || '[]');
       if (!Array.isArray(raw)) return new Set();
       return new Set(raw.filter(k => typeof k === 'string' && k.trim()));
     } catch {
       return new Set();
     }
   }
-  const collapsedOutboxGroups = loadCollapsedOutboxGroups();
-  function saveCollapsedOutboxGroups() {
+  function saveStringSet(storageKey, set) {
     try {
-      if (collapsedOutboxGroups.size) localStorage.setItem(outboxCollapsedGroupsStorageKey, JSON.stringify([...collapsedOutboxGroups]));
-      else localStorage.removeItem(outboxCollapsedGroupsStorageKey);
+      if (set.size) localStorage.setItem(storageKey, JSON.stringify([...set]));
+      else localStorage.removeItem(storageKey);
     } catch {}
   }
+  const expandedInboxGroups = loadStringSet(inboxExpandedGroupsStorageKey);
+  const expandedOutboxGroups = loadStringSet(outboxExpandedGroupsStorageKey);
+  const collapsedOutboxGroups = loadStringSet(outboxCollapsedGroupsStorageKey);
+  const saveExpandedInboxGroups = () => saveStringSet(inboxExpandedGroupsStorageKey, expandedInboxGroups);
+  const saveExpandedOutboxGroups = () => saveStringSet(outboxExpandedGroupsStorageKey, expandedOutboxGroups);
+  const saveCollapsedOutboxGroups = () => saveStringSet(outboxCollapsedGroupsStorageKey, collapsedOutboxGroups);
   const collapsedBotsStorageKey = 'codeck-collapsed-bots';
   const collapsedNavItemsStorageKey = 'codeck-collapsed-nav-items';
   const NAV_ITEMS = [
@@ -742,7 +788,7 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
     if (!items.length) {
       nodes.push(el('p', searching ? '没有匹配的待处理' : (inboxPreviewData ? '暂无待处理' : '正在读取…'), 'station-preview-empty'));
     } else {
-      for (const item of items) {
+      const buildInboxRow = (item) => {
         const qa = item.quickAction || {};
         const hasQuick = Boolean(qa.canAccept || qa.canDismiss);
         const wrap = el('div', null, `station-preview-item${hasQuick ? ' has-quick' : ''}`);
@@ -787,7 +833,41 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
           }
           wrap.append(quick);
         }
-        nodes.push(wrap);
+        return wrap;
+      };
+      const groups = searching ? [{ label: '', tone: 'neutral', items }] : groupInboxPreviewItems(items);
+      for (const group of groups) {
+        if (!group.label) {
+          for (const item of group.items) nodes.push(buildInboxRow(item));
+          continue;
+        }
+        const details = el('details', null, 'station-preview-group');
+        details.dataset.inboxGroup = group.label;
+        const hasActive = route?.view === 'inbox-item' && group.items.some(item => item.itemKey === route.itemKey);
+        if (hasActive) details.classList.add('contains-active');
+        details.open = expandedInboxGroups.has(group.label);
+        const summary = el('summary', null, 'station-preview-group-summary');
+        const chev = el('span', '', 'station-chevron');
+        chev.setAttribute('aria-hidden', 'true');
+        summary.append(chev);
+        if (group.tone === 'danger' || group.tone === 'warn') {
+          const gdot = el('span', '', `station-preview-dot is-${group.tone}`);
+          gdot.setAttribute('aria-hidden', 'true');
+          summary.append(gdot);
+        }
+        summary.append(
+          el('span', group.label, 'station-preview-group-title'),
+          el('span', String(group.items.length), 'station-preview-group-count'),
+        );
+        const listWrap = el('div', null, 'station-preview-group-items');
+        for (const item of group.items) listWrap.append(buildInboxRow(item));
+        details.addEventListener('toggle', () => {
+          if (details.open) expandedInboxGroups.add(group.label);
+          else expandedInboxGroups.delete(group.label);
+          saveExpandedInboxGroups();
+        });
+        details.append(summary, listWrap);
+        nodes.push(details);
       }
       if (!searching && remaining > 0) {
         const more = el('button', `还有 ${remaining} 条 · 查看全部 ›`, 'station-preview-row station-preview-more');
@@ -854,7 +934,7 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
         details.dataset.outboxGroup = group.label;
         const hasActive = route?.view === 'page-item' && group.items.some(item => item.id === route.id);
         if (hasActive) details.classList.add('contains-active');
-        details.open = !collapsedOutboxGroups.has(group.label);
+        details.open = expandedOutboxGroups.has(group.label);
         const summary = el('summary', null, 'station-preview-group-summary');
         const chev = el('span', '', 'station-chevron');
         chev.setAttribute('aria-hidden', 'true');
@@ -866,11 +946,9 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
         const listWrap = el('div', null, 'station-preview-group-items');
         for (const item of group.items) listWrap.append(buildOutboxRow(item));
         details.addEventListener('toggle', () => {
-          if (details.open) collapsedOutboxGroups.delete(group.label);
-          else collapsedOutboxGroups.add(group.label);
-          saveCollapsedOutboxGroups();
-          const liveOverview = panel.querySelector(`.ws-pages-groups details[data-outbox-group="${CSS.escape(group.label)}"]`);
-          if (liveOverview && liveOverview.open !== details.open) liveOverview.open = details.open;
+          if (details.open) expandedOutboxGroups.add(group.label);
+          else expandedOutboxGroups.delete(group.label);
+          saveExpandedOutboxGroups();
         });
         details.append(summary, listWrap);
         nodes.push(details);
@@ -1364,8 +1442,10 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
       const matched = route.itemKey
         ? inboxPreviewList?.querySelector(`[data-inbox-item-key="${CSS.escape(route.itemKey)}"]`)
         : null;
-      if (matched) matched.setAttribute('aria-current', 'page');
-      else inboxButton?.setAttribute('aria-current', 'location');
+      if (matched) {
+        matched.setAttribute('aria-current', 'page');
+        matched.closest('.station-preview-group')?.classList.add('contains-active');
+      } else inboxButton?.setAttribute('aria-current', 'location');
     } else if (route.view === 'pages') pagesButton?.setAttribute('aria-current', 'page');
     else if (route.view === 'page-item') {
       const matched = route.id
@@ -4996,11 +5076,22 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
 
   window.addEventListener('storage', (event) => {
     if (event.key === inboxPreviewOpenStorageKey) { renderInboxPreview(); return; }
+    if (event.key === inboxExpandedGroupsStorageKey) {
+      expandedInboxGroups.clear();
+      for (const key of loadStringSet(inboxExpandedGroupsStorageKey)) expandedInboxGroups.add(key);
+      renderInboxPreview();
+      return;
+    }
     if (event.key === outboxPreviewOpenStorageKey) { renderOutboxPreview(); return; }
+    if (event.key === outboxExpandedGroupsStorageKey) {
+      expandedOutboxGroups.clear();
+      for (const key of loadStringSet(outboxExpandedGroupsStorageKey)) expandedOutboxGroups.add(key);
+      renderOutboxPreview();
+      return;
+    }
     if (event.key === outboxCollapsedGroupsStorageKey) {
       collapsedOutboxGroups.clear();
-      for (const key of loadCollapsedOutboxGroups()) collapsedOutboxGroups.add(key);
-      renderOutboxPreview();
+      for (const key of loadStringSet(outboxCollapsedGroupsStorageKey)) collapsedOutboxGroups.add(key);
       return;
     }
     if (event.key === docsPreviewOpenStorageKey) { renderDocsPreview(); return; }

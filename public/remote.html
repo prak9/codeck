@@ -15,6 +15,14 @@
   <script>
     try {
       const saved = localStorage.getItem('codeck-remote-theme');
+      const pairs = {
+        'pair-flexoki': ['flexoki-light', 'flexoki-dark'],
+        'pair-minimal': ['alabaster-light', 'vesper'],
+        'pair-oriental': ['zenbones-light', 'kanagawa-dragon'],
+        'pair-rose-pine': ['rose-pine-dawn', 'rose-pine-moon'],
+        'pair-melange': ['melange-light', 'melange-dark'],
+        'pair-classic': ['selenized-light', 'everforest-dark'],
+      };
       const colors = {
         dark: '#151517',
         light: '#ffffff',
@@ -23,11 +31,29 @@
         'catppuccin-frappe': '#303446',
         'catppuccin-macchiato': '#24273a',
         'catppuccin-mocha': '#1e1e2e',
+        'kanagawa-dragon': '#181616',
+        vesper: '#101010',
+        'flexoki-dark': '#100f0f',
+        'rose-pine-moon': '#232136',
+        'melange-dark': '#292522',
+        'everforest-dark': '#2d353b',
+        'alabaster-light': '#f7f7f7',
+        'flexoki-light': '#fffcf0',
+        'rose-pine-dawn': '#faf4ed',
+        'zenbones-light': '#f0edec',
+        'melange-light': '#f1f1f1',
+        'selenized-light': '#fbf3db',
       };
-      const theme = Object.prototype.hasOwnProperty.call(colors, saved) ? saved : 'dark';
-      document.documentElement.dataset.theme = theme;
-      document.querySelector('meta[name="theme-color"]').content = colors[theme];
-    } catch { document.documentElement.dataset.theme = 'dark'; }
+      const lightSet = { light: 1, 'catppuccin-latte': 1, 'alabaster-light': 1, 'flexoki-light': 1, 'rose-pine-dawn': 1, 'zenbones-light': 1, 'melange-light': 1, 'selenized-light': 1 };
+      const isDarkOs = typeof window.matchMedia === 'function' ? window.matchMedia('(prefers-color-scheme: dark)').matches : true;
+      const pref = (Object.prototype.hasOwnProperty.call(pairs, saved) || Object.prototype.hasOwnProperty.call(colors, saved)) ? saved : 'dark';
+      const resolved = pairs[pref] ? pairs[pref][isDarkOs ? 1 : 0] : pref;
+      document.documentElement.dataset.themePref = pref;
+      document.documentElement.dataset.theme = resolved;
+      document.documentElement.dataset.themeMode = lightSet[resolved] ? 'light' : 'dark';
+      if (resolved !== 'dark' && resolved !== 'light') document.documentElement.dataset.themePalette = 'custom';
+      document.querySelector('meta[name="theme-color"]').content = colors[resolved] || '#151517';
+    } catch { document.documentElement.dataset.theme = 'dark'; document.documentElement.dataset.themeMode = 'dark'; }
     try {
       if (localStorage.getItem('codeck-sidebar-hidden') === '1') document.documentElement.dataset.sidebar = 'hidden';
       if (localStorage.getItem('codeck-session-search-collapsed-v1') === '1') document.documentElement.dataset.sessionSearch = 'collapsed';
@@ -36,12 +62,12 @@
   </script>
   <link rel="stylesheet" href="/fonts/inter/wght.css">
   <link rel="stylesheet" href="/fonts/noto-sans-sc/wght.css">
-  <link rel="stylesheet" href="/remote.css?v=77">
+  <link rel="stylesheet" href="/remote.css?v=78">
   <link rel="stylesheet" href="/history-search.css?v=2">
   <link rel="stylesheet" href="/session-progress.css?v=2">
   <link rel="stylesheet" href="/workfiles.css?v=2">
   <link rel="stylesheet" href="/always-on-panel.css?v=2">
-  <link rel="stylesheet" href="/workstation.css?v=39">
+  <link rel="stylesheet" href="/workstation.css?v=40">
 </head>
 <body>
   <a class="skip-link" href="#transcript">跳到对话</a>
@@ -277,13 +303,37 @@
       <div class="sheet-head"><div><p class="eyebrow">SETTINGS</p><h2>设置</h2></div><button class="close-button" value="cancel" formnovalidate aria-label="关闭">×</button></div>
       <label for="settingsTheme">界面主题</label>
       <select id="settingsTheme" name="theme">
-        <option value="dark">深色</option>
-        <option value="gruvbox-material">Gruvbox Material · 暖棕复古</option>
-        <option value="catppuccin-frappe">Catppuccin Frappé · 柔雾灰蓝</option>
-        <option value="catppuccin-macchiato">Catppuccin Macchiato · 雅致深灰蓝</option>
-        <option value="catppuccin-mocha">Catppuccin Mocha · 深梅紫黑</option>
-        <option value="catppuccin-latte">Catppuccin Latte · 浅色奶油</option>
-        <option value="light">浅色（白底黑字）</option>
+        <optgroup label="日夜自动配对（跟随系统明暗）">
+          <option value="pair-flexoki">纸墨出版组 · Flexoki（日浅 / 夜深）</option>
+          <option value="pair-minimal">极简秩序组 · Alabaster / Vesper</option>
+          <option value="pair-oriental">东方沉静组 · Zenbones / Kanagawa Dragon</option>
+          <option value="pair-rose-pine">轻奢杂志组 · Rosé Pine Dawn / Moon</option>
+          <option value="pair-melange">暖调语义组 · Melange（日浅 / 夜深）</option>
+          <option value="pair-classic">经典重制组 · Selenized / Everforest</option>
+        </optgroup>
+        <optgroup label="精选深色">
+          <option value="dark">深色</option>
+          <option value="flexoki-dark">Flexoki Dark · 暖黑纸墨</option>
+          <option value="vesper">Vesper · 极简冷峻炭黑</option>
+          <option value="kanagawa-dragon">Kanagawa Dragon · 东方炭墨</option>
+          <option value="rose-pine-moon">Rosé Pine Moon · 暗梅紫轻奢</option>
+          <option value="melange-dark">Melange Dark · 深焙咖啡暖底</option>
+          <option value="everforest-dark">Everforest Dark · 护眼苔藓灰绿</option>
+          <option value="gruvbox-material">Gruvbox Material · 暖棕复古</option>
+          <option value="catppuccin-frappe">Catppuccin Frappé · 柔雾灰蓝</option>
+          <option value="catppuccin-macchiato">Catppuccin Macchiato · 雅致深灰蓝</option>
+          <option value="catppuccin-mocha">Catppuccin Mocha · 深梅紫黑</option>
+        </optgroup>
+        <optgroup label="精选浅色（字重自动补偿）">
+          <option value="flexoki-light">Flexoki Light · 暖白印刷纸</option>
+          <option value="alabaster-light">Alabaster Light · 雪花石膏极简</option>
+          <option value="zenbones-light">Zenbones Light · 包豪斯宣纸灰阶</option>
+          <option value="rose-pine-dawn">Rosé Pine Dawn · 暖米杂志感</option>
+          <option value="melange-light">Melange Light · 暖砂纸浅色</option>
+          <option value="selenized-light">Selenized Light · 温润羊皮纸</option>
+          <option value="catppuccin-latte">Catppuccin Latte · 浅色奶油</option>
+          <option value="light">浅色（白底黑字）</option>
+        </optgroup>
       </select>
       <p class="field-help">自动保存，只影响 Remote 界面。</p>
       <label for="settingsReplyFormat">回复显示</label>
@@ -337,6 +387,6 @@
     <p class="switch-help"><kbd>⌘K</kbd> / <kbd>Ctrl+K</kbd> 打开，输入过滤，<kbd>↑</kbd><kbd>↓</kbd> 选择，<kbd>Enter</kbd> 切换，<kbd>Esc</kbd> 关闭</p>
   </dialog>
 
-  <script type="module" src="/remote.js?v=263"></script>
+  <script type="module" src="/remote.js?v=264"></script>
 </body>
 </html>

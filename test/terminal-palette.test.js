@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { bindTerminalPalette } from '../public/terminal-palette.js';
+import { bindTerminalPalette, CURATED_THEMES, shiftOklabLightness } from '../public/terminal-palette.js';
 
 test('initial and live theme changes update only palette and contrast, preserving terminal state', () => {
   const root = { dataset: { terminalTheme: 'mac' } };
@@ -59,6 +59,25 @@ test('initial and live theme changes update only palette and contrast, preservin
   assert.equal(terminal.options.theme.background, '#1e1e2e');
   assert.equal(terminal.options.theme.blue, '#89b4fa');
   assert.equal(terminal.options.minimumContrastRatio, 1);
+  assert.equal(terminal.options.fontWeight, '400');
+
+  assert.equal(CURATED_THEMES.length, 12);
+  for (const spec of CURATED_THEMES) {
+    root.dataset.terminalTheme = spec.id; callback();
+    assert.equal(terminal.options.theme.background, spec.colors.bg, `${spec.id} bg`);
+    assert.equal(terminal.options.theme.foreground, spec.colors.fg, `${spec.id} fg`);
+    assert.equal(terminal.options.theme.cursor, spec.colors.cursor, `${spec.id} cursor`);
+    assert.equal(terminal.options.theme.selectionBackground, spec.colors.selection, `${spec.id} selection`);
+    assert.equal(terminal.options.theme.red, spec.colors.red, `${spec.id} red`);
+    assert.equal(terminal.options.theme.green, spec.colors.green, `${spec.id} green`);
+    assert.equal(terminal.options.minimumContrastRatio, spec.mode === 'light' ? 4.5 : 1, `${spec.id} contrast`);
+    assert.equal(terminal.options.fontWeight, spec.mode === 'light' ? '500' : '400', `${spec.id} optical weight`);
+    assert.notEqual(terminal.options.theme.brightRed, spec.colors.red, `${spec.id} Oklab brightRed derived`);
+  }
+  assert.notEqual(shiftOklabLightness('#d14d41', 0.09), '#d14d41');
+  assert.notEqual(shiftOklabLightness('#af3029', -0.09), '#af3029');
+
   root.dataset.terminalTheme = 'mac'; callback();
   assert.equal(terminal.options.theme.foreground, '#24292f');
+  assert.equal(terminal.options.fontWeight, '500');
 });
