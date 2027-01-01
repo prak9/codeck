@@ -42,20 +42,24 @@ import { endsTerminalHandoff, terminalComposerKeyAction, terminalDraftForHandoff
 import { hideSharedCodexBackgroundFooter } from './terminal-output.js?v=1';
 import {
   SESSION_FOLDER_EXPANSION_STORAGE_KEY,
+  SESSION_FOLDER_MINIMIZED_STORAGE_KEY,
   SESSION_FOLDER_PREFIXES_STORAGE_KEY,
   SESSION_VISIBILITY_STORAGE_KEY,
   groupSessionsByPrefix,
   loadExpandedSessionFolders,
   loadHiddenSessionPrefixes,
+  loadMinimizedSessionFolders,
   loadSessionFolderPrefixes,
   parseSessionPrefixInput,
   partitionSessionsByPrefix,
   saveExpandedSessionFolders,
   saveHiddenSessionPrefixes,
+  saveMinimizedSessionFolders,
   saveSessionFolderPrefixes,
   setSessionFolderExpanded,
+  setSessionFolderMinimized,
   sortSessionsStable,
-} from './session-visibility.js?v=5';
+} from './session-visibility.js?v=6';
 import {
   SIDEBAR_HIDDEN_STORAGE_KEY,
   applySidebarHidden,
@@ -142,6 +146,7 @@ const state = {
   hiddenSessionPrefixes: loadHiddenSessionPrefixes(localStorage),
   folderSessionPrefixes: loadSessionFolderPrefixes(localStorage),
   expandedSessionFolders: loadExpandedSessionFolders(localStorage),
+  minimizedSessionFolders: loadMinimizedSessionFolders(localStorage),
   sidebarHidden: loadSidebarHidden(localStorage),
   active: null,
   socket: null,
@@ -670,6 +675,10 @@ function applySessionVisibility(hiddenPrefixes, folderPrefixes) {
     localStorage,
     state.expandedSessionFolders.filter((prefix) => state.folderSessionPrefixes.includes(prefix)),
   );
+  state.minimizedSessionFolders = saveMinimizedSessionFolders(
+    localStorage,
+    state.minimizedSessionFolders.filter((prefix) => state.folderSessionPrefixes.includes(prefix)),
+  );
   renderSessions();
 }
 
@@ -679,6 +688,15 @@ function setSessionFolderOpen(prefix, open) {
     localStorage,
     setSessionFolderExpanded(state.expandedSessionFolders, prefix, open),
   );
+}
+
+function setSessionFolderMinimizedState(prefix, minimized) {
+  if (state.minimizedSessionFolders.includes(prefix) === minimized) return;
+  state.minimizedSessionFolders = saveMinimizedSessionFolders(
+    localStorage,
+    setSessionFolderMinimized(state.minimizedSessionFolders, prefix, minimized),
+  );
+  renderSessions({ force: true });
 }
 
 function sessionListEmpty(hiddenCount, botCount = 0) {
@@ -733,9 +751,20 @@ function sessionFolderHtml(entry, indexByName) {
         <svg class="session-folder-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 7.5h6l1.8 2H20.5v8.8a1.7 1.7 0 0 1-1.7 1.7H5.2a1.7 1.7 0 0 1-1.7-1.7V7.5Z"/></svg>
         <span class="session-folder-name" title="${escapeHtml(entry.prefix)}">${escapeHtml(entry.prefix)}</span>
         <span class="session-folder-count">${entry.items.length}</span>
+        <button type="button" class="session-folder-collapse" data-minimize-folder="${escapeHtml(entry.prefix)}" aria-label="收起 ${escapeHtml(entry.prefix)} 文件夹" title="收起 ${escapeHtml(entry.prefix)} 文件夹">−</button>
       </summary>
       <div class="session-folder-children">${entry.items.map((session) => sessionEntryHtml(session, indexByName.get(session.name))).join('')}</div>
     </details>`;
+}
+
+function minimizedSessionFoldersDockHtml(folders) {
+  if (!folders.length) return '';
+  const chips = folders.map((entry) => {
+    const containsActive = entry.items.some((session) => session.name === state.active);
+    const label = `展开 ${entry.prefix} 文件夹（${entry.items.length} 个会话）`;
+    return `<button type="button" class="session-folder-chip${containsActive ? ' contains-active' : ''}" data-restore-folder="${escapeHtml(entry.prefix)}" title="${escapeHtml(label)}" aria-label="${escapeHtml(label)}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.5 7.5h6l1.8 2H20.5v8.8a1.7 1.7 0 0 1-1.7 1.7H5.2a1.7 1.7 0 0 1-1.7-1.7V7.5Z"/></svg><span>${escapeHtml(entry.prefix)}</span><span class="session-folder-chip-count">${entry.items.length}</span></button>`;
+  }).join('');
+  return `<div class="session-folder-dock" aria-label="已收起的会话文件夹">${chips}</div>`;
 }
 
 
@@ -747,6 +776,31 @@ function bindSessionListDelegates(list) {
   if (sessionListDelegated) return;
   sessionListDelegated = true;
   list.addEventListener('click', (event) => {
+    const minimizeBtn = event.target.closest?.('[data-minimize-folder]');
+    if (minimizeBtn && list.contains(minimizeBtn)) {
+      event.preventDefault();
+      event.stopPropagation();
+      const prefix = minimizeBtn.dataset.minimizeFolder;
+      if (prefix) {
+        setSessionFolderMinimizedState(prefix, true);
+        [...list.querySelectorAll('[data-restore-folder]')]
+          .find((chip) => chip.dataset.restoreFolder === prefix)?.focus({ preventScroll: true });
+      }
+      return;
+    }
+    const restoreBtn = event.target.closest?.('[data-restore-folder]');
+    if (restoreBtn && list.contains(restoreBtn)) {
+      event.preventDefault();
+      event.stopPropagation();
+      const prefix = restoreBtn.dataset.restoreFolder;
+      if (prefix) {
+        setSessionFolderMinimizedState(prefix, false);
+        [...list.querySelectorAll('[data-session-folder]')]
+          .find((folder) => folder.dataset.sessionFolder === prefix)
+          ?.querySelector('.session-folder-summary')?.focus({ preventScroll: true });
+      }
+      return;
+    }
     const rename = event.target.closest?.('.rename-session');
     if (rename && list.contains(rename)) {
       event.preventDefault();
@@ -790,6 +844,7 @@ function renderSessions({ force = false } = {}) {
     canManage: state.canManage,
     extra: [
       $('#sessionSearch')?.value || '', state.overview, state.expandedSessionFolders.join(','),
+      state.minimizedSessionFolders.join(','),
       state.folderSessionPrefixes.join(','), state.hiddenSessionPrefixes.join(','), botKey,
     ].join('|'),
   });
@@ -798,6 +853,7 @@ function renderSessions({ force = false } = {}) {
   const scrollTop = list.scrollTop;
   const focusedSession = document.activeElement?.closest?.('[data-session]')?.dataset.session;
   const focusedFolder = document.activeElement?.closest?.('[data-session-folder]')?.dataset.sessionFolder;
+  const focusedFolderChip = document.activeElement?.closest?.('[data-restore-folder]')?.dataset.restoreFolder;
   const visible = sortSessionsStable(rawVisible);
   syncSessionVisibilityButton(hidden.length);
   if ($('#sessionVisibilityDialog').open) updateSessionVisibilitySummary();
@@ -814,9 +870,22 @@ function renderSessions({ force = false } = {}) {
     return;
   }
   const entries = query.trim() ? matches.map(item => ({ type: 'session', item })) : groupSessionsByPrefix(matches, state.folderSessionPrefixes);
-  list.innerHTML = entries.map((entry) => entry.type === 'folder'
-    ? sessionFolderHtml(entry, indexByName)
-    : sessionEntryHtml(entry.item, indexByName.has(entry.item.name) ? indexByName.get(entry.item.name) : -1)).join('');
+  const visibleFoldersHtml = [];
+  const minimizedFolders = [];
+  const looseSessionsHtml = [];
+  for (const entry of entries) {
+    if (entry.type === 'folder') {
+      if (state.minimizedSessionFolders.includes(entry.prefix)) minimizedFolders.push(entry);
+      else visibleFoldersHtml.push(sessionFolderHtml(entry, indexByName));
+    } else {
+      looseSessionsHtml.push(sessionEntryHtml(entry.item, indexByName.has(entry.item.name) ? indexByName.get(entry.item.name) : -1));
+    }
+  }
+  list.innerHTML = [
+    ...visibleFoldersHtml,
+    minimizedSessionFoldersDockHtml(minimizedFolders),
+    ...looseSessionsHtml,
+  ].join('');
   bindSessionListDelegates(list);
   if (focusedSession) {
     [...list.querySelectorAll('[data-session]')].find((row) => row.dataset.session === focusedSession)?.focus({ preventScroll: true });
@@ -824,6 +893,9 @@ function renderSessions({ force = false } = {}) {
     [...list.querySelectorAll('[data-session-folder]')]
       .find((folder) => folder.dataset.sessionFolder === focusedFolder)
       ?.querySelector('.session-folder-summary')?.focus({ preventScroll: true });
+  } else if (focusedFolderChip) {
+    [...list.querySelectorAll('[data-restore-folder]')]
+      .find((chip) => chip.dataset.restoreFolder === focusedFolderChip)?.focus({ preventScroll: true });
   }
   list.scrollTop = scrollTop;
 }
@@ -2534,11 +2606,13 @@ window.addEventListener('storage', (event) => {
     SESSION_VISIBILITY_STORAGE_KEY,
     SESSION_FOLDER_PREFIXES_STORAGE_KEY,
     SESSION_FOLDER_EXPANSION_STORAGE_KEY,
+    SESSION_FOLDER_MINIMIZED_STORAGE_KEY,
   ]);
   if (event.key !== null && !displayKeys.has(event.key)) return;
   state.hiddenSessionPrefixes = loadHiddenSessionPrefixes(localStorage);
   state.folderSessionPrefixes = loadSessionFolderPrefixes(localStorage);
   state.expandedSessionFolders = loadExpandedSessionFolders(localStorage);
+  state.minimizedSessionFolders = loadMinimizedSessionFolders(localStorage);
   renderSessions();
   if ($('#sessionVisibilityDialog').open) {
     $('#folderSessionPrefixesInput').value = state.folderSessionPrefixes.join('\n');

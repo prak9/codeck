@@ -1,6 +1,7 @@
 export const SESSION_VISIBILITY_STORAGE_KEY = 'codeck-hidden-session-prefixes-v1';
 export const SESSION_FOLDER_PREFIXES_STORAGE_KEY = 'codeck-session-folder-prefixes-v1';
 export const SESSION_FOLDER_EXPANSION_STORAGE_KEY = 'codeck-expanded-session-folders-v1';
+export const SESSION_FOLDER_MINIMIZED_STORAGE_KEY = 'codeck-minimized-session-folders-v1';
 
 const MAX_PREFIX_RULES = 100;
 
@@ -202,6 +203,10 @@ export function setSessionFolderExpanded(expandedPrefixes, prefix, expanded) {
   return normalized;
 }
 
+export function setSessionFolderMinimized(minimizedPrefixes, prefix, minimized) {
+  return setSessionFolderExpanded(minimizedPrefixes, prefix, minimized);
+}
+
 function loadSessionPrefixes(storage, key) {
   try {
     const raw = storage?.getItem(key);
@@ -246,4 +251,12 @@ export function loadExpandedSessionFolders(storage) {
 
 export function saveExpandedSessionFolders(storage, prefixes) {
   return saveSessionPrefixes(storage, SESSION_FOLDER_EXPANSION_STORAGE_KEY, prefixes);
+}
+
+export function loadMinimizedSessionFolders(storage) {
+  return loadSessionPrefixes(storage, SESSION_FOLDER_MINIMIZED_STORAGE_KEY);
+}
+
+export function saveMinimizedSessionFolders(storage, prefixes) {
+  return saveSessionPrefixes(storage, SESSION_FOLDER_MINIMIZED_STORAGE_KEY, prefixes);
 }
