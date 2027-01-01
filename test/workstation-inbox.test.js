@@ -447,7 +447,14 @@ test('both terminal and remote views wire Inbox navigation and owner-only defaul
     assert.match(html, /id="inboxCountBadge"[^>]*hidden/, `${name} includes inbox count badge`);
     assert.match(html, /id="stationInboxBadge"[^>]*hidden/, `${name} includes workstation summary badge`);
   }
-  const { sortWorkstationBots, buildInboxPreviewItems, buildOutboxPreviewItems, buildSandboxedPageSrcdoc } = await import('../public/workstation.js');
+  const {
+    sortWorkstationBots,
+    buildInboxPreviewItems,
+    buildOutboxPreviewItems,
+    buildSandboxedPageSrcdoc,
+    groupOutboxPreviewItems,
+    filterQuickSwitchWorkstationItems,
+  } = await import('../public/workstation.js');
   const { inboxItemKey } = await import('../public/inbox-format.js');
   const inboxSample = {
     counts: { todos: 7 },
@@ -455,10 +462,10 @@ test('both terminal and remote views wire Inbox navigation and owner-only defaul
       interactions: [{ key: 'k-1', title: '需要确认参数', target: { session: 'quant-exp' } }, { key: 'k-2', text: '检查回测指标', target: { session: 'alpha' } }],
       approvals: [{ id: 'ap-1', title: '执行发布命令', sessionName: 'codeck' }],
       proposals: [
-        { id: 'p1', title: '[TOP 1] 2027-01-01 · Intel 公告', source: 'invest_monitor', createdAt: 1700000000000 },
-        { id: 'p2', title: '[HARD_BLOCKER] 回归异常', source: 'quant_researcher', createdAt: 1700000001000 },
+        { id: 'p1', title: '[TOP 1] 2027-01-01 · Intel 公告', source: 'invest_monitor', dispatchMode: 'none', createdAt: 1700000000000 },
+        { id: 'p2', title: '[HARD_BLOCKER] 回归异常', source: 'quant_researcher', dispatchMode: 'project', createdAt: 1700000001000 },
       ],
-      nightlyReviews: [{ id: 'n1', date: '2027-01-01', title: '夜间复盘：重复交代' }, { id: 'n2', date: '2027-01-01', title: '夜间复盘：纠偏' }],
+      nightlyReviews: [{ id: 'n1', date: '2027-01-01', title: '夜间复盘：重复交代' }, { id: 'n2', date: '2027-01-01', title: '夜间复盘：纠偏', botId: 'b1', soulDiff: '+rule' }],
     },
   };
   const inboxPreview = buildInboxPreviewItems(inboxSample, 4);
@@ -466,20 +473,54 @@ test('both terminal and remote views wire Inbox navigation and owner-only defaul
   assert.equal(inboxPreview.remaining, 3);
   assert.equal(inboxPreview.items[0].kind, 'interaction');
   assert.equal(inboxPreview.items[0].itemKey, inboxItemKey('interaction', inboxSample.todos.interactions[0]));
+  assert.equal(inboxPreview.items[0].quickAction.canAccept, false);
+  assert.equal(inboxPreview.items[0].quickAction.canDismiss, false);
   assert.equal(inboxPreview.items[0].tone, 'danger');
   assert.equal(inboxPreview.items[1].title, '检查回测指标');
   assert.equal(inboxPreview.items[2].kind, 'approval');
   assert.equal(inboxPreview.items[2].itemKey, 'approval:ap-1');
+  assert.equal(inboxPreview.items[2].quickAction.canDismiss, false);
   assert.equal(inboxPreview.items[3].tone, 'danger');
   assert.equal(inboxPreview.items[3].itemKey, 'proposal:p2');
+  assert.equal(inboxPreview.items[3].quickAction.canAccept, false);
+  assert.equal(inboxPreview.items[3].quickAction.canDismiss, true);
   const inboxAll = buildInboxPreviewItems(inboxSample);
   assert.equal(inboxAll.items.length, 7);
   assert.equal(inboxAll.remaining, 0);
+  assert.equal(inboxAll.items[4].quickAction.canAccept, true);
   assert.equal(inboxAll.items[5].itemKey, 'nightly:2027-01-01:n1');
-  const fullDoc = buildSandboxedPageSrcdoc('<!doctype html><html><head><title>R</title></head><body>ok</body></html>');
-  assert.match(fullDoc, /^<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="[^"]*connect-src 'none'[^"]*"><title>R<\/title>/);
+  assert.equal(inboxAll.items[5].quickAction.canDismiss, true);
+  assert.equal(inboxAll.items[6].quickAction.canDismiss, false);
+  const fullDoc = buildSandboxedPageSrcdoc('<!doctype html><html><head><title>R</title></head><body>ok</body></html>', { theme: 'dark', leftAlign: true, enablePicker: true });
+  assert.match(fullDoc, /^<!doctype html><html data-codeck-embed="1" data-theme="dark"><head><meta http-equiv="Content-Security-Policy" content="[^"]*connect-src 'none'[^"]*"><title>R<\/title>/);
+  assert.match(fullDoc, /id="codeck-embed-style"/);
+  assert.match(fullDoc, /margin-left:0 !important/);
+  assert.match(fullDoc, /codeck:quote/);
   const fragDoc = buildSandboxedPageSrcdoc('<div><script>const s = "<head>";</script>hi</div>');
-  assert.match(fragDoc, /^<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="[^"]*connect-src 'none'[^"]*"><\/head><body><div>/);
+  assert.match(fragDoc, /^<!doctype html><html data-codeck-embed="1" data-theme="dark"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="[^"]*connect-src 'none'[^"]*">/);
+  const nowMs = Date.parse('2027-01-01T12:00:00+08:00');
+  const timeGrouped = groupOutboxPreviewItems([
+    { id: '1', updatedAtMs: Date.parse('2027-01-01T10:00:00+08:00') },
+    { id: '2', updatedAtMs: Date.parse('2026-12-29T10:00:00+08:00') },
+    { id: '3', updatedAtMs: Date.parse('2026-12-28T10:00:00+08:00') },
+    { id: '4', updatedAtMs: Date.parse('2026-12-01T10:00:00+08:00') },
+  ], nowMs);
+  assert.deepEqual(timeGrouped.map(g => g.label), ['今天', '本周', '更早']);
+  const folderGrouped = groupOutboxPreviewItems([
+    { id: '1', folder: '日报', updatedAtMs: nowMs },
+    { id: '2', folder: '日报', updatedAtMs: nowMs - 1000 },
+    { id: '3', folder: '评审', updatedAtMs: nowMs - 2000 },
+    { id: '4', folder: '', updatedAtMs: nowMs - 3000 },
+  ], nowMs);
+  assert.deepEqual(folderGrouped.map(g => g.label), ['日报', '评审', '未归档']);
+  const qsSample = [
+    { kind: 'inbox', badge: 'Inbox', title: '升级基准', subtitle: '待处理', searchText: 'inbox 升级基准' },
+    { kind: 'outbox', badge: 'Outbox', title: '期货日报', subtitle: '日报', searchText: 'outbox 期货日报' },
+    { kind: 'docs', badge: 'Docs', title: 'codeck', subtitle: '/data/code/codeck', searchText: 'docs codeck' },
+  ];
+  assert.deepEqual(filterQuickSwitchWorkstationItems(qsSample, 'out: 期货').map(x => x.title), ['期货日报']);
+  assert.deepEqual(filterQuickSwitchWorkstationItems(qsSample, 'in:').map(x => x.title), ['升级基准']);
+  assert.deepEqual(filterQuickSwitchWorkstationItems(qsSample, 'doc: codeck').map(x => x.title), ['codeck']);
   const outboxPages = [
     { id: 'old', title: 'Old Page', updatedAt: '2026-12-20T00:00:00.000Z' },
     { id: 'new', title: 'Joe 期货日报', folder: '期货日报', updatedAt: '2026-12-31T10:00:00.000Z' },

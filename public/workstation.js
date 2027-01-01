@@ -103,19 +103,71 @@ function compactPreviewDate(isoOrMs) {
 
 const PAGE_SRCDOC_META_CSP = '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\'; style-src \'unsafe-inline\'; img-src data: blob: https:; font-src data:; media-src data: blob:; connect-src \'none\'; frame-src \'none\'; form-action \'none\'; base-uri \'none\'">';
 
-export function buildSandboxedPageSrcdoc(html) {
+const PAGE_EMBED_STYLE = `<style id="codeck-embed-style">
+html[data-codeck-embed="1"][data-theme="dark"]{color-scheme:dark;}
+@media (min-width:900px){
+  html[data-codeck-embed="1"] main,
+  html[data-codeck-embed="1"] .container,
+  html[data-codeck-embed="1"] .page,
+  html[data-codeck-embed="1"] .wrap{margin-left:0 !important;margin-right:auto !important;}
+  html[data-codeck-embed="1"] main{width:auto !important;max-width:min(1360px,100%) !important;padding-inline:clamp(24px,3vw,44px) !important;}
+}
+html[data-codeck-annotating="1"] :is(p,li,h1,h2,h3,h4,blockquote,pre,td):hover{outline:1.5px dashed rgba(255,107,53,.55);outline-offset:2px;border-radius:4px;}
+</style>`;
+
+const PAGE_EMBED_PICKER_SCRIPT = `<script>(function(){var a=false;function ps(){return Array.prototype.slice.call(document.querySelectorAll('p,li,h1,h2,h3,h4,blockquote,pre,td'));}window.addEventListener('message',function(e){if(e.source!==window.parent||!e.data||e.data.type!=='codeck:annotate')return;a=e.data.enabled===true;document.documentElement.dataset.codeckAnnotating=a?'1':'0';if(document.body)document.body.style.cursor=a?'text':'';});document.addEventListener('click',function(e){if(!a)return;var el=e.target&&e.target.closest?e.target.closest('p,li,h1,h2,h3,h4,blockquote,pre,td'):null;if(!el)return;var sel=window.getSelection?String(window.getSelection()).trim():'';var text=(sel||el.textContent||'').trim().slice(0,8000);if(!text)return;window.parent.postMessage({type:'codeck:quote',quote:text,paragraph:ps().indexOf(el)},'*');});})();</script>`;
+
+function injectEmbedHtmlAttrs(doc, { theme = 'dark', leftAlign = true } = {}) {
+  const attrs = [];
+  if (leftAlign) attrs.push('data-codeck-embed="1"');
+  return doc.replace(/<html(\s[^>]*)?>/i, (match, existing = '') => {
+    let extra = '';
+    for (const attr of attrs) {
+      if (!existing.includes('data-codeck-embed')) extra += ` ${attr}`;
+    }
+    if (theme === 'dark' && !/\bdata-theme\s*=/i.test(existing)) {
+      extra += ' data-theme="dark"';
+    }
+    return `<html${existing}${extra}>`;
+  });
+}
+
+export function buildSandboxedPageSrcdoc(html, { theme = 'dark', leftAlign = true, enablePicker = false } = {}) {
   const source = String(html || '');
   const trimmed = source.trimStart();
+  let doc;
   const headMatch = /^((?:<!doctype[^>]*>\s*)?(?:<html(?:\s[^>]*)?>\s*)?<head(?:\s[^>]*)?>)/i.exec(trimmed);
   if (headMatch) {
-    return `${headMatch[1]}${PAGE_SRCDOC_META_CSP}${trimmed.slice(headMatch[1].length)}`;
+    doc = `${headMatch[1]}${PAGE_SRCDOC_META_CSP}${trimmed.slice(headMatch[1].length)}`;
+  } else {
+    const htmlMatch = /^((?:<!doctype[^>]*>\s*)?<html(?:\s[^>]*)?>)/i.exec(trimmed);
+    if (htmlMatch) {
+      doc = `${htmlMatch[1]}<head><meta charset="utf-8">${PAGE_SRCDOC_META_CSP}</head>${trimmed.slice(htmlMatch[1].length)}`;
+    } else {
+      doc = `<!doctype html><html><head><meta charset="utf-8">${PAGE_SRCDOC_META_CSP}</head><body>${source}</body></html>`;
+    }
   }
-  const htmlMatch = /^((?:<!doctype[^>]*>\s*)?<html(?:\s[^>]*)?>)/i.exec(trimmed);
-  if (htmlMatch) {
-    return `${htmlMatch[1]}<head><meta charset="utf-8">${PAGE_SRCDOC_META_CSP}</head>${trimmed.slice(htmlMatch[1].length)}`;
+  doc = injectEmbedHtmlAttrs(doc, { theme, leftAlign });
+  if (leftAlign || theme === 'dark') {
+    const closeHead = /<\/head>/i.exec(doc);
+    if (closeHead) {
+      doc = `${doc.slice(0, closeHead.index)}${PAGE_EMBED_STYLE}${doc.slice(closeHead.index)}`;
+    } else {
+      doc = doc.replace(/(<meta http-equiv="Content-Security-Policy"[^>]*>)/i, `$1${PAGE_EMBED_STYLE}`);
+    }
   }
-  return `<!doctype html><html><head><meta charset="utf-8">${PAGE_SRCDOC_META_CSP}</head><body>${source}</body></html>`;
+  if (enablePicker) {
+    const closeBody = /<\/body>/i.exec(doc);
+    if (closeBody) {
+      doc = `${doc.slice(0, closeBody.index)}${PAGE_EMBED_PICKER_SCRIPT}${doc.slice(closeBody.index)}`;
+    } else {
+      doc += PAGE_EMBED_PICKER_SCRIPT;
+    }
+  }
+  return doc;
 }
+
+const SIGNAL_PROPOSAL_SOURCES = new Set(['daily_report', 'invest_monitor', 'session_signal', 'quant_researcher', 'quant_weekly_reflection']);
 
 export function buildInboxPreviewItems(inboxData, limit = Infinity) {
   const todos = inboxData?.todos || {};
@@ -135,6 +187,7 @@ export function buildInboxPreviewItems(inboxData, limit = Infinity) {
       title: trimCleanTitle(raw, 42),
       meta: session || '待回答',
       fullTitle: `${session ? `[${session}] ` : ''}${raw}`,
+      quickAction: { canAccept: false, canDismiss: false },
     });
   }
   for (const item of approvals) {
@@ -147,6 +200,7 @@ export function buildInboxPreviewItems(inboxData, limit = Infinity) {
       title: trimCleanTitle(raw, 42),
       meta: session || '待审批',
       fullTitle: `${session ? `[${session}] ` : ''}${raw}`,
+      quickAction: { canAccept: false, canDismiss: false },
     });
   }
   const sortedProposals = proposals.map(proposal => ({
@@ -161,6 +215,9 @@ export function buildInboxPreviewItems(inboxData, limit = Infinity) {
       : display.cardTone === 'warn' ? 'warn'
         : display.cardTone === 'accent' ? 'accent'
           : 'neutral';
+    const isDispatching = proposal?.status === 'dispatching';
+    const isNoDispatch = !proposal?.dispatchMode || proposal.dispatchMode === 'none';
+    const isSignal = SIGNAL_PROPOSAL_SOURCES.has(proposal?.source);
     items.push({
       itemKey: inboxItemKey('proposal', proposal),
       kind: 'proposal',
@@ -168,6 +225,12 @@ export function buildInboxPreviewItems(inboxData, limit = Infinity) {
       title: trimCleanTitle(display.title || proposal?.title || '未命名消息', 42),
       meta: compactPreviewDate(proposal?.createdAt) || display.sourceLabel || '',
       fullTitle: [display.sourceLabel, display.title || proposal?.title].filter(Boolean).join(' · '),
+      quickAction: {
+        canAccept: !isDispatching && isNoDispatch,
+        canDismiss: !isDispatching,
+        acceptLabel: isSignal ? '标为已读' : (proposal?.kind === 'finding' ? '知道了' : '批准'),
+        proposalId: String(proposal?.id || ''),
+      },
     });
   }
   for (const review of nightlyReviews) {
@@ -179,6 +242,12 @@ export function buildInboxPreviewItems(inboxData, limit = Infinity) {
       title: trimCleanTitle(display.title || review?.title || '夜间复盘', 42),
       meta: '复盘',
       fullTitle: display.title || review?.title || '夜间复盘',
+      quickAction: {
+        canAccept: false,
+        canDismiss: !display.hasSoulDiff && Boolean(review?.date && review?.id),
+        nightlyDate: String(review?.date || ''),
+        nightlyId: String(review?.id || ''),
+      },
     });
   }
   const cap = Number.isFinite(limit) ? Math.max(0, limit) : items.length;
@@ -199,19 +268,90 @@ export function buildOutboxPreviewItems(pages, limit = Infinity) {
   });
   const total = list.length;
   const cap = Number.isFinite(limit) ? Math.max(0, limit) : total;
-  const visible = list.slice(0, cap).map(page => ({
-    id: String(page?.id || ''),
-    title: trimCleanTitle(page?.title || page?.id || '未命名页面', 42),
-    fullTitle: [page?.folder, page?.title || page?.id].filter(Boolean).join(' · '),
-    folder: page?.folder || '',
-    url: '/pages/' + encodeURIComponent(String(page?.id || '')),
-    meta: compactPreviewDate(page?.updatedAt || page?.createdAt),
-  }));
+  const visible = list.slice(0, cap).map(page => {
+    const ts = Date.parse(page?.updatedAt || page?.createdAt || '') || 0;
+    return {
+      id: String(page?.id || ''),
+      title: trimCleanTitle(page?.title || page?.id || '未命名页面', 42),
+      fullTitle: [page?.folder, page?.title || page?.id].filter(Boolean).join(' · '),
+      folder: page?.folder || '',
+      url: '/pages/' + encodeURIComponent(String(page?.id || '')),
+      meta: compactPreviewDate(page?.updatedAt || page?.createdAt),
+      updatedAtMs: ts,
+    };
+  });
   return {
     items: visible,
     total,
     remaining: Math.max(0, total - visible.length),
   };
+}
+
+export function groupOutboxPreviewItems(items, nowMs = Date.now()) {
+  const list = Array.isArray(items) ? items : [];
+  if (list.length < 4) return [{ label: '', items: list }];
+  const hasFolders = list.some(item => Boolean(item?.folder));
+  if (hasFolders) {
+    const byFolder = new Map();
+    const ungrouped = [];
+    for (const item of list) {
+      if (item.folder) {
+        if (!byFolder.has(item.folder)) byFolder.set(item.folder, []);
+        byFolder.get(item.folder).push(item);
+      } else {
+        ungrouped.push(item);
+      }
+    }
+    const groups = [...byFolder.entries()].map(([label, entries]) => ({ label, items: entries }));
+    if (ungrouped.length) groups.push({ label: '未归档', items: ungrouped });
+    return groups.length > 1 ? groups : [{ label: '', items: list }];
+  }
+  const now = new Date(nowMs);
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const weekCutoff = startOfToday - 6 * 86_400_000;
+  const today = [], week = [], earlier = [];
+  for (const item of list) {
+    const ts = Number(item?.updatedAtMs) || 0;
+    if (ts >= startOfToday) today.push(item);
+    else if (ts >= weekCutoff) week.push(item);
+    else earlier.push(item);
+  }
+  const groups = [
+    today.length ? { label: '今天', items: today } : null,
+    week.length ? { label: '本周', items: week } : null,
+    earlier.length ? { label: '更早', items: earlier } : null,
+  ].filter(Boolean);
+  return groups.length > 1 ? groups : [{ label: '', items: list }];
+}
+
+export function filterQuickSwitchWorkstationItems(items, query = '') {
+  const list = Array.isArray(items) ? items : [];
+  const raw = String(query || '').trim().toLowerCase();
+  let kindFilter = '';
+  let text = raw;
+  const prefix = /^(in|inbox|out|outbox|doc|docs)\s*[:：]\s*(.*)$/i.exec(raw);
+  if (prefix) {
+    const tag = prefix[1].toLowerCase();
+    kindFilter = tag.startsWith('in') ? 'inbox' : (tag.startsWith('out') ? 'outbox' : 'docs');
+    text = prefix[2].trim();
+  }
+  const terms = text ? text.split(/\s+/).filter(Boolean) : [];
+  const matched = list.filter(item => {
+    if (kindFilter && item.kind !== kindFilter) return false;
+    if (!terms.length) return true;
+    const hay = String(item.searchText || `${item.badge || ''} ${item.title || ''} ${item.subtitle || ''}`).toLowerCase();
+    return terms.every(term => hay.includes(term));
+  });
+  if (raw) return matched;
+  const caps = { inbox: 5, outbox: 5, docs: 4 };
+  const seen = { inbox: 0, outbox: 0, docs: 0 };
+  return matched.filter(item => {
+    const k = item.kind;
+    if (!(k in caps)) return true;
+    if (seen[k] >= caps[k]) return false;
+    seen[k] += 1;
+    return true;
+  });
 }
 
 export function liveBotSessionNames(bots, liveSessions = []) {
@@ -246,10 +386,61 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
     if (toggleBtn) { toggleBtn.click(); return; }
     openDrawer?.();
   });
-  let tasks = [], bots = [], inboxPreviewData = null, outboxPreviewPages = null, authenticated = '', timer, generation = 0, lastBotLiveSignature = '', lastBotSessionsKey = '', lastCollapsedSignature = '';
-  let route = null, opener = null, revision = 0, inflight, loaded = false, pendingRead = 0, cleanupCurrentView = null, activeInboxHandle = null;
+  let tasks = [], bots = [], inboxPreviewData = null, outboxPreviewPages = null, docsBlackboards = [], sidebarSearchQuery = '', authenticated = '', timer, generation = 0, lastBotLiveSignature = '', lastBotSessionsKey = '', lastCollapsedSignature = '';
+  let route = null, opener = null, revision = 0, inflight, loaded = false, pendingRead = 0, cleanupCurrentView = null, activeInboxHandle = null, activePageHandle = null;
+  const pageDetailCache = new Map();
+  const MAX_PAGE_CACHE = 30;
+  function cachePageDetail(page) {
+    if (!page?.id) return;
+    pageDetailCache.delete(page.id);
+    pageDetailCache.set(page.id, page);
+    while (pageDetailCache.size > MAX_PAGE_CACHE) {
+      const oldest = pageDetailCache.keys().next().value;
+      pageDetailCache.delete(oldest);
+    }
+  }
+  function currentHostTheme() {
+    const ds = document.documentElement.dataset;
+    if (ds.theme === 'light' || ds.terminalTheme === 'mac') return 'light';
+    return 'dark';
+  }
+  let sidebarToastNode = null, sidebarToastTimer = null;
+  function showSidebarToast(message, { undoLabel = '', onUndo = null, isError = false } = {}) {
+    if (!sidebarToastNode) {
+      sidebarToastNode = el('div', null, 'ws-sidebar-toast');
+      sidebarToastNode.setAttribute('role', 'status');
+      sidebarToastNode.hidden = true;
+      document.body.append(sidebarToastNode);
+    }
+    clearTimeout(sidebarToastTimer);
+    sidebarToastNode.replaceChildren();
+    if (!message) { sidebarToastNode.hidden = true; return; }
+    sidebarToastNode.className = `ws-sidebar-toast${isError ? ' is-error' : ''}`;
+    sidebarToastNode.append(el('span', message));
+    if (undoLabel && typeof onUndo === 'function') {
+      const undoBtn = el('button', undoLabel, 'ws-sidebar-toast-undo');
+      undoBtn.type = 'button';
+      undoBtn.onclick = async () => {
+        if (undoBtn.disabled) return;
+        undoBtn.disabled = true;
+        clearTimeout(sidebarToastTimer);
+        try {
+          await onUndo();
+          showSidebarToast(`已撤回`, {});
+        } catch (err) {
+          showSidebarToast(err?.message || '撤回失败', { isError: true });
+        }
+      };
+      sidebarToastNode.append(undoBtn);
+    }
+    sidebarToastNode.hidden = false;
+    sidebarToastTimer = setTimeout(() => {
+      if (sidebarToastNode) sidebarToastNode.hidden = true;
+    }, 6000);
+  }
   function disposeCurrentView() {
     activeInboxHandle = null;
+    activePageHandle = null;
     const fn = cleanupCurrentView;
     cleanupCurrentView = null;
     if (typeof fn === 'function') {
@@ -440,10 +631,94 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
       else localStorage.removeItem(storageKey);
     } catch {}
   }
+  function openInboxItemDirect(itemKey, title, trigger = null) {
+    if (route?.view === 'inbox-item' && route.itemKey === itemKey) {
+      closeDrawer?.();
+      return;
+    }
+    if (route?.view === 'inbox-item' && activeInboxHandle?.focusItem) {
+      route = { view: 'inbox-item', itemKey, title: title || 'Inbox' };
+      if (history.state?.stationKey === pageKey) {
+        history.replaceState({ ...history.state, stationRoute: route }, '');
+      }
+      activeInboxHandle.focusItem(itemKey);
+      syncNavigation();
+      closeDrawer?.();
+      return;
+    }
+    const replace = route?.view === 'inbox-item' || route?.view === 'page-item';
+    navigate({ view: 'inbox-item', itemKey, title: title || 'Inbox' }, trigger, replace);
+  }
+  function openPageItemDirect(pageId, title, trigger = null) {
+    if (route?.view === 'page-item' && route.id === pageId) {
+      closeDrawer?.();
+      return;
+    }
+    if (route?.view === 'page-item' && activePageHandle?.openPage) {
+      route = { view: 'page-item', id: pageId, title: title || pageId };
+      if (history.state?.stationKey === pageKey) {
+        history.replaceState({ ...history.state, stationRoute: route }, '');
+      }
+      activePageHandle.openPage(pageId, title);
+      syncNavigation();
+      closeDrawer?.();
+      return;
+    }
+    const replace = route?.view === 'inbox-item' || route?.view === 'page-item';
+    navigate({ view: 'page-item', id: pageId, title: title || pageId }, trigger, replace);
+  }
+  async function runSidebarQuickTriage(item, mode, triggerBtn) {
+    const qa = item?.quickAction;
+    if (!qa) return;
+    if (triggerBtn) triggerBtn.disabled = true;
+    try {
+      if (item.kind === 'proposal' && qa.proposalId) {
+        const endpoint = mode === 'accept'
+          ? `/api/workstation/proposals/${encodeURIComponent(qa.proposalId)}/accept`
+          : `/api/workstation/proposals/${encodeURIComponent(qa.proposalId)}/dismiss`;
+        await request(endpoint, 'POST', {});
+        await refreshInboxCounts();
+        if (route?.view === 'inbox-item' && activeInboxHandle?.refresh) {
+          void activeInboxHandle.refresh().catch(() => {});
+        }
+        showSidebarToast(`${mode === 'accept' ? '已处理' : '已忽略'}「${item.title}」`, {
+          undoLabel: '撤回',
+          onUndo: async () => {
+            await request(`/api/workstation/proposals/${encodeURIComponent(qa.proposalId)}/reopen`, 'POST', {});
+            await refreshInboxCounts();
+            if (route?.view === 'inbox-item' && activeInboxHandle?.refresh) {
+              void activeInboxHandle.refresh().catch(() => {});
+            }
+          },
+        });
+      } else if (item.kind === 'nightly' && mode === 'dismiss' && qa.nightlyDate && qa.nightlyId) {
+        await request(`/api/nightly-reviews/${encodeURIComponent(qa.nightlyDate)}/decisions`, 'POST', {
+          id: qa.nightlyId,
+          status: 'rejected',
+        });
+        await refreshInboxCounts();
+        if (route?.view === 'inbox-item' && activeInboxHandle?.refresh) {
+          void activeInboxHandle.refresh().catch(() => {});
+        }
+        showSidebarToast(`已忽略复盘「${item.title}」`);
+      }
+    } catch (err) {
+      showSidebarToast(err?.message || '操作失败', { isError: true });
+      if (triggerBtn) triggerBtn.disabled = false;
+    }
+  }
+  function matchesSidebarSearch(item) {
+    if (!sidebarSearchQuery) return true;
+    const hay = `${item.title || ''} ${item.fullTitle || ''} ${item.folder || ''} ${item.meta || ''}`.toLowerCase();
+    return hay.includes(sidebarSearchQuery);
+  }
   function renderInboxPreview() {
     if (!inboxPreviewList || !inboxPreviewToggle) return;
     const activeOwner = Boolean(authenticated && !legacy && !collapsedNavItems.has('inbox'));
-    const open = activeOwner && isPreviewOpen(inboxPreviewOpenStorageKey);
+    const allBuilt = buildInboxPreviewItems(inboxPreviewData);
+    const searching = Boolean(sidebarSearchQuery);
+    const items = searching ? allBuilt.items.filter(matchesSidebarSearch) : allBuilt.items;
+    const open = activeOwner && (isPreviewOpen(inboxPreviewOpenStorageKey) || (searching && items.length > 0));
     inboxPreviewToggle.setAttribute('aria-expanded', String(open));
     const toggleLabel = open ? '收起 Inbox 预览' : '展开 Inbox 预览';
     inboxPreviewToggle.setAttribute('aria-label', toggleLabel);
@@ -453,12 +728,15 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
       inboxPreviewList.replaceChildren();
       return;
     }
-    const { items, total, remaining } = buildInboxPreviewItems(inboxPreviewData);
+    const { total, remaining } = allBuilt;
     const nodes = [];
     if (!items.length) {
-      nodes.push(el('p', inboxPreviewData ? '暂无待处理' : '正在读取…', 'station-preview-empty'));
+      nodes.push(el('p', searching ? '没有匹配的待处理' : (inboxPreviewData ? '暂无待处理' : '正在读取…'), 'station-preview-empty'));
     } else {
       for (const item of items) {
+        const qa = item.quickAction || {};
+        const hasQuick = Boolean(qa.canAccept || qa.canDismiss);
+        const wrap = el('div', null, `station-preview-item${hasQuick ? ' has-quick' : ''}`);
         const row = el('button', null, 'station-preview-row');
         row.type = 'button';
         row.dataset.inboxItemKey = item.itemKey;
@@ -470,27 +748,39 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
         dot.setAttribute('aria-hidden', 'true');
         row.append(dot, el('span', item.title, 'station-preview-title'));
         if (item.meta) row.append(el('span', item.meta, 'station-preview-meta'));
-        row.onclick = () => {
-          if (route?.view === 'inbox-item' && route.itemKey === item.itemKey) {
-            closeDrawer?.();
-            return;
+        row.onclick = () => openInboxItemDirect(item.itemKey, item.title, row);
+        wrap.append(row);
+        if (hasQuick) {
+          const quick = el('div', null, 'station-preview-quick');
+          if (qa.canAccept) {
+            const okBtn = el('button', '✓', 'station-preview-quick-btn is-accept');
+            okBtn.type = 'button';
+            okBtn.title = qa.acceptLabel || '批准 / 标为已读';
+            okBtn.setAttribute('aria-label', `${qa.acceptLabel || '批准'} ${item.title}`);
+            okBtn.dataset.quickAccept = item.itemKey;
+            okBtn.onclick = (event) => {
+              event.stopPropagation();
+              void runSidebarQuickTriage(item, 'accept', okBtn);
+            };
+            quick.append(okBtn);
           }
-          if (route?.view === 'inbox-item' && activeInboxHandle?.focusItem) {
-            route = { view: 'inbox-item', itemKey: item.itemKey, title: item.title };
-            if (history.state?.stationKey === pageKey) {
-              history.replaceState({ ...history.state, stationRoute: route }, '');
-            }
-            activeInboxHandle.focusItem(item.itemKey);
-            syncNavigation();
-            closeDrawer?.();
-            return;
+          if (qa.canDismiss) {
+            const dismissBtn = el('button', '×', 'station-preview-quick-btn is-dismiss');
+            dismissBtn.type = 'button';
+            dismissBtn.title = '忽略';
+            dismissBtn.setAttribute('aria-label', `忽略 ${item.title}`);
+            dismissBtn.dataset.quickDismiss = item.itemKey;
+            dismissBtn.onclick = (event) => {
+              event.stopPropagation();
+              void runSidebarQuickTriage(item, 'dismiss', dismissBtn);
+            };
+            quick.append(dismissBtn);
           }
-          const replace = route?.view === 'inbox-item' || route?.view === 'page-item';
-          navigate({ view: 'inbox-item', itemKey: item.itemKey, title: item.title }, row, replace);
-        };
-        nodes.push(row);
+          wrap.append(quick);
+        }
+        nodes.push(wrap);
       }
-      if (remaining > 0) {
+      if (!searching && remaining > 0) {
         const more = el('button', `还有 ${remaining} 条 · 查看全部 ›`, 'station-preview-row station-preview-more');
         more.type = 'button';
         more.title = `打开 Inbox 查看全部 ${total} 条待办`;
@@ -506,7 +796,10 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
   function renderOutboxPreview() {
     if (!pagesPreviewList || !pagesPreviewToggle) return;
     const activeOwner = Boolean(authenticated && !legacy && !collapsedNavItems.has('pages'));
-    const open = activeOwner && isPreviewOpen(outboxPreviewOpenStorageKey);
+    const allBuilt = buildOutboxPreviewItems(outboxPreviewPages);
+    const searching = Boolean(sidebarSearchQuery);
+    const items = searching ? allBuilt.items.filter(matchesSidebarSearch) : allBuilt.items;
+    const open = activeOwner && (isPreviewOpen(outboxPreviewOpenStorageKey) || (searching && items.length > 0));
     pagesPreviewToggle.setAttribute('aria-expanded', String(open));
     const toggleLabel = open ? '收起 Outbox 预览' : '展开 Outbox 预览';
     pagesPreviewToggle.setAttribute('aria-label', toggleLabel);
@@ -516,38 +809,39 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
       pagesPreviewList.replaceChildren();
       return;
     }
-    const { items, total, remaining } = buildOutboxPreviewItems(outboxPreviewPages);
+    const { total, remaining } = allBuilt;
     const nodes = [];
     if (!items.length) {
-      nodes.push(el('p', outboxPreviewPages ? '暂无已发布页面' : '正在读取…', 'station-preview-empty'));
+      nodes.push(el('p', searching ? '没有匹配的页面' : (outboxPreviewPages ? '暂无已发布页面' : '正在读取…'), 'station-preview-empty'));
     } else {
-      for (const item of items) {
-        const row = el('button', null, 'station-preview-row');
-        row.type = 'button';
-        row.dataset.pageItemId = item.id;
-        row.title = item.fullTitle || item.title;
-        if (route?.view === 'page-item' && route.id === item.id) {
-          row.setAttribute('aria-current', 'page');
+      const groups = searching ? [{ label: '', items }] : groupOutboxPreviewItems(items);
+      for (const group of groups) {
+        if (group.label) {
+          nodes.push(el('div', group.label, 'station-preview-group-label'));
         }
-        const dot = el('span', '', 'station-preview-dot is-neutral');
-        dot.setAttribute('aria-hidden', 'true');
-        row.append(dot, el('span', item.title, 'station-preview-title'));
-        if (item.meta) row.append(el('span', item.meta, 'station-preview-meta'));
-        row.onclick = (event) => {
-          if (event.metaKey || event.ctrlKey) {
-            window.open(item.url, '_blank', 'noopener');
-            return;
-          }
+        for (const item of group.items) {
+          const row = el('button', null, 'station-preview-row');
+          row.type = 'button';
+          row.dataset.pageItemId = item.id;
+          row.title = item.fullTitle || item.title;
           if (route?.view === 'page-item' && route.id === item.id) {
-            closeDrawer?.();
-            return;
+            row.setAttribute('aria-current', 'page');
           }
-          const replace = route?.view === 'inbox-item' || route?.view === 'page-item';
-          navigate({ view: 'page-item', id: item.id, title: item.title }, row, replace);
-        };
-        nodes.push(row);
+          const dot = el('span', '', 'station-preview-dot is-neutral');
+          dot.setAttribute('aria-hidden', 'true');
+          row.append(dot, el('span', item.title, 'station-preview-title'));
+          if (item.meta) row.append(el('span', item.meta, 'station-preview-meta'));
+          row.onclick = (event) => {
+            if (event.metaKey || event.ctrlKey) {
+              window.open(item.url, '_blank', 'noopener');
+              return;
+            }
+            openPageItemDirect(item.id, item.title, row);
+          };
+          nodes.push(row);
+        }
       }
-      if (remaining > 0) {
+      if (!searching && remaining > 0) {
         const more = el('button', `查看全部 ${total} 篇 ›`, 'station-preview-row station-preview-more');
         more.type = 'button';
         more.title = `打开 Outbox 查看全部 ${total} 篇页面`;
@@ -679,8 +973,23 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
   }
 
   function updatePagesBadge(count, pages = undefined) {
-    if (Array.isArray(pages)) outboxPreviewPages = pages;
-    else if (count === 0 && pages === null) outboxPreviewPages = null;
+    if (Array.isArray(pages)) {
+      outboxPreviewPages = pages;
+      const liveIds = new Set();
+      for (const p of pages) {
+        liveIds.add(p.id);
+        const cached = pageDetailCache.get(p.id);
+        if (cached && (cached.updatedAt !== p.updatedAt || cached.contentHash !== p.contentHash)) {
+          pageDetailCache.delete(p.id);
+        }
+      }
+      for (const id of [...pageDetailCache.keys()]) {
+        if (!liveIds.has(id)) pageDetailCache.delete(id);
+      }
+    } else if (count === 0 && pages === null) {
+      outboxPreviewPages = null;
+      pageDetailCache.clear();
+    }
     const total = Number(count) || 0;
     navCounts.pages = total;
     if (pagesCountBadge) {
@@ -691,7 +1000,9 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
     if (collapsedNavItems.has('pages')) renderCollapsedDock();
   }
 
-  function updateDocsBadge(count) {
+  function updateDocsBadge(count, blackboards = undefined) {
+    if (Array.isArray(blackboards)) docsBlackboards = blackboards;
+    else if (count === 0 && blackboards === null) docsBlackboards = [];
     const total = Number(count) || 0;
     navCounts.docs = total;
     if (docsCountBadge) {
@@ -730,7 +1041,8 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
     const owner = generation;
     const job = request('/api/blackboards').then(data => {
       if (owner !== generation) return;
-      updateDocsBadge(data?.blackboards?.length || 0);
+      const list = Array.isArray(data?.blackboards) ? data.blackboards : [];
+      updateDocsBadge(list.length, list);
     }).catch(() => {}).finally(() => { if (docsCountInflight === job) docsCountInflight = null; });
     docsCountInflight = job;
     return job;
@@ -1800,118 +2112,355 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
     await loadPages();
   }
 
-  async function renderSinglePageView(hostNode, pageId, currentRevision) {
+  async function renderSinglePageView(hostNode, initialPageId, currentRevision) {
     const view = el('section', null, 'ws-native-page-reader');
-    const loading = el('p', '正在加载页面内容…', 'station-empty ws-native-loading');
-    view.append(loading);
+    const shell = el('div', null, 'ws-native-page-shell');
+    const stage = el('div', null, 'ws-native-page-stage');
+    const drawer = el('aside', null, 'ws-page-annotate-drawer');
+    drawer.hidden = true;
+    drawer.setAttribute('aria-label', '页面批注');
+    shell.append(stage, drawer);
+    view.append(shell);
     hostNode.replaceChildren(view);
 
-    const page = await request('/api/pages/' + encodeURIComponent(pageId));
-    if (currentRevision !== revision) return;
-    const title = page.title || page.id || 'Outbox';
-    heading.textContent = title;
-    heading.title = title;
-    if (route?.view === 'page-item' && route.id === pageId) {
-      route = { ...route, title };
-      if (history.state?.stationKey === pageKey) {
-        history.replaceState({ ...history.state, stationRoute: route }, '');
+    let activeFrame = null;
+    let currentPage = null;
+    let loadSeq = 0;
+    let annotateOpen = false;
+    let selectedParagraph = null;
+    let commentBusy = false;
+    let disposed = false;
+
+    const drawerHead = el('div', null, 'ws-annotate-head');
+    const drawerTitle = el('strong', '页面批注');
+    const drawerClose = el('button', '×', 'ws-topbar-btn ws-topbar-icon');
+    drawerClose.type = 'button';
+    drawerClose.setAttribute('aria-label', '关闭批注面板');
+    drawerHead.append(drawerTitle, drawerClose);
+
+    const drawerHint = el('p', '点击正文段落或选中文字即可自动引用，也可以直接填写全文反馈。', 'station-meta ws-annotate-hint');
+    const quoteInput = document.createElement('textarea');
+    quoteInput.rows = 2;
+    quoteInput.maxLength = 8000;
+    quoteInput.placeholder = '点击正文自动引用，或手动粘贴片段（可选）';
+    const noteInput = document.createElement('textarea');
+    noteInput.rows = 3;
+    noteInput.maxLength = 4000;
+    noteInput.placeholder = '填写修改意见或反馈…';
+    const saveCommentBtn = el('button', '保存批注', 'station-primary');
+    saveCommentBtn.type = 'button';
+    const sendCommentsBtn = el('button', '发送待处理批注', 'station-secondary');
+    sendCommentsBtn.type = 'button';
+    const drawerActions = el('div', null, 'station-actions ws-annotate-actions');
+    drawerActions.append(saveCommentBtn, sendCommentsBtn);
+    const drawerStatus = el('p', '', 'station-meta ws-annotate-status');
+    drawerStatus.setAttribute('role', 'status');
+    const commentList = el('ul', null, 'ws-annotate-list');
+    const drawerForm = el('div', null, 'ws-annotate-form');
+    drawerForm.append(
+      drawerHint,
+      field('引用段落', quoteInput),
+      field('批注内容', noteInput),
+      drawerActions,
+      drawerStatus,
+    );
+    drawer.append(drawerHead, drawerForm, commentList);
+
+    let annotateToggleBtn = null;
+
+    function syncAnnotateMode() {
+      if (annotateToggleBtn) {
+        const count = Array.isArray(currentPage?.comments) ? currentPage.comments.length : 0;
+        annotateToggleBtn.textContent = count > 0 ? `批注 (${count})` : '批注';
+        annotateToggleBtn.setAttribute('aria-expanded', String(annotateOpen));
+        annotateToggleBtn.classList.toggle('is-active', annotateOpen);
       }
-    }
-
-    const timeLabel = formatPageTime(page.updatedAt || page.createdAt);
-    const metaParts = [page.folder || '', timeLabel ? `更新于 ${timeLabel}` : ''].filter(Boolean);
-    if (headMeta) {
-      headMeta.textContent = metaParts.join(' · ');
-      headMeta.hidden = !metaParts.length;
-    }
-
-    const barNodes = [];
-    if (page.source?.session) {
-      const sessBtn = button(`会话 ${page.source.session}`, btn => withAction(btn, () => jumpByName(page.source.session)), 'ws-topbar-btn');
-      sessBtn.title = `打开来源会话 ${page.source.session}`;
-      barNodes.push(sessBtn);
-    }
-
-    const shareBtn = el('button', '分享', 'ws-topbar-btn');
-    shareBtn.type = 'button';
-    shareBtn.title = '生成 7 天安全分享链接并复制';
-    shareBtn.onclick = async () => {
-      if (shareBtn.disabled) return;
-      shareBtn.disabled = true;
-      shareBtn.textContent = '…';
+      drawer.hidden = !annotateOpen;
       try {
-        const data = await request('/api/pages/' + encodeURIComponent(page.id) + '/share', 'POST', { ttl: '7d' });
-        const url = new URL(data.url, location.origin).href;
-        const until = data.expiresAt ? new Date(data.expiresAt).toLocaleString('zh-CN', { hour12: false }) : '';
-        shareBtn.title = until ? `安全分享链接（有效至 ${until}）` : '安全分享链接';
-        const copied = await copyTextToDevice(url);
-        if (copied) shareBtn.textContent = '已复制';
-        else {
-          window.prompt('安全分享链接（7 天有效）', url);
-          shareBtn.textContent = '已生成';
+        activeFrame?.contentWindow?.postMessage({ type: 'codeck:annotate', enabled: annotateOpen }, '*');
+      } catch {}
+    }
+
+    function renderCommentsList() {
+      commentList.replaceChildren();
+      const comments = Array.isArray(currentPage?.comments) ? currentPage.comments : [];
+      const hash = currentPage?.contentHash || '';
+      const hasSource = Boolean(currentPage?.source?.session);
+      const pendingSendCount = comments.filter(c => !c.resolved && !c.delivery).length;
+      saveCommentBtn.disabled = commentBusy || !hasSource;
+      sendCommentsBtn.disabled = commentBusy || !hasSource || pendingSendCount === 0;
+      sendCommentsBtn.textContent = pendingSendCount > 0 ? `发送待处理 (${pendingSendCount})` : '发送待处理批注';
+      if (!hasSource && !drawerStatus.textContent) {
+        drawerStatus.textContent = '页面未关联来源会话，无法回传批注。';
+      }
+      if (!comments.length) {
+        commentList.append(el('li', '暂无批注', 'station-meta ws-annotate-empty'));
+      } else {
+        for (const c of comments) {
+          const li = el('li', null, `ws-annotate-item${c.resolved ? ' is-resolved' : ''}`);
+          if (c.quote) li.append(el('blockquote', c.quote.length > 160 ? `${c.quote.slice(0, 159)}…` : c.quote, 'ws-annotate-quote'));
+          li.append(el('p', c.text, 'ws-annotate-text'));
+          const statusParts = [
+            c.contentHash && hash && c.contentHash !== hash ? '旧版批注' : '',
+            c.resolved
+              ? '已解决'
+              : (c.delivery
+                ? ({ accepted: '已尝试发送', unknown: '发送未确认，勿重复提交', dispatching: '投递结果待核实' }[c.delivery.status] || c.delivery.status)
+                : '待发送'),
+          ].filter(Boolean);
+          const metaRow = el('div', null, 'ws-annotate-item-foot');
+          metaRow.append(el('small', statusParts.join(' · '), 'station-meta'));
+          const resolveBtn = el('button', c.resolved ? '重新打开' : '标记解决', 'ws-topbar-btn');
+          resolveBtn.type = 'button';
+          resolveBtn.onclick = () => runCommentAction(async () => {
+            await request(`/api/pages/${encodeURIComponent(currentPage.id)}/comments/${encodeURIComponent(c.id)}`, 'PATCH', {
+              resolved: !c.resolved,
+            });
+            await reloadComments();
+          });
+          metaRow.append(resolveBtn);
+          li.append(metaRow);
+          commentList.append(li);
         }
-        setTimeout(() => { shareBtn.textContent = '分享'; }, 2000);
+      }
+      syncAnnotateMode();
+    }
+
+    async function reloadComments() {
+      if (!currentPage?.id || disposed) return;
+      const fresh = await request('/api/pages/' + encodeURIComponent(currentPage.id));
+      if (disposed || currentRevision !== revision || fresh.id !== currentPage.id) return;
+      currentPage = fresh;
+      cachePageDetail(fresh);
+      renderCommentsList();
+    }
+
+    async function runCommentAction(fn) {
+      if (commentBusy || !currentPage?.id) return;
+      commentBusy = true;
+      drawerStatus.textContent = '';
+      renderCommentsList();
+      try {
+        await fn();
       } catch (err) {
-        shareBtn.textContent = '失败';
-        showError(err.message || '分享失败');
-        setTimeout(() => { shareBtn.textContent = '分享'; }, 2000);
+        drawerStatus.textContent = err?.message || '批注操作失败';
       } finally {
-        shareBtn.disabled = false;
+        commentBusy = false;
+        if (!disposed) renderCommentsList();
       }
+    }
+
+    drawerClose.onclick = () => {
+      annotateOpen = false;
+      syncAnnotateMode();
     };
-    barNodes.push(shareBtn);
+    saveCommentBtn.onclick = () => runCommentAction(async () => {
+      const text = noteInput.value.trim();
+      if (!text) {
+        noteInput.focus();
+        throw new Error('请先填写批注内容');
+      }
+      await request(`/api/pages/${encodeURIComponent(currentPage.id)}/comments`, 'POST', {
+        text,
+        quote: quoteInput.value,
+        paragraph: selectedParagraph,
+        contentHash: currentPage.contentHash,
+      });
+      noteInput.value = '';
+      quoteInput.value = '';
+      selectedParagraph = null;
+      await reloadComments();
+      drawerStatus.textContent = '批注已保存。';
+    });
+    sendCommentsBtn.onclick = () => runCommentAction(async () => {
+      const ids = (currentPage?.comments || []).filter(c => !c.resolved && !c.delivery).map(c => c.id);
+      if (!ids.length) throw new Error('没有待发送的批注');
+      const result = await request(`/api/pages/${encodeURIComponent(currentPage.id)}/feedback`, 'POST', { ids });
+      await reloadComments();
+      drawerStatus.textContent = result?.status === 'accepted'
+        ? `已尝试发送到会话 ${currentPage.source?.session || ''}，请查看 Agent 回复。`
+        : '投递结果待核实，不会自动重发。';
+    });
 
-    const openNewTab = el('a', '新标签 ↗', 'ws-topbar-btn');
-    openNewTab.href = '/pages/' + encodeURIComponent(page.id);
-    openNewTab.target = '_blank';
-    openNewTab.rel = 'noopener';
-    openNewTab.title = '在新标签页打开完整页面（支持段落批注）';
-    barNodes.push(openNewTab);
+    function onWindowMessage(event) {
+      if (disposed || !annotateOpen || !activeFrame || event.source !== activeFrame.contentWindow) return;
+      if (event.data?.type !== 'codeck:quote' || typeof event.data.quote !== 'string') return;
+      quoteInput.value = event.data.quote.slice(0, 8000);
+      selectedParagraph = Number.isSafeInteger(event.data.paragraph) ? event.data.paragraph : null;
+      noteInput.focus();
+    }
+    window.addEventListener('message', onWindowMessage);
 
-    const deleteBtn = el('button', '删除', 'ws-topbar-btn ws-topbar-danger');
-    deleteBtn.type = 'button';
-    deleteBtn.title = '永久删除此页面';
-    deleteBtn.onclick = async () => {
-      if (!window.confirm(`确认永久删除页面「${title}」？此操作不可恢复。`)) return;
-      deleteBtn.disabled = true;
-      deleteBtn.textContent = '…';
-      try {
-        await request('/api/pages/' + encodeURIComponent(page.id), 'DELETE');
-        const currentList = Array.isArray(outboxPreviewPages) ? outboxPreviewPages : [];
-        const oldIdx = currentList.findIndex(item => item.id === page.id);
-        const remaining = currentList.filter(item => item.id !== page.id);
-        updatePagesBadge(remaining.length, remaining);
-        if (remaining.length) {
-          const next = remaining[Math.min(Math.max(oldIdx, 0), remaining.length - 1)];
-          navigate({ view: 'page-item', id: next.id, title: next.title || next.id }, null, true);
-        } else {
-          await close();
+    function mountFrame(page) {
+      const nextFrame = document.createElement('iframe');
+      nextFrame.className = 'ws-native-frame ws-native-frame-pending';
+      nextFrame.title = page.title || page.id || 'Outbox';
+      nextFrame.setAttribute('sandbox', 'allow-scripts');
+      nextFrame.setAttribute('referrerpolicy', 'no-referrer');
+      let revealed = false;
+      const reveal = () => {
+        if (revealed || disposed || !nextFrame.isConnected) return;
+        revealed = true;
+        const previous = activeFrame;
+        activeFrame = nextFrame;
+        nextFrame.classList.remove('ws-native-frame-pending');
+        try {
+          nextFrame.contentWindow?.postMessage({ type: 'codeck:annotate', enabled: annotateOpen }, '*');
+        } catch {}
+        if (previous && previous !== nextFrame) {
+          setTimeout(() => previous.remove(), 140);
         }
-      } catch (err) {
-        deleteBtn.disabled = false;
-        deleteBtn.textContent = '删除';
-        showError(err.message || '删除页面失败');
+      };
+      nextFrame.addEventListener('load', () => requestAnimationFrame(reveal), { once: true });
+      setTimeout(reveal, 450);
+      nextFrame.srcdoc = buildSandboxedPageSrcdoc(page.html, {
+        theme: currentHostTheme(),
+        leftAlign: true,
+        enablePicker: true,
+      });
+      stage.append(nextFrame);
+    }
+
+    function paintPageTopbar(page) {
+      const title = page.title || page.id || 'Outbox';
+      heading.textContent = title;
+      heading.title = title;
+      if (route?.view === 'page-item' && route.id === page.id) {
+        route = { ...route, title };
+        if (history.state?.stationKey === pageKey) {
+          history.replaceState({ ...history.state, stationRoute: route }, '');
+        }
       }
-    };
-    barNodes.push(deleteBtn);
+      const timeLabel = formatPageTime(page.updatedAt || page.createdAt);
+      const metaParts = [page.folder || '', timeLabel ? `更新于 ${timeLabel}` : ''].filter(Boolean);
+      if (headMeta) {
+        headMeta.textContent = metaParts.join(' · ');
+        headMeta.hidden = !metaParts.length;
+      }
 
-    const allPagesBtn = button('全部', () => navigate({ view: 'pages' }, allPagesBtn, true), 'ws-topbar-btn');
-    allPagesBtn.title = '打开 Outbox 全部页面列表';
-    barNodes.push(allPagesBtn);
+      const barNodes = [];
+      if (page.source?.session) {
+        const sessBtn = button(`会话 ${page.source.session}`, btn => withAction(btn, () => jumpByName(page.source.session)), 'ws-topbar-btn');
+        sessBtn.title = `打开来源会话 ${page.source.session}`;
+        barNodes.push(sessBtn);
+      }
 
-    const backBtn = button(depth < 2 ? '返回会话' : '返回', back, 'ws-topbar-btn ws-topbar-close');
-    backBtn.title = '返回会话（Esc）';
-    barNodes.push(backBtn);
-    tools.replaceChildren(...barNodes);
+      annotateToggleBtn = el('button', '批注', 'ws-topbar-btn');
+      annotateToggleBtn.type = 'button';
+      annotateToggleBtn.title = '原地段落批注并回传给来源会话';
+      annotateToggleBtn.setAttribute('aria-expanded', String(annotateOpen));
+      annotateToggleBtn.onclick = () => {
+        annotateOpen = !annotateOpen;
+        drawerStatus.textContent = '';
+        renderCommentsList();
+        if (annotateOpen) void reloadComments().catch(() => {});
+      };
+      barNodes.push(annotateToggleBtn);
 
-    const frame = document.createElement('iframe');
-    frame.className = 'ws-native-frame';
-    frame.title = title;
-    frame.setAttribute('sandbox', 'allow-scripts');
-    frame.setAttribute('referrerpolicy', 'no-referrer');
-    frame.srcdoc = buildSandboxedPageSrcdoc(page.html);
+      const shareBtn = el('button', '分享', 'ws-topbar-btn');
+      shareBtn.type = 'button';
+      shareBtn.title = '生成 7 天安全分享链接并复制';
+      shareBtn.onclick = async () => {
+        if (shareBtn.disabled) return;
+        shareBtn.disabled = true;
+        shareBtn.textContent = '…';
+        try {
+          const data = await request('/api/pages/' + encodeURIComponent(page.id) + '/share', 'POST', { ttl: '7d' });
+          const url = new URL(data.url, location.origin).href;
+          const until = data.expiresAt ? new Date(data.expiresAt).toLocaleString('zh-CN', { hour12: false }) : '';
+          shareBtn.title = until ? `安全分享链接（有效至 ${until}）` : '安全分享链接';
+          const copied = await copyTextToDevice(url);
+          if (copied) shareBtn.textContent = '已复制';
+          else {
+            window.prompt('安全分享链接（7 天有效）', url);
+            shareBtn.textContent = '已生成';
+          }
+          setTimeout(() => { shareBtn.textContent = '分享'; }, 2000);
+        } catch (err) {
+          shareBtn.textContent = '失败';
+          showError(err.message || '分享失败');
+          setTimeout(() => { shareBtn.textContent = '分享'; }, 2000);
+        } finally {
+          shareBtn.disabled = false;
+        }
+      };
+      barNodes.push(shareBtn);
 
-    view.replaceChildren(frame);
+      const openNewTab = el('a', '新标签 ↗', 'ws-topbar-btn');
+      openNewTab.href = '/pages/' + encodeURIComponent(page.id);
+      openNewTab.target = '_blank';
+      openNewTab.rel = 'noopener';
+      openNewTab.title = '在新标签页打开完整页面';
+      barNodes.push(openNewTab);
+
+      const deleteBtn = el('button', '删除', 'ws-topbar-btn ws-topbar-danger');
+      deleteBtn.type = 'button';
+      deleteBtn.title = '永久删除此页面';
+      deleteBtn.onclick = async () => {
+        if (!window.confirm(`确认永久删除页面「${title}」？此操作不可恢复。`)) return;
+        deleteBtn.disabled = true;
+        deleteBtn.textContent = '…';
+        try {
+          await request('/api/pages/' + encodeURIComponent(page.id), 'DELETE');
+          pageDetailCache.delete(page.id);
+          const currentList = Array.isArray(outboxPreviewPages) ? outboxPreviewPages : [];
+          const oldIdx = currentList.findIndex(item => item.id === page.id);
+          const remaining = currentList.filter(item => item.id !== page.id);
+          updatePagesBadge(remaining.length, remaining);
+          if (remaining.length) {
+            const next = remaining[Math.min(Math.max(oldIdx, 0), remaining.length - 1)];
+            openPageItemDirect(next.id, next.title || next.id);
+          } else {
+            await close();
+          }
+        } catch (err) {
+          deleteBtn.disabled = false;
+          deleteBtn.textContent = '删除';
+          showError(err.message || '删除页面失败');
+        }
+      };
+      barNodes.push(deleteBtn);
+
+      const allPagesBtn = button('全部', () => navigate({ view: 'pages' }, allPagesBtn, true), 'ws-topbar-btn');
+      allPagesBtn.title = '打开 Outbox 全部页面列表';
+      barNodes.push(allPagesBtn);
+
+      const backBtn = button(depth < 2 ? '返回会话' : '返回', back, 'ws-topbar-btn ws-topbar-close');
+      backBtn.title = '返回会话（Esc）';
+      barNodes.push(backBtn);
+      tools.replaceChildren(...barNodes);
+    }
+
+    async function openPage(pageId, fallbackTitle = '') {
+      const seq = ++loadSeq;
+      showError('');
+      if (fallbackTitle) {
+        heading.textContent = fallbackTitle;
+        heading.title = fallbackTitle;
+      }
+      const cached = pageDetailCache.get(pageId);
+      let page = cached;
+      if (!page) {
+        page = await request('/api/pages/' + encodeURIComponent(pageId));
+        if (disposed || currentRevision !== revision || seq !== loadSeq) return;
+        cachePageDetail(page);
+      }
+      currentPage = page;
+      selectedParagraph = null;
+      quoteInput.value = '';
+      drawerStatus.textContent = '';
+      paintPageTopbar(page);
+      renderCommentsList();
+      mountFrame(page);
+    }
+
+    function dispose() {
+      disposed = true;
+      window.removeEventListener('message', onWindowMessage);
+    }
+
+    await openPage(initialPageId, route?.title || '');
+    return { openPage, dispose };
   }
 
   async function renderDocsView(hostNode, currentRevision) {
@@ -4023,9 +4572,11 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
   function paint() {
     if (!route) return;
     const current = revision, view = route.view;
-    const isNativeWorkspace = view === 'inbox-item' || view === 'page-item';
-    panel.classList.toggle('is-native-workspace', isNativeWorkspace);
-    if (nativeSidebarBtn) nativeSidebarBtn.hidden = !isNativeWorkspace;
+    const isFixedFrameView = view === 'inbox-item' || view === 'page-item';
+    panel.classList.add('is-native-workspace');
+    body.classList.toggle('ws-body-scroll', !isFixedFrameView);
+    body.classList.toggle('ws-body-full-width', view === 'docs');
+    if (nativeSidebarBtn) nativeSidebarBtn.hidden = false;
     if (headMeta) { headMeta.hidden = true; headMeta.textContent = ''; }
     const task = tasks.find(t => t.id === route.id), bot = bots.find(b => b.id === route.id);
     heading.textContent = ({
@@ -4041,17 +4592,12 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
       bot: bot?.name || 'Bot',
     })[view];
     heading.title = heading.textContent;
-    const backBtn = button(depth < 2 ? '返回会话' : '返回', back, isNativeWorkspace ? 'ws-topbar-btn ws-topbar-close' : '');
-    if (isNativeWorkspace) backBtn.title = '返回会话（Esc）';
+    const backBtn = button(depth < 2 ? '返回会话' : '返回', back, 'ws-topbar-btn ws-topbar-close');
+    backBtn.title = '返回会话（Esc）';
     tools.replaceChildren(backBtn);
-    if (openDrawer && !isNativeWorkspace) {
-      const menu = button('☰', openDrawer);
-      menu.id = 'stationMenu'; menu.setAttribute('aria-label', '打开会话列表'); menu.setAttribute('aria-controls', 'threadDrawer');
-      tools.prepend(menu);
-    }
     showError(''); disposeCurrentView(); body.replaceChildren();
     if (view === 'inbox' || view === 'inbox-item') {
-      const content = el('div', null, isNativeWorkspace ? 'ws-native-body-fill' : '');
+      const content = el('div', null, isFixedFrameView ? 'ws-native-body-fill' : '');
       body.append(content);
       const isSingle = view === 'inbox-item';
       void renderInbox(content, {
@@ -4059,7 +4605,7 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
         jump,
         jumpByName,
         openTask: id => navigate({ view: 'detail', id }),
-        openPage: (id, trigger) => navigate({ view: 'page-item', id }, trigger || null),
+        openPage: (id, trigger) => openPageItemDirect(id, '', trigger || null),
         openAllInbox: () => navigate({ view: 'inbox' }, null, true),
         onClose: () => close(),
         onCountsChange: updateInboxBadges,
@@ -4098,7 +4644,15 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
       });
     } else if (view === 'page-item') {
       const content = el('div', null, 'ws-native-body-fill'); body.append(content);
-      void renderSinglePageView(content, route.id, current).catch(e => {
+      void renderSinglePageView(content, route.id, current).then(handle => {
+        if (!handle) return;
+        if (current !== revision) {
+          handle.dispose?.();
+          return;
+        }
+        activePageHandle = handle;
+        cleanupCurrentView = handle.dispose;
+      }).catch(e => {
         if (current === revision) { showError(e.message); body.append(button('重试', () => paint())); }
       });
     } else if (view === 'docs') {
@@ -4125,7 +4679,7 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
     else if (view === 'detail' && task) detail(task);
     else if (view === 'bot' && bot) botDetails(bot);
     else body.append(el('p', '记录已移除。', 'station-empty'));
-    panel.scrollTop = 0;
+    body.scrollTop = 0;
   }
 
   if (inboxButton) inboxButton.onclick = () => { if (route?.view !== 'inbox') navigate({ view: 'inbox' }, inboxButton); else closeDrawer(); };
@@ -4161,7 +4715,7 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
     generation++; authenticated = owner; loaded = false; inflight = null; inboxPollInflight = null; pagesCountInflight = null; docsCountInflight = null; driveCountInflight = null; tasks = []; bots = []; pendingRead++;
     updateInboxBadges(null, null);
     updatePagesBadge(0, null);
-    updateDocsBadge(0);
+    updateDocsBadge(0, null);
     updateDriveBadge(0);
     renderBots(); clearInterval(timer);
     nav.hidden = !owner || legacy;
@@ -4256,6 +4810,51 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
     renderBots();
   });
 
+  function setSearchQuery(query) {
+    const next = String(query || '').trim().toLowerCase();
+    if (next === sidebarSearchQuery) return;
+    sidebarSearchQuery = next;
+    renderInboxPreview();
+    renderOutboxPreview();
+  }
+
+  function quickSwitchItems() {
+    if (!authenticated || legacy) return [];
+    const entries = [];
+    for (const item of buildInboxPreviewItems(inboxPreviewData).items) {
+      entries.push({
+        kind: 'inbox',
+        badge: 'Inbox',
+        title: item.title,
+        subtitle: item.meta || '待处理',
+        searchText: `inbox 待办 ${item.title} ${item.fullTitle || ''} ${item.meta || ''}`,
+        open: () => openInboxItemDirect(item.itemKey, item.title),
+      });
+    }
+    for (const item of buildOutboxPreviewItems(outboxPreviewPages).items) {
+      entries.push({
+        kind: 'outbox',
+        badge: 'Outbox',
+        title: item.title,
+        subtitle: [item.folder, item.meta].filter(Boolean).join(' · ') || '已发布页面',
+        searchText: `outbox 页面 报告 ${item.title} ${item.fullTitle || ''} ${item.folder || ''} ${item.meta || ''}`,
+        open: () => openPageItemDirect(item.id, item.title),
+      });
+    }
+    for (const bb of docsBlackboards) {
+      const name = bb?.name || bb?.id || '项目黑板';
+      entries.push({
+        kind: 'docs',
+        badge: 'Docs',
+        title: name,
+        subtitle: bb?.root || '项目黑板',
+        searchText: `docs 黑板 文档 ${name} ${bb?.root || ''}`,
+        open: () => navigate({ view: 'docs' }),
+      });
+    }
+    return entries;
+  }
+
   return {
     sync,
     close,
@@ -4268,5 +4867,7 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
     openCollapsedBot,
     restoreCollapsedBot,
     restoreAllCollapsedStation,
+    setSearchQuery,
+    quickSwitchItems,
   };
 }

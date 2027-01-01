@@ -2,7 +2,7 @@ import { bindWorkfiles, uploadWorkContext } from './workfiles.js?v=5';
 import { renderSessionProgress } from './session-progress.js?v=2';
 import { bindHistorySearch } from './history-search.js?v=4';
 import { bindAlwaysOnPanel } from './always-on-panel.js?v=8';
-import { bindWorkstation, sameWorkstationTarget, workstationTarget } from './workstation.js?v=50';
+import { bindWorkstation, filterQuickSwitchWorkstationItems, sameWorkstationTarget, workstationTarget } from './workstation.js?v=51';
 import { turnStatusLabel, executionLabel, checkpointLabel } from './execution-status.js?v=3';
 import { filterSessionNames } from './session-search.js?v=1';
 import { filterQuickSwitchSessions } from './terminal-ux.js?v=2';
@@ -2295,7 +2295,10 @@ function applySessionSearchCollapsed(collapsed, { persist = true, focus = false 
 applySessionSearchCollapsed(state.sessionSearchCollapsed, { persist: false });
 $('#sessionSearchCollapseButton')?.addEventListener('click', () => applySessionSearchCollapsed(true, { focus: true }));
 $('#sessionSearchToggle')?.addEventListener('click', () => applySessionSearchCollapsed(false, { focus: true }));
-$('#sessionSearch').addEventListener('input', () => renderThreadList());
+$('#sessionSearch').addEventListener('input', () => {
+  workstation?.setSearchQuery?.($('#sessionSearch').value);
+  renderThreadList();
+});
 
 function renderThreadList({ force = false } = {}) {
   workfilesPanel?.sync();
@@ -4964,11 +4967,12 @@ function renderQuickSwitcherList(query = '') {
     index: index + 1,
   }));
   const matches = filterQuickSwitchSessions(candidates, query);
-  if (!matches.length) {
-    list.replaceChildren(element('p', 'thread-empty', query.trim() ? '没有匹配的会话' : '没有可见的会话'));
+  const wsMatches = filterQuickSwitchWorkstationItems(workstation?.quickSwitchItems?.() || [], query);
+  if (!matches.length && !wsMatches.length) {
+    list.replaceChildren(element('p', 'thread-empty', query.trim() ? '没有匹配的会话、待办或文档' : '没有可见的会话'));
     return;
   }
-  list.replaceChildren(...matches.map(({ name, thread, index }) => {
+  const sessionNodes = matches.map(({ name, thread, index }) => {
     const row = element('button', `switch-row${isThreadActive(thread) ? ' active' : ''}`);
     row.type = 'button';
     row.dataset.switchThreadIndex = String(index - 1);
@@ -4981,7 +4985,19 @@ function renderQuickSwitcherList(query = '') {
       element('small', '', `${details.name} · ${executionLabel(threadExecutionState(thread))}`),
     );
     return row;
-  }));
+  });
+  const wsNodes = wsMatches.map((item) => {
+    const row = element('button', 'switch-row');
+    row.type = 'button';
+    row._codeckWsItem = item;
+    row.append(
+      element('span', 'switch-index is-ws', item.badge),
+      element('span', 'switch-name', item.title),
+      element('small', '', item.subtitle || ''),
+    );
+    return row;
+  });
+  list.replaceChildren(...sessionNodes, ...wsNodes);
 }
 
 function openQuickSwitcher() {
@@ -4997,6 +5013,11 @@ function openQuickSwitcher() {
 
 $('#switchList')?.addEventListener('click', async (event) => {
   const row = event.target?.closest?.('.switch-row');
+  if (row?._codeckWsItem?.open) {
+    $('#switchDialog')?.close();
+    row._codeckWsItem.open();
+    return;
+  }
   if (!row?._codeckThread) return;
   $('#switchDialog')?.close();
   if (workstation?.visible() || workstation?.closing()) await workstation.close();

@@ -2,7 +2,7 @@ import { bindWorkfiles, uploadWorkContext } from './workfiles.js?v=5';
 import { renderSessionProgress } from './session-progress.js?v=2';
 import { bindHistorySearch } from './history-search.js?v=4';
 import { bindAlwaysOnPanel } from './always-on-panel.js?v=8';
-import { bindWorkstation, workstationTarget } from './workstation.js?v=50';
+import { bindWorkstation, filterQuickSwitchWorkstationItems, workstationTarget } from './workstation.js?v=51';
 import { sessionExecutionState, executionLabel, checkpointLabel } from './execution-status.js?v=3';
 import { createTerminalStream, decodeTerminalSocketMessage } from './terminal-stream.js?v=2';
 import { bindMobileScroll } from './mobile-scroll.js?v=3';
@@ -1367,7 +1367,10 @@ function applySessionSearchCollapsed(collapsed, { persist = true, focus = false 
 applySessionSearchCollapsed(state.sessionSearchCollapsed, { persist: false });
 $('#sessionSearchCollapseButton')?.addEventListener('click', () => applySessionSearchCollapsed(true, { focus: true }));
 $('#sessionSearchToggle')?.addEventListener('click', () => applySessionSearchCollapsed(false, { focus: true }));
-$('#sessionSearch').addEventListener('input', () => renderSessions());
+$('#sessionSearch').addEventListener('input', () => {
+  workstation?.setSearchQuery?.($('#sessionSearch').value);
+  renderSessions();
+});
 
 function escapeHtml(value) {
   return escapeHtmlText(value);
@@ -1950,9 +1953,11 @@ function handleQuickSwitchKeydown(event) {
   event.preventDefault();
   event.stopPropagation();
   if (event.altKey) return cycleSession(), true;
-  if (sessionVisibilityPartition().visible.length) openQuickSwitcher();
+  if (sessionVisibilityPartition().visible.length || workstation?.quickSwitchItems?.().length) openQuickSwitcher();
   return true;
 }
+
+let lastQuickSwitchWorkstation = [];
 
 function renderQuickSwitcherList(query = '') {
   const list = $('#switchList');
@@ -1960,12 +1965,21 @@ function renderQuickSwitcherList(query = '') {
   const sidebarVisible = sortSessionsStable(sidebarSessionPartition().visible);
   const indexByName = new Map(sidebarVisible.map((session, index) => [session.name, index + 1]));
   const matches = filterQuickSwitchSessions(visible, query);
-  list.innerHTML = matches.map((session) => `
+  const wsMatches = filterQuickSwitchWorkstationItems(workstation?.quickSwitchItems?.() || [], query);
+  lastQuickSwitchWorkstation = wsMatches;
+  const sessionHtml = matches.map((session) => `
     <button class="switch-row ${session.name === state.active ? 'active' : ''}" data-switch-session="${escapeHtml(session.name)}">
       <span class="switch-index">${indexByName.get(session.name) || 'Bot'}</span>
       <span class="switch-name">${escapeHtml(session.agent?.name || session.name)}</span>
       <small>${session.agent ? `${agentLabels[session.agent.kind]?.name || session.agent.kind} · ${escapeHtml(session.name)}` : 'tmux session'}</small>
-    </button>`).join('') || `<p class="list-empty">${query.trim() ? '没有匹配的会话' : '没有可见的 tmux 会话'}</p>`;
+    </button>`).join('');
+  const wsHtml = wsMatches.map((item, idx) => `
+    <button class="switch-row" data-switch-ws="${idx}">
+      <span class="switch-index is-ws">${escapeHtml(item.badge)}</span>
+      <span class="switch-name">${escapeHtml(item.title)}</span>
+      <small>${escapeHtml(item.subtitle || '')}</small>
+    </button>`).join('');
+  list.innerHTML = (sessionHtml + wsHtml) || `<p class="list-empty">${query.trim() ? '没有匹配的会话、待办或文档' : '没有可见的 tmux 会话'}</p>`;
 }
 
 function openQuickSwitcher() {
@@ -3127,11 +3141,25 @@ window.addEventListener('storage', (event) => {
 
 $('#quickSwitchButton').addEventListener('click', openQuickSwitcher);
 
+function activateQuickSwitchRow(row) {
+  if (!row) return false;
+  if (row.dataset.switchSession) {
+    $('#switchDialog').close();
+    switchToSession(row.dataset.switchSession);
+    return true;
+  }
+  if (row.dataset.switchWs !== undefined) {
+    const item = lastQuickSwitchWorkstation[Number(row.dataset.switchWs)];
+    if (!item?.open) return false;
+    $('#switchDialog').close();
+    item.open();
+    return true;
+  }
+  return false;
+}
+
 $('#switchList').addEventListener('click', (event) => {
-  const row = event.target.closest('[data-switch-session]');
-  if (!row) return;
-  $('#switchDialog').close();
-  switchToSession(row.dataset.switchSession);
+  activateQuickSwitchRow(event.target.closest('.switch-row'));
 });
 
 $('#switchSearchInput')?.addEventListener('input', (event) => {
@@ -3150,10 +3178,9 @@ $('#switchSearchInput')?.addEventListener('keydown', (event) => {
   } else if (event.key === 'ArrowUp') {
     event.preventDefault();
     rows.at(-1)?.focus();
-  } else if (event.key === 'Enter' && rows[0]?.dataset.switchSession) {
+  } else if (event.key === 'Enter' && rows[0]) {
     event.preventDefault();
-    $('#switchDialog').close();
-    switchToSession(rows[0].dataset.switchSession);
+    activateQuickSwitchRow(rows[0]);
   }
 });
 
