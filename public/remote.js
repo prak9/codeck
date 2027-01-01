@@ -2,7 +2,15 @@ import { bindWorkfiles, uploadWorkContext } from './workfiles.js?v=5';
 import { renderSessionProgress } from './session-progress.js?v=2';
 import { bindHistorySearch } from './history-search.js?v=4';
 import { bindAlwaysOnPanel } from './always-on-panel.js?v=8';
-import { bindWorkstation, filterQuickSwitchWorkstationItems, sameWorkstationTarget, workstationTarget } from './workstation.js?v=56';
+import { bindWorkstation, filterQuickSwitchWorkstationItems, sameWorkstationTarget, workstationTarget } from './workstation.js?v=57';
+import {
+  DEFAULT_WORKSPACE_TABS_LIMIT,
+  createWorkspaceTabStore,
+  makeSessionTab,
+  renderWorkspaceDropdownMenu,
+  renderWorkspaceTabStrip,
+  workspaceTabsSignature,
+} from './workspace-tabs.js?v=1';
 import { turnStatusLabel, executionLabel, checkpointLabel } from './execution-status.js?v=3';
 import { filterSessionNames } from './session-search.js?v=1';
 import { filterQuickSwitchSessions } from './terminal-ux.js?v=2';
@@ -1675,16 +1683,8 @@ function threadProgressSummary(thread) {
   return label ? `C:${label}` : '';
 }
 
-function computeRecentThreadsSignature(recentItems = null) {
-  const activeName = state.thread?.tmux?.name || '';
-  const items = recentItems || selectRecentSessions(sessionVisibilityPartition().visible, state.recentSessions, {
-    limit: DEFAULT_RECENT_TABS_LIMIT,
-    activeName,
-    getName: (thread) => thread.tmux?.name || thread.name || thread.id,
-  });
-  return items
-    .map((entry) => `${entry.name}:${threadExecutionState(entry.item)}:${compactRecentTime(entry.at)}:${isThreadActive(entry.item) ? 1 : 0}`)
-    .join(',');
+function computeRecentThreadsSignature() {
+  return workspaceTabsSignature(workspaceTabs.getTabs(), currentActiveWorkspaceTabId(), getThreadTabMeta);
 }
 
 function computeThreadListSignature(visible, hiddenCount, query, botCount = 0, recentSig = computeRecentThreadsSignature()) {
@@ -1773,7 +1773,7 @@ function setCollapsedSessionsDrawerOpen(open, folderPrefix = '') {
   syncThreadListSignatureInPlace();
 }
 
-let recentTabsDeferred = false;
+const workspaceTabs = createWorkspaceTabStore({ storage: localStorage, limit: DEFAULT_WORKSPACE_TABS_LIMIT });
 
 function compactRecentTime(ts) {
   const n = Number(ts);
@@ -1787,9 +1787,66 @@ function compactRecentTime(ts) {
   return `${Math.floor(hours / 24)}d`;
 }
 
+function getThreadTabMeta(sessionName) {
+  const thread = state.threads.find((item) => item.tmux?.name === sessionName);
+  if (!thread) return { status: 'done', statusLabel: '', timeText: '' };
+  const status = threadExecutionState(thread);
+  const statusLabel = executionLabel(status);
+  const recentRec = state.recentSessions.find((entry) => entry.name === sessionName);
+  const at = Math.max(
+    Number(recentRec?.at) || 0,
+    Number(thread.interactionAt) || 0,
+    Number(thread.tmux?.interactionAt) || 0,
+    Number(thread.updatedAt) || 0,
+    Number(thread.tmux?.activityAt) || 0,
+  );
+  return { status, statusLabel, timeText: compactRecentTime(at) };
+}
+
+function currentActiveWorkspaceTabId() {
+  if (workstation?.visible?.()) return workstation.activeTabId?.() || '';
+  const activeName = state.thread?.tmux?.name || '';
+  return activeName ? `session:${activeName}` : '';
+}
+
+async function activateWorkspaceTab(tab) {
+  if (!tab || state.sessionClosePending) return;
+  closeRecentDropdown();
+  if (tab.kind === 'session') {
+    if (workstation?.visible() || workstation?.closing()) await workstation.close();
+    const match = state.threads.find((thread) => thread.tmux?.name === tab.session);
+    if (!match) {
+      setLiveMessage(`会话 ${tab.session} 当前不在线`);
+      return;
+    }
+    if (state.thread?.tmux?.name === tab.session) {
+      workspaceTabs.open(makeSessionTab(tab.session));
+      renderRecentTopbar();
+      return;
+    }
+    openListedThread(match).catch((error) => setLiveMessage(error.message));
+    return;
+  }
+  workstation?.openWorkspaceTab?.(tab);
+}
+
+function closeWorkspaceTabAction(tab) {
+  if (!tab || state.sessionClosePending) return;
+  const activeId = currentActiveWorkspaceTabId();
+  const nextTab = workspaceTabs.close(tab.id, activeId);
+  if (tab.id === activeId) {
+    if (nextTab) {
+      void activateWorkspaceTab(nextTab);
+    } else if (workstation?.visible?.()) {
+      void workstation.close();
+    }
+  }
+}
+
 function recordRecentSessionInteraction(sessionName, at = Date.now(), { render = true } = {}) {
   if (!sessionName) return;
   state.recentSessions = saveRecentSessions(localStorage, recordRecentSession(state.recentSessions, sessionName, at));
+  workspaceTabs.open(makeSessionTab(sessionName, at));
   if (render) renderThreadList({ force: true });
 }
 
@@ -1803,111 +1860,45 @@ function closeRecentDropdown({ restoreFocus = false } = {}) {
   }
 }
 
-function renderRecentDropdownMenu(items) {
-  const dropdown = $('#recentDropdown');
-  if (!dropdown) return;
-  if (!items.length) {
-    dropdown.replaceChildren();
-    closeRecentDropdown();
-    return;
-  }
-  const head = element('div', 'recent-dropdown-head', '最近会话');
-  const nodes = items.map((entry) => {
-    const thread = entry.item;
-    const name = entry.name;
-    const execState = threadExecutionState(thread);
-    const statusLabel = executionLabel(execState);
-    const timeText = compactRecentTime(entry.at);
-    const active = isThreadActive(thread);
-    const title = [name, statusLabel, timeText].filter(Boolean).join(' · ');
-    const btn = element('button', `recent-dropdown-item${active ? ' active' : ''}`);
-    btn.type = 'button';
-    btn.setAttribute('role', 'menuitem');
-    btn.disabled = state.sessionClosePending;
-    btn.dataset.recentSession = name;
-    btn.dataset.status = execState;
-    btn.title = title;
-    const dot = element('span', `presence ${execState}`);
-    dot.setAttribute('aria-hidden', 'true');
-    btn.append(dot, element('span', 'recent-dropdown-name', name));
-    if (timeText) btn.append(element('span', 'recent-dropdown-time', timeText));
-    btn.addEventListener('click', async () => {
-      if (state.sessionClosePending) return;
-      closeRecentDropdown();
-      if (workstation?.visible() || workstation?.closing()) await workstation.close();
-      openListedThread(thread).catch((error) => setLiveMessage(error.message));
-    });
-    return btn;
-  });
-  dropdown.replaceChildren(head, ...nodes);
-}
-
-function recentThreadTabButton(entry) {
-  const thread = entry.item;
-  const name = entry.name;
-  const execState = threadExecutionState(thread);
-  const statusLabel = executionLabel(execState);
-  const timeText = compactRecentTime(entry.at);
-  const active = isThreadActive(thread);
-  const title = [name, statusLabel, timeText].filter(Boolean).join(' · ');
-  const btn = element('button', `recent-tab${active ? ' active' : ''}`);
-  btn.type = 'button';
-  btn.setAttribute('role', 'tab');
-  btn.setAttribute('aria-selected', String(active));
-  btn.disabled = state.sessionClosePending;
-  btn.dataset.recentSession = name;
-  btn.dataset.status = execState;
-  btn.title = title;
-  const dot = element('span', `presence ${execState}`);
-  dot.setAttribute('aria-hidden', 'true');
-  btn.append(dot, element('span', 'recent-tab-name', name));
-  btn.addEventListener('click', async () => {
-    if (state.sessionClosePending) return;
-    closeRecentDropdown();
-    if (workstation?.visible() || workstation?.closing()) await workstation.close();
-    openListedThread(thread).catch((error) => setLiveMessage(error.message));
-  });
-  return btn;
-}
-
-function renderRecentTopbar(recentPool, { force = false } = {}) {
+function renderRecentTopbar() {
   const tabsHost = $('#recentTabs');
   const heading = $('.conversation-heading');
   const trigger = $('#recentTitleTrigger');
   const dropdown = $('#recentDropdown');
-  const activeName = state.thread?.tmux?.name || '';
-  const tabItems = selectRecentSessions(recentPool, state.recentSessions, {
-    limit: DEFAULT_RECENT_TABS_LIMIT,
-    activeName,
-    getName: (thread) => thread.tmux?.name || thread.name || thread.id,
-  });
-  const dropdownItems = selectRecentSessions(recentPool, state.recentSessions, {
-    limit: DEFAULT_RECENT_SESSIONS_LIMIT,
-    activeName,
-    getName: (thread) => thread.tmux?.name || thread.name || thread.id,
-  });
-  const hasTabs = tabItems.length > 0;
+  const tabs = workspaceTabs.getTabs();
+  const activeTabId = currentActiveWorkspaceTabId();
+  const hasTabs = tabs.length > 0;
+  const hasSwitchable = tabs.length > 1 || tabs.some((tab) => tab.kind !== 'session' || tab.id !== activeTabId);
   if (heading) heading.classList.toggle('has-recent-tabs', hasTabs);
-  if (trigger) trigger.dataset.hasRecent = dropdownItems.length > 1 ? '1' : '0';
+  if (trigger) trigger.dataset.hasRecent = hasSwitchable ? '1' : '0';
   if (tabsHost) {
-    tabsHost.hidden = !hasTabs;
-    if (!hasTabs) {
-      recentTabsDeferred = false;
-      tabsHost.replaceChildren();
-    } else if (!force && tabsHost.matches?.(':hover') && tabsHost.childElementCount > 0) {
-      recentTabsDeferred = true;
-      for (const tab of tabsHost.querySelectorAll('.recent-tab')) {
-        const isActive = Boolean(activeName) && tab.dataset.recentSession === activeName;
-        tab.classList.toggle('active', isActive);
-        tab.setAttribute('aria-selected', String(isActive));
-      }
+    renderWorkspaceTabStrip(tabsHost, tabs, {
+      activeTabId,
+      getSessionMeta: getThreadTabMeta,
+      onSelect: (tab) => { void activateWorkspaceTab(tab); },
+      onClose: closeWorkspaceTabAction,
+      disabled: state.sessionClosePending,
+    });
+  }
+  if (dropdown && !dropdown.hidden) {
+    if (!tabs.length) {
+      closeRecentDropdown();
     } else {
-      recentTabsDeferred = false;
-      tabsHost.replaceChildren(...tabItems.map(recentThreadTabButton));
+      renderWorkspaceDropdownMenu(dropdown, tabs, {
+        activeTabId,
+        getSessionMeta: getThreadTabMeta,
+        onSelect: (tab) => { void activateWorkspaceTab(tab); },
+        onClose: closeWorkspaceTabAction,
+        disabled: state.sessionClosePending,
+      });
     }
   }
-  if (dropdown && !dropdown.hidden) renderRecentDropdownMenu(dropdownItems);
+  if (workstation?.visible?.()) workstation.syncWorkspaceTabs?.();
 }
+
+workspaceTabs.subscribe(() => {
+  renderRecentTopbar();
+});
 
 function setSessionsSectionCollapsedState(collapsed) {
   const next = Boolean(collapsed);
@@ -2553,12 +2544,15 @@ function renderThreadList({ force = false } = {}) {
   const { visible: rawVisible, hidden, botCount } = sidebarThreadPartition();
   const visible = sortSessionsStable(rawVisible, (thread) => thread.tmux?.name || thread.name || thread.id);
   const recentPool = sessionVisibilityPartition().visible;
-  const recentTabItems = selectRecentSessions(recentPool, state.recentSessions, {
-    limit: DEFAULT_RECENT_TABS_LIMIT,
-    activeName: state.thread?.tmux?.name || '',
-    getName: (thread) => thread.tmux?.name || thread.name || thread.id,
-  });
-  const recentSig = computeRecentThreadsSignature(recentTabItems);
+  if (state.threads.length > 0) {
+    const liveNames = new Set(state.threads.map((thread) => thread.tmux?.name).filter(Boolean));
+    workspaceTabs.pruneSessions(liveNames);
+    workspaceTabs.seedIfEmpty(recentPool, state.recentSessions, {
+      activeName: state.thread?.tmux?.name || '',
+      getName: (thread) => thread.tmux?.name || thread.name || thread.id,
+    });
+  }
+  const recentSig = computeRecentThreadsSignature();
   syncSessionVisibilityButton(hidden.length);
   if ($('#sessionVisibilityDialog').open) updateSessionVisibilitySummary();
   const query = $('#sessionSearch')?.value || '';
@@ -2568,7 +2562,7 @@ function renderThreadList({ force = false } = {}) {
   const signature = computeThreadListSignature(searchPool, hidden.length, query, botCount, recentSig);
   if (!force && signature === threadListRenderSignature) return;
   threadListRenderSignature = signature;
-  renderRecentTopbar(recentPool, { force });
+  renderRecentTopbar();
   const scrollHost = $('#sidebarScroll');
   const scrollTop = scrollHost ? scrollHost.scrollTop : list.scrollTop;
   const collapsedHost = $('#collapsedSessionsHost');
@@ -2684,12 +2678,6 @@ function renderThreadList({ force = false } = {}) {
   else list.scrollTop = scrollTop;
 }
 
-$('#recentTabs')?.addEventListener('mouseleave', () => {
-  if (recentTabsDeferred) {
-    recentTabsDeferred = false;
-    renderThreadList({ force: true });
-  }
-});
 $('#recentTitleTrigger')?.addEventListener('click', (event) => {
   const dropdown = $('#recentDropdown');
   const trigger = $('#recentTitleTrigger');
@@ -2699,13 +2687,15 @@ $('#recentTitleTrigger')?.addEventListener('click', (event) => {
     closeRecentDropdown();
     return;
   }
-  const items = selectRecentSessions(sessionVisibilityPartition().visible, state.recentSessions, {
-    limit: DEFAULT_RECENT_SESSIONS_LIMIT,
-    activeName: state.thread?.tmux?.name || '',
-    getName: (thread) => thread.tmux?.name || thread.name || thread.id,
+  const tabs = workspaceTabs.getTabs();
+  renderWorkspaceDropdownMenu(dropdown, tabs, {
+    activeTabId: currentActiveWorkspaceTabId(),
+    getSessionMeta: getThreadTabMeta,
+    onSelect: (tab) => { void activateWorkspaceTab(tab); },
+    onClose: closeWorkspaceTabAction,
+    disabled: state.sessionClosePending,
   });
-  renderRecentDropdownMenu(items);
-  if (items.length) {
+  if (tabs.length) {
     dropdown.hidden = false;
     trigger.setAttribute('aria-expanded', 'true');
   }
@@ -5588,5 +5578,14 @@ workstation = bindWorkstation({
   openDrawer: revealSidebar, closeDrawer, newSession: openNewSession, openLegacy: (tab, opener) => alwaysOnPanel.open(tab, opener),
   onBotsChange: () => renderThreadList(),
   onCollapsedChange: () => renderThreadList(),
+  workspaceTabs,
+  onActivateTab: (tab) => { void activateWorkspaceTab(tab); },
+  onCloseTab: closeWorkspaceTabAction,
+  onCloseView: () => {
+    const activeName = state.thread?.tmux?.name || '';
+    if (activeName && !workspaceTabs.getTabs().length) workspaceTabs.open(makeSessionTab(activeName));
+    renderRecentTopbar();
+  },
+  getSessionMeta: getThreadTabMeta,
 });
 workstation.sync();

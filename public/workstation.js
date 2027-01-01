@@ -1,9 +1,16 @@
 import { reconcileChildOrder } from './keyed-children.js?v=1';
 import { renderAutomations, workstationRunLabel } from './workstation-automations.js?v=4';
-import { renderInbox } from './workstation-inbox.js?v=19';
+import { renderInbox } from './workstation-inbox.js?v=20';
 import { formatNightlyDisplay, inboxItemKey, parseProposalDisplay, safeInboxUrl, trimCleanTitle } from './inbox-format.js?v=4';
 import { executionLabel, sessionExecutionState } from './execution-status.js?v=3';
 import { clipboardFiles, readClipboardPayload } from './clipboard-files.js?v=1';
+import {
+  makeInboxItemTab,
+  makePageTab,
+  renderWorkspaceDropdownMenu,
+  renderWorkspaceTabStrip,
+  routeToWorkspaceTab,
+} from './workspace-tabs.js?v=1';
 
 const base = '/api/workstation';
 const statuses = { planned: '待开始', active: '进行中', delivered: '已交付', stopped: '已停止' };
@@ -403,16 +410,196 @@ export function liveBotSessionNames(bots, liveSessions = []) {
   return names;
 }
 
-export function bindWorkstation({ host, token, enabled, active, sessions, openSession, openDrawer, closeDrawer, newSession, openLegacy, onBotsChange, onCollapsedChange }) {
+export function bindWorkstation({
+  host,
+  token,
+  enabled,
+  active,
+  sessions,
+  openSession,
+  openDrawer,
+  closeDrawer,
+  newSession,
+  openLegacy,
+  onBotsChange,
+  onCollapsedChange,
+  workspaceTabs = null,
+  onActivateTab = null,
+  onCloseTab = null,
+  onCloseView = null,
+  getSessionMeta = null,
+}) {
   const nav = document.getElementById('workstationNav');
   const botsSection = document.getElementById('botsSection');
   const botsCountBadge = document.getElementById('botsCountBadge');
   const botsToggle = document.getElementById('botsToggle'), botsList = document.getElementById('stationBots');
   const panel = el('section', null, 'station-panel'); panel.hidden = true;
   panel.setAttribute('aria-labelledby', 'stationTitle');
-  panel.innerHTML = '<div class="station-inner"><header class="station-heading"><div class="ws-heading-main"><button class="ws-native-sidebar-toggle" type="button" aria-label="切换左边栏" title="切换左边栏" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><rect class="sidebar-toggle-pane" x="4.5" y="5.5" width="4.5" height="13" rx="1.2"/><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M9.5 4.5v15"/></svg></button><h2 id="stationTitle" tabindex="-1"></h2><div class="ws-topbar-tabs" data-head-tabs hidden></div><span class="ws-native-head-meta" data-head-meta hidden></span></div><div class="station-actions" data-tools></div></header><p class="station-error" role="status" hidden></p><div data-body></div></div>';
+  panel.innerHTML = '<div class="station-inner"><header class="station-heading"><div class="ws-heading-main"><button class="ws-native-sidebar-toggle" type="button" aria-label="切换左边栏" title="切换左边栏" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><rect class="sidebar-toggle-pane" x="4.5" y="5.5" width="4.5" height="13" rx="1.2"/><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M9.5 4.5v15"/></svg></button><button class="recent-title-trigger ws-title-trigger" data-ws-title-trigger type="button" aria-haspopup="menu" aria-expanded="false" aria-label="切换已打开标签" data-has-recent="0"><h2 id="stationTitle" tabindex="-1"></h2><span class="recent-title-caret" aria-hidden="true">▾</span></button><div class="recent-tabs ws-workspace-tabs" data-workspace-tabs role="tablist" aria-label="已打开标签" hidden></div><div class="ws-topbar-tabs" data-head-tabs hidden></div><span class="ws-native-head-meta" data-head-meta hidden></span></div><div class="station-actions" data-tools></div><div class="recent-dropdown ws-tabs-dropdown" data-ws-tabs-dropdown role="menu" aria-label="已打开标签" hidden></div></header><p class="station-error" role="status" hidden></p><div data-body></div></div>';
   host.append(panel);
-  const heading = panel.querySelector('h2'), headTabs = panel.querySelector('[data-head-tabs]'), headMeta = panel.querySelector('[data-head-meta]'), nativeSidebarBtn = panel.querySelector('.ws-native-sidebar-toggle'), tools = panel.querySelector('[data-tools]'), body = panel.querySelector('[data-body]'), error = panel.querySelector('[role=status]');
+  const headingMain = panel.querySelector('.ws-heading-main');
+  const heading = panel.querySelector('h2');
+  const wsTitleTrigger = panel.querySelector('[data-ws-title-trigger]');
+  const wsTabsHost = panel.querySelector('[data-workspace-tabs]');
+  const wsTabsDropdown = panel.querySelector('[data-ws-tabs-dropdown]');
+  const headTabs = panel.querySelector('[data-head-tabs]'), headMeta = panel.querySelector('[data-head-meta]'), nativeSidebarBtn = panel.querySelector('.ws-native-sidebar-toggle'), tools = panel.querySelector('[data-tools]'), body = panel.querySelector('[data-body]'), error = panel.querySelector('[role=status]');
+  let activeOverflow = null;
+  function closeActiveOverflowMenu({ restoreFocus = false } = {}) {
+    if (!activeOverflow) return false;
+    const { menu, btn } = activeOverflow;
+    activeOverflow = null;
+    if (menu) menu.hidden = true;
+    if (btn) {
+      btn.setAttribute('aria-expanded', 'false');
+      if (restoreFocus) btn.focus({ preventScroll: true });
+    }
+    return true;
+  }
+  function closeWsTabsDropdown({ restoreFocus = false } = {}) {
+    if (!wsTabsDropdown || wsTabsDropdown.hidden) return false;
+    wsTabsDropdown.hidden = true;
+    wsTitleTrigger?.setAttribute('aria-expanded', 'false');
+    if (restoreFocus) wsTitleTrigger?.focus({ preventScroll: true });
+    return true;
+  }
+  function currentWorkspaceTabId() {
+    return routeToWorkspaceTab(route)?.id || '';
+  }
+  function syncWorkspaceTabs() {
+    if (!workspaceTabs || !wsTabsHost) return;
+    const tabs = workspaceTabs.getTabs();
+    const activeTabId = currentWorkspaceTabId();
+    const hasTabs = tabs.length > 0;
+    headingMain?.classList.toggle('has-recent-tabs', hasTabs);
+    if (wsTitleTrigger) wsTitleTrigger.dataset.hasRecent = tabs.length > 0 ? '1' : '0';
+    renderWorkspaceTabStrip(wsTabsHost, tabs, {
+      activeTabId,
+      getSessionMeta,
+      onSelect: (tab) => {
+        closeWsTabsDropdown();
+        closeActiveOverflowMenu();
+        onActivateTab?.(tab);
+      },
+      onClose: (tab) => {
+        closeActiveOverflowMenu();
+        onCloseTab?.(tab);
+      },
+    });
+    if (wsTabsDropdown && !wsTabsDropdown.hidden) {
+      renderWorkspaceDropdownMenu(wsTabsDropdown, tabs, {
+        activeTabId,
+        getSessionMeta,
+        onSelect: (tab) => {
+          closeWsTabsDropdown();
+          onActivateTab?.(tab);
+        },
+        onClose: (tab) => {
+          onCloseTab?.(tab);
+        },
+      });
+    }
+  }
+  function recordCurrentRouteTab(nextRoute = route, opts = {}) {
+    if (!workspaceTabs || !nextRoute) return;
+    const tab = routeToWorkspaceTab(nextRoute);
+    if (!tab) return;
+    if (nextRoute.view === 'docs' && nextRoute.bbId) {
+      const bb = docsBlackboards.find(item => item.id === nextRoute.bbId);
+      if (bb?.name) tab.title = `Docs · ${trimCleanTitle(bb.name, 26)}`;
+    }
+    workspaceTabs.open(tab, opts);
+  }
+  function createTopbarOverflowMenu(items = []) {
+    const valid = items.filter(Boolean);
+    const wrap = el('div', null, 'ws-topbar-more-wrap');
+    const btn = el('button', '⋯', 'ws-topbar-btn ws-topbar-more');
+    btn.type = 'button';
+    btn.setAttribute('aria-haspopup', 'menu');
+    btn.setAttribute('aria-expanded', 'false');
+    btn.setAttribute('aria-label', '更多操作');
+    btn.title = '更多操作';
+    const menu = el('div', null, 'ws-topbar-overflow-menu');
+    menu.setAttribute('role', 'menu');
+    menu.hidden = true;
+    for (const item of valid) {
+      if (item.href) {
+        const link = el('a', item.label, `ws-topbar-menu-item${item.danger ? ' is-danger' : ''}`);
+        link.setAttribute('role', 'menuitem');
+        link.href = item.href;
+        if (item.target) link.target = item.target;
+        if (item.rel) link.rel = item.rel;
+        if (item.title) link.title = item.title;
+        link.addEventListener('click', () => closeActiveOverflowMenu());
+        menu.append(link);
+      } else {
+        const actionBtn = el('button', item.label, `ws-topbar-menu-item${item.danger ? ' is-danger' : ''}`);
+        actionBtn.type = 'button';
+        actionBtn.setAttribute('role', 'menuitem');
+        if (item.title) actionBtn.title = item.title;
+        actionBtn.addEventListener('click', () => {
+          closeActiveOverflowMenu();
+          void item.action?.(actionBtn);
+        });
+        menu.append(actionBtn);
+      }
+    }
+    btn.addEventListener('click', (event) => {
+      event.stopPropagation();
+      closeWsTabsDropdown();
+      const willOpen = menu.hidden;
+      closeActiveOverflowMenu();
+      if (willOpen) {
+        menu.hidden = false;
+        btn.setAttribute('aria-expanded', 'true');
+        activeOverflow = { menu, btn };
+      }
+    });
+    wrap.append(btn, menu);
+    return wrap;
+  }
+  wsTitleTrigger?.addEventListener('click', (event) => {
+    if (!workspaceTabs || !wsTabsDropdown || wsTitleTrigger.dataset.hasRecent !== '1') return;
+    event.stopPropagation();
+    closeActiveOverflowMenu();
+    if (!wsTabsDropdown.hidden) {
+      closeWsTabsDropdown();
+      return;
+    }
+    const tabs = workspaceTabs.getTabs();
+    renderWorkspaceDropdownMenu(wsTabsDropdown, tabs, {
+      activeTabId: currentWorkspaceTabId(),
+      getSessionMeta,
+      onSelect: (tab) => {
+        closeWsTabsDropdown();
+        onActivateTab?.(tab);
+      },
+      onClose: (tab) => {
+        onCloseTab?.(tab);
+      },
+    });
+    if (tabs.length) {
+      wsTabsDropdown.hidden = false;
+      wsTitleTrigger.setAttribute('aria-expanded', 'true');
+    }
+  });
+  document.addEventListener('pointerdown', (event) => {
+    if (wsTabsDropdown && !wsTabsDropdown.hidden) {
+      if (!wsTabsDropdown.contains(event.target) && !wsTitleTrigger?.contains(event.target)) {
+        closeWsTabsDropdown();
+      }
+    }
+    if (activeOverflow) {
+      const { menu, btn } = activeOverflow;
+      if (!menu?.contains(event.target) && !btn?.contains(event.target)) {
+        closeActiveOverflowMenu();
+      }
+    }
+  });
+  if (workspaceTabs) {
+    workspaceTabs.subscribe(() => {
+      if (route) syncWorkspaceTabs();
+    });
+  }
   nativeSidebarBtn?.addEventListener('click', () => {
     const drawerBtn = document.getElementById('drawerButton');
     if (drawerBtn) { drawerBtn.click(); return; }
@@ -698,6 +885,7 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
   }
   function openInboxItemDirect(itemKey, title, trigger = null) {
     if (route?.view === 'inbox-item' && route.itemKey === itemKey) {
+      recordCurrentRouteTab(route);
       closeDrawer?.();
       return;
     }
@@ -706,8 +894,10 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
       if (history.state?.stationKey === pageKey) {
         history.replaceState({ ...history.state, stationRoute: route }, '');
       }
+      recordCurrentRouteTab(route);
       activeInboxHandle.focusItem(itemKey);
       syncNavigation();
+      syncWorkspaceTabs();
       closeDrawer?.();
       return;
     }
@@ -730,8 +920,11 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
         if (history.state?.stationKey === pageKey) {
           history.replaceState({ ...history.state, stationRoute: route }, '');
         }
+        recordCurrentRouteTab(route);
         activePageHandle?.refreshTopbar?.();
         syncNavigation();
+      } else {
+        recordCurrentRouteTab(route);
       }
       closeDrawer?.();
       return;
@@ -742,7 +935,9 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
       if (history.state?.stationKey === pageKey) {
         history.replaceState({ ...history.state, stationRoute: route }, '');
       }
+      recordCurrentRouteTab(route);
       syncNavigation();
+      syncWorkspaceTabs();
       void activePageHandle.openPage(pageId, title).catch(err => showPageLoadError(err, current));
       closeDrawer?.();
       return;
@@ -1343,6 +1538,8 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
   }
 
   function stopView() {
+    closeActiveOverflowMenu();
+    closeWsTabsDropdown();
     revision++; route = null; depth = 0;
     panel.hidden = true;
     disposeCurrentView();
@@ -1350,6 +1547,7 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
     syncNavigation();
     for (const node of inerted) node.inert = false;
     inerted.clear();
+    onCloseView?.();
     if (opener?.isConnected && opener.getBoundingClientRect().right > 0 && opener.getClientRects().length) opener.focus({ preventScroll: true });
     else document.querySelector('#drawerButton, #menuButton')?.focus({ preventScroll: true });
     opener = null;
@@ -1443,7 +1641,16 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
       depth = event.state.stationDepth; present(event.state.stationRoute);
     } else if (route) stopView();
   });
-  panel.addEventListener('keydown', event => { if (event.key === 'Escape' && !document.querySelector('dialog[open]')) { event.preventDefault(); back(); } });
+  panel.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || document.querySelector('dialog[open]')) return;
+    if (closeActiveOverflowMenu({ restoreFocus: true }) || closeWsTabsDropdown({ restoreFocus: true })) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
+    event.preventDefault();
+    back();
+  });
 
   async function freshSessions() {
     const result = await request('/api/sessions');
@@ -2647,6 +2854,10 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
         if (history.state?.stationKey === pageKey) {
           history.replaceState({ ...history.state, stationRoute: route }, '');
         }
+        workspaceTabs?.open(makePageTab(page.id, title, {
+          inboxProposalId: route.inboxProposalId || '',
+          inboxItemKey: route.inboxItemKey || '',
+        }), { preserveOrder: true });
       }
       const timeLabel = formatPageTime(page.updatedAt || page.createdAt);
       const metaParts = [page.folder || '', timeLabel ? `更新于 ${timeLabel}` : ''].filter(Boolean);
@@ -2674,12 +2885,13 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
           btn.textContent = '…';
           try {
             await request(`/api/workstation/proposals/${encodeURIComponent(linkedPropId)}/${mode}`, 'POST', {});
-            if (route?.view === 'page-item' && route.inboxProposalId === linkedPropId) {
+            if (route?.view === 'page-item' && route.id === page.id && route.inboxProposalId === linkedPropId) {
               route = { view: 'page-item', id: route.id, title: route.title };
               if (history.state?.stationKey === pageKey) {
                 history.replaceState({ ...history.state, stationRoute: route }, '');
               }
             }
+            workspaceTabs?.updatePageMeta(page.id, { title, inboxProposalId: '', inboxItemKey: '' });
             void refreshInboxCounts();
             paintPageTopbar(page);
             syncNavigation();
@@ -2699,6 +2911,7 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
                     history.replaceState({ ...history.state, stationRoute: route }, '');
                   }
                 }
+                workspaceTabs?.updatePageMeta(page.id, { title, inboxProposalId: linkedPropId, inboxItemKey: prevInboxItemKey });
                 await refreshInboxCounts();
                 activePageHandle?.refreshTopbar?.();
                 syncNavigation();
@@ -2716,11 +2929,6 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
         dismissPropBtn.onclick = () => void runInboxAction('dismiss', dismissPropBtn);
         barNodes.push(markReadBtn, dismissPropBtn);
       }
-      if (page.source?.session) {
-        const sessBtn = button(`会话 ${page.source.session}`, btn => withAction(btn, () => jumpByName(page.source.session)), 'ws-topbar-btn');
-        sessBtn.title = `打开来源会话 ${page.source.session}`;
-        barNodes.push(sessBtn);
-      }
 
       annotateToggleBtn = el('button', '批注', 'ws-topbar-btn');
       annotateToggleBtn.type = 'button';
@@ -2734,77 +2942,75 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
       };
       barNodes.push(annotateToggleBtn);
 
-      const shareBtn = el('button', '分享', 'ws-topbar-btn');
-      shareBtn.type = 'button';
-      shareBtn.title = '生成 7 天安全分享链接并复制';
-      shareBtn.onclick = async () => {
-        if (shareBtn.disabled) return;
-        shareBtn.disabled = true;
-        shareBtn.textContent = '…';
-        try {
-          const data = await request('/api/pages/' + encodeURIComponent(page.id) + '/share', 'POST', { ttl: '7d' });
-          const url = new URL(data.url, location.origin).href;
-          const until = data.expiresAt ? new Date(data.expiresAt).toLocaleString('zh-CN', { hour12: false }) : '';
-          shareBtn.title = until ? `安全分享链接（有效至 ${until}）` : '安全分享链接';
-          const copied = await copyTextToDevice(url);
-          if (copied) shareBtn.textContent = '已复制';
-          else {
-            window.prompt('安全分享链接（7 天有效）', url);
-            shareBtn.textContent = '已生成';
+      const overflowItems = [];
+      if (page.source?.session) {
+        overflowItems.push({
+          label: `打开来源会话 · ${page.source.session}`,
+          title: `打开来源会话 ${page.source.session}`,
+          action: () => jumpByName(page.source.session),
+        });
+      }
+      overflowItems.push({
+        label: '分享 7 天安全链接',
+        title: '生成 7 天安全分享链接并复制',
+        action: async () => {
+          try {
+            const data = await request('/api/pages/' + encodeURIComponent(page.id) + '/share', 'POST', { ttl: '7d' });
+            const url = new URL(data.url, location.origin).href;
+            const copied = await copyTextToDevice(url);
+            if (copied) showSidebarToast('已复制 7 天安全分享链接');
+            else window.prompt('安全分享链接（7 天有效）', url);
+          } catch (err) {
+            showError(err.message || '分享失败');
           }
-          setTimeout(() => { shareBtn.textContent = '分享'; }, 2000);
-        } catch (err) {
-          shareBtn.textContent = '失败';
-          showError(err.message || '分享失败');
-          setTimeout(() => { shareBtn.textContent = '分享'; }, 2000);
-        } finally {
-          shareBtn.disabled = false;
-        }
-      };
-      barNodes.push(shareBtn);
-
-      const openNewTab = el('a', '新标签 ↗', 'ws-topbar-btn');
-      openNewTab.href = '/pages/' + encodeURIComponent(page.id);
-      openNewTab.target = '_blank';
-      openNewTab.rel = 'noopener';
-      openNewTab.title = '在新标签页打开完整页面';
-      barNodes.push(openNewTab);
-
-      const deleteBtn = el('button', '删除', 'ws-topbar-btn ws-topbar-danger');
-      deleteBtn.type = 'button';
-      deleteBtn.title = '永久删除此页面';
-      deleteBtn.onclick = async () => {
-        if (!window.confirm(`确认永久删除页面「${title}」？此操作不可恢复。`)) return;
-        deleteBtn.disabled = true;
-        deleteBtn.textContent = '…';
-        try {
-          await request('/api/pages/' + encodeURIComponent(page.id), 'DELETE');
-          pageDetailCache.delete(page.id);
-          const currentList = Array.isArray(outboxPreviewPages) ? outboxPreviewPages : [];
-          const oldIdx = currentList.findIndex(item => item.id === page.id);
-          const remaining = currentList.filter(item => item.id !== page.id);
-          updatePagesBadge(remaining.length, remaining);
-          if (remaining.length) {
-            const next = remaining[Math.min(Math.max(oldIdx, 0), remaining.length - 1)];
-            openPageItemDirect(next.id, next.title || next.id);
-          } else {
-            await close();
+        },
+      });
+      overflowItems.push({
+        label: '新标签打开 ↗',
+        href: '/pages/' + encodeURIComponent(page.id),
+        target: '_blank',
+        rel: 'noopener',
+        title: '在新标签页打开完整页面',
+      });
+      overflowItems.push({
+        label: 'Outbox 全部页面',
+        title: '打开 Outbox 全部页面列表',
+        action: () => navigate({ view: 'pages' }, null, true),
+      });
+      overflowItems.push({
+        label: '删除页面',
+        title: '永久删除此页面',
+        danger: true,
+        action: async () => {
+          if (!window.confirm(`确认永久删除页面「${title}」？此操作不可恢复。`)) return;
+          try {
+            await request('/api/pages/' + encodeURIComponent(page.id), 'DELETE');
+            pageDetailCache.delete(page.id);
+            const currentList = Array.isArray(outboxPreviewPages) ? outboxPreviewPages : [];
+            const oldIdx = currentList.findIndex(item => item.id === page.id);
+            const remaining = currentList.filter(item => item.id !== page.id);
+            updatePagesBadge(remaining.length, remaining);
+            const nextTab = workspaceTabs?.close(`page:${page.id}`, currentWorkspaceTabId()) || null;
+            if (nextTab && onActivateTab) {
+              onActivateTab(nextTab);
+            } else if (remaining.length) {
+              const next = remaining[Math.min(Math.max(oldIdx, 0), remaining.length - 1)];
+              openPageItemDirect(next.id, next.title || next.id);
+            } else {
+              await close();
+            }
+          } catch (err) {
+            showError(err.message || '删除页面失败');
           }
-        } catch (err) {
-          deleteBtn.disabled = false;
-          deleteBtn.textContent = '删除';
-          showError(err.message || '删除页面失败');
-        }
-      };
-      barNodes.push(deleteBtn);
-
-      const allPagesBtn = button('全部', () => navigate({ view: 'pages' }, allPagesBtn, true), 'ws-topbar-btn');
-      allPagesBtn.title = '打开 Outbox 全部页面列表';
-      barNodes.push(allPagesBtn);
-
-      const backBtn = button(depth < 2 ? '返回会话' : '返回', back, 'ws-topbar-btn ws-topbar-close');
-      backBtn.title = '返回会话（Esc）';
-      barNodes.push(backBtn);
+        },
+      });
+      overflowItems.push({
+        label: depth < 2 ? '返回会话' : '返回',
+        title: '返回会话（Esc）',
+        action: () => back(),
+      });
+      barNodes.push(createTopbarOverflowMenu(overflowItems));
+      closeActiveOverflowMenu();
       tools.replaceChildren(...barNodes);
     }
 
@@ -3457,6 +3663,10 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
         btn.onclick = () => {
           if (selectedBbId === bb.id) return;
           selectedBbId = bb.id;
+          if (route?.view === 'docs') {
+            route = { ...route, bbId: bb.id };
+            recordCurrentRouteTab(route);
+          }
           if (route?.view === 'docs') {
             route = { view: 'docs', bbId: bb.id };
             if (history.state?.stationKey === pageKey) {
@@ -4988,6 +5198,8 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
 
   function paint() {
     if (!route) return;
+    closeActiveOverflowMenu();
+    closeWsTabsDropdown();
     const current = revision, view = route.view;
     const isFixedFrameView = view === 'inbox-item' || view === 'page-item';
     panel.classList.add('is-native-workspace');
@@ -5002,7 +5214,7 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
       pages: 'Outbox',
       docs: 'Docs',
       drive: 'Drive',
-      'inbox-item': 'Inbox',
+      'inbox-item': route.title || 'Inbox',
       'page-item': route.title || 'Outbox',
       automations: 'Automations',
       bind: '绑定 Bot',
@@ -5010,6 +5222,8 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
       bot: bot?.name || 'Bot',
     })[view];
     heading.title = heading.textContent;
+    recordCurrentRouteTab(route);
+    syncWorkspaceTabs();
     setTopbarTools([]);
     showError(''); disposeCurrentView(); body.replaceChildren();
     if (view === 'inbox' || view === 'inbox-item') {
@@ -5027,6 +5241,7 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
         onCountsChange: updateInboxBadges,
         headerMeta: headMeta,
         headerTools: tools,
+        renderOverflowMenu: createTopbarOverflowMenu,
         backLabel: depth < 2 ? '返回会话' : '返回',
         onBack: back,
         ...(isSingle ? {
@@ -5036,10 +5251,16 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
             if (current !== revision || route?.view !== 'inbox-item') return;
             const changed = route.itemKey !== itemKey || route.title !== title;
             route = { view: 'inbox-item', itemKey, title: title || 'Inbox' };
+            heading.textContent = route.title;
+            heading.title = route.title;
             if (changed && history.state?.stationKey === pageKey) {
               history.replaceState({ ...history.state, stationRoute: route }, '');
             }
+            if (changed) {
+              workspaceTabs?.open(makeInboxItemTab(itemKey, route.title), { preserveOrder: true });
+            }
             syncNavigation();
+            syncWorkspaceTabs();
           },
         } : {}),
       }).then(handle => {
@@ -5293,11 +5514,41 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
     return entries;
   }
 
+  function openWorkspaceTab(tab) {
+    if (!tab || !available()) return false;
+    if (tab.kind === 'page' && tab.pageId) {
+      openPageItemDirect(tab.pageId, tab.title || tab.pageId, null, {
+        inboxProposalId: tab.inboxProposalId || '',
+        inboxItemKey: tab.inboxItemKey || '',
+      });
+      return true;
+    }
+    if (tab.kind === 'inbox-item' && tab.inboxItemKey) {
+      openInboxItemDirect(tab.inboxItemKey, tab.title || 'Inbox');
+      return true;
+    }
+    if (tab.kind === 'view' && tab.view) {
+      const nextRoute = { view: tab.view, ...(tab.bbId ? { bbId: tab.bbId } : {}) };
+      if (route?.view === tab.view && (route.bbId || '') === (tab.bbId || '')) {
+        recordCurrentRouteTab(route);
+        closeDrawer?.();
+        return true;
+      }
+      const replace = Boolean(route);
+      navigate(nextRoute, null, replace);
+      return true;
+    }
+    return false;
+  }
+
   return {
     sync,
     close,
     visible: () => Boolean(route),
     closing: () => Boolean(pendingClose),
+    activeTabId: currentWorkspaceTabId,
+    openWorkspaceTab,
+    syncWorkspaceTabs,
     botSessionNames,
     collapsedState: buildCollapsedState,
     openCollapsedNav,

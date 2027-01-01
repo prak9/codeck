@@ -445,18 +445,21 @@ test('Topbar Recent tabs (desktop) and title dropdown (mobile) rank by MRU + ser
   }
   for (const source of [appJs, remoteJs]) {
     assert.match(source, /SESSION_RECENT_INTERACTIONS_STORAGE_KEY/);
-    assert.match(source, /DEFAULT_RECENT_TABS_LIMIT/);
-    assert.match(source, /selectRecentSessions/);
+    assert.match(source, /workspace-tabs\.js\?v=1/);
+    assert.match(source, /DEFAULT_WORKSPACE_TABS_LIMIT/);
+    assert.match(source, /createWorkspaceTabStore/);
     assert.match(source, /recordRecentSessionInteraction/);
     assert.match(source, /renderRecentTopbar/);
-    assert.match(source, /recentTabsDeferred/);
     assert.match(source, /closeRecentDropdown/);
   }
   const wsCss = fs.readFileSync(new URL('../public/workstation.css', import.meta.url), 'utf8');
   assert.doesNotMatch(wsCss, /\.station-recent-section/);
   assert.match(wsCss, /\.recent-tabs\s*\{/);
   assert.match(wsCss, /\.recent-tab\s*\{/);
+  assert.match(wsCss, /\.recent-tab-close\s*\{/);
   assert.match(wsCss, /\.recent-title-trigger\s*\{/);
   assert.match(wsCss, /\.recent-dropdown\s*\{/);
   assert.match(wsCss, /\.recent-dropdown-item\s*\{/);
+  assert.match(wsCss, /\.recent-dropdown-close\s*\{/);
+  assert.match(wsCss, /\.ws-topbar-overflow-menu\s*\{/);
 });

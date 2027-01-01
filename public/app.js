@@ -2,7 +2,15 @@ import { bindWorkfiles, uploadWorkContext } from './workfiles.js?v=5';
 import { renderSessionProgress } from './session-progress.js?v=2';
 import { bindHistorySearch } from './history-search.js?v=4';
 import { bindAlwaysOnPanel } from './always-on-panel.js?v=8';
-import { bindWorkstation, filterQuickSwitchWorkstationItems, workstationTarget } from './workstation.js?v=56';
+import { bindWorkstation, filterQuickSwitchWorkstationItems, workstationTarget } from './workstation.js?v=57';
+import {
+  DEFAULT_WORKSPACE_TABS_LIMIT,
+  createWorkspaceTabStore,
+  makeSessionTab,
+  renderWorkspaceDropdownMenu,
+  renderWorkspaceTabStrip,
+  workspaceTabsSignature,
+} from './workspace-tabs.js?v=1';
 import { sessionExecutionState, executionLabel, checkpointLabel } from './execution-status.js?v=3';
 import { createTerminalStream, decodeTerminalSocketMessage } from './terminal-stream.js?v=2';
 import { bindMobileScroll } from './mobile-scroll.js?v=3';
@@ -753,7 +761,7 @@ function setCollapsedSessionsDrawerOpen(open, folderPrefix = '') {
   state.collapsedSessionsDrawerOpen = saveCollapsedSessionsDrawerOpen(localStorage, next);
 }
 
-let recentTabsDeferred = false;
+const workspaceTabs = createWorkspaceTabStore({ storage: localStorage, limit: DEFAULT_WORKSPACE_TABS_LIMIT });
 let lastTerminalInputRecentAt = 0;
 
 function compactRecentTime(ts) {
@@ -768,9 +776,48 @@ function compactRecentTime(ts) {
   return `${Math.floor(hours / 24)}d`;
 }
 
+function getSessionTabMeta(sessionName) {
+  const session = state.sessions.find((item) => item.name === sessionName);
+  if (!session) return { status: 'done', statusLabel: '', timeText: '' };
+  const status = resolveSessionStatus(session);
+  const statusLabel = sessionExecutionLabel(session);
+  const recentRec = state.recentSessions.find((entry) => entry.name === sessionName);
+  const at = Math.max(Number(recentRec?.at) || 0, Number(session.interactionAt) || 0, Number(session.activityAt) || 0);
+  return { status, statusLabel, timeText: compactRecentTime(at) };
+}
+
+function currentActiveWorkspaceTabId() {
+  if (workstation?.visible?.()) return workstation.activeTabId?.() || '';
+  return state.active ? `session:${state.active}` : '';
+}
+
+function activateWorkspaceTab(tab) {
+  if (!tab) return;
+  closeRecentDropdown();
+  if (tab.kind === 'session') {
+    switchToSession(tab.session, { forceReconnect: true });
+    return;
+  }
+  workstation?.openWorkspaceTab?.(tab);
+}
+
+function closeWorkspaceTabAction(tab) {
+  if (!tab) return;
+  const activeId = currentActiveWorkspaceTabId();
+  const nextTab = workspaceTabs.close(tab.id, activeId);
+  if (tab.id === activeId) {
+    if (nextTab) {
+      activateWorkspaceTab(nextTab);
+    } else if (workstation?.visible?.()) {
+      void workstation.close();
+    }
+  }
+}
+
 function recordRecentSessionInteraction(sessionName, at = Date.now(), { render = true } = {}) {
   if (!sessionName) return;
   state.recentSessions = saveRecentSessions(localStorage, recordRecentSession(state.recentSessions, sessionName, at));
+  workspaceTabs.open(makeSessionTab(sessionName, at));
   if (render) renderSessions({ force: true });
 }
 
@@ -784,69 +831,43 @@ function closeRecentDropdown({ restoreFocus = false } = {}) {
   }
 }
 
-function renderRecentDropdownMenu(items) {
-  const dropdown = $('#recentDropdown');
-  if (!dropdown) return;
-  if (!items.length) {
-    dropdown.replaceChildren();
-    closeRecentDropdown();
-    return;
-  }
-  const rows = items.map((entry) => {
-    const session = entry.item;
-    const status = resolveSessionStatus(session);
-    const statusLabel = sessionExecutionLabel(session);
-    const timeText = compactRecentTime(entry.at);
-    const active = session.name === state.active;
-    const title = [session.name, statusLabel, timeText].filter(Boolean).join(' · ');
-    return `<button type="button" class="recent-dropdown-item${active ? ' active' : ''}" role="menuitem" data-recent-session="${escapeHtml(session.name)}" data-status="${escapeHtml(status)}" title="${escapeHtml(title)}"><span class="presence ${status}" aria-hidden="true"></span><span class="recent-dropdown-name">${escapeHtml(session.name)}</span>${timeText ? `<span class="recent-dropdown-time">${escapeHtml(timeText)}</span>` : ''}</button>`;
-  }).join('');
-  dropdown.innerHTML = `<div class="recent-dropdown-head">最近会话</div>${rows}`;
-}
-
-function renderRecentTopbar(recentPool, { force = false } = {}) {
+function renderRecentTopbar() {
   const tabsHost = $('#recentTabs');
   const heading = $('.terminal-heading');
   const trigger = $('#recentTitleTrigger');
   const dropdown = $('#recentDropdown');
-  const tabItems = selectRecentSessions(recentPool, state.recentSessions, {
-    limit: DEFAULT_RECENT_TABS_LIMIT,
-    activeName: state.active || '',
-  });
-  const dropdownItems = selectRecentSessions(recentPool, state.recentSessions, {
-    limit: DEFAULT_RECENT_SESSIONS_LIMIT,
-    activeName: state.active || '',
-  });
-  const hasTabs = tabItems.length > 0;
+  const tabs = workspaceTabs.getTabs();
+  const activeTabId = currentActiveWorkspaceTabId();
+  const hasTabs = tabs.length > 0;
+  const hasSwitchable = tabs.length > 1 || tabs.some((tab) => tab.kind !== 'session' || tab.id !== activeTabId);
   if (heading) heading.classList.toggle('has-recent-tabs', hasTabs);
-  if (trigger) trigger.dataset.hasRecent = dropdownItems.length > 1 ? '1' : '0';
+  if (trigger) trigger.dataset.hasRecent = hasSwitchable ? '1' : '0';
   if (tabsHost) {
-    tabsHost.hidden = !hasTabs;
-    if (!hasTabs) {
-      recentTabsDeferred = false;
-      tabsHost.replaceChildren();
-    } else if (!force && tabsHost.matches?.(':hover') && tabsHost.childElementCount > 0) {
-      recentTabsDeferred = true;
-      for (const tab of tabsHost.querySelectorAll('.recent-tab')) {
-        const isActive = tab.dataset.recentSession === state.active;
-        tab.classList.toggle('active', isActive);
-        tab.setAttribute('aria-selected', String(isActive));
-      }
+    renderWorkspaceTabStrip(tabsHost, tabs, {
+      activeTabId,
+      getSessionMeta: getSessionTabMeta,
+      onSelect: activateWorkspaceTab,
+      onClose: closeWorkspaceTabAction,
+    });
+  }
+  if (dropdown && !dropdown.hidden) {
+    if (!tabs.length) {
+      closeRecentDropdown();
     } else {
-      recentTabsDeferred = false;
-      tabsHost.innerHTML = tabItems.map((entry) => {
-        const session = entry.item;
-        const status = resolveSessionStatus(session);
-        const statusLabel = sessionExecutionLabel(session);
-        const timeText = compactRecentTime(entry.at);
-        const active = session.name === state.active;
-        const title = [session.name, statusLabel, timeText].filter(Boolean).join(' · ');
-        return `<button type="button" class="recent-tab${active ? ' active' : ''}" role="tab" aria-selected="${active}" data-recent-session="${escapeHtml(session.name)}" data-status="${escapeHtml(status)}" title="${escapeHtml(title)}"><span class="presence ${status}" aria-hidden="true"></span><span class="recent-tab-name">${escapeHtml(session.name)}</span></button>`;
-      }).join('');
+      renderWorkspaceDropdownMenu(dropdown, tabs, {
+        activeTabId,
+        getSessionMeta: getSessionTabMeta,
+        onSelect: activateWorkspaceTab,
+        onClose: closeWorkspaceTabAction,
+      });
     }
   }
-  if (dropdown && !dropdown.hidden) renderRecentDropdownMenu(dropdownItems);
+  if (workstation?.visible?.()) workstation.syncWorkspaceTabs?.();
 }
+
+workspaceTabs.subscribe(() => {
+  renderRecentTopbar();
+});
 
 function setSessionsSectionCollapsedState(collapsed) {
   const next = Boolean(collapsed);
@@ -1312,13 +1333,11 @@ function renderSessions({ force = false } = {}) {
   // 那是和 xterm 抢主线程、让打字发涩的原因。
   const { visible: rawVisible, hidden, botCount, botKey } = sidebarSessionPartition();
   const recentPool = sessionVisibilityPartition().visible;
-  const recentTabItems = selectRecentSessions(recentPool, state.recentSessions, {
-    limit: DEFAULT_RECENT_TABS_LIMIT,
-    activeName: state.active || '',
-  });
-  const recentSig = recentTabItems
-    .map((entry) => `${entry.name}:${resolveSessionStatus(entry.item)}:${compactRecentTime(entry.at)}:${entry.name === state.active ? 1 : 0}`)
-    .join(',');
+  if (state.sessions.length > 0) {
+    workspaceTabs.pruneSessions(new Set(state.sessions.map((item) => item.name)));
+    workspaceTabs.seedIfEmpty(recentPool, state.recentSessions, { activeName: state.active || '' });
+  }
+  const recentSig = workspaceTabsSignature(workspaceTabs.getTabs(), currentActiveWorkspaceTabId(), getSessionTabMeta);
   const stationCollapsed = workstation?.collapsedState?.() || { signature: '', navItems: [], bots: [] };
   const signature = sessionsRenderSignature(state.sessions, {
     status: session => `${resolveSessionStatus(session)}:${sessionExecutionLabel(session)}`,
@@ -1341,7 +1360,7 @@ function renderSessions({ force = false } = {}) {
   });
   if (!force && signature === sessionRenderSignature) return;
   sessionRenderSignature = signature;
-  renderRecentTopbar(recentPool, { force });
+  renderRecentTopbar();
   const scrollHost = $('#sidebarScroll');
   const scrollTop = scrollHost ? scrollHost.scrollTop : list.scrollTop;
   const collapsedHost = $('#collapsedSessionsHost');
@@ -1453,19 +1472,6 @@ function renderSessions({ force = false } = {}) {
   else list.scrollTop = scrollTop;
 }
 
-$('#recentTabs')?.addEventListener('click', (event) => {
-  const tab = event.target.closest?.('.recent-tab[data-recent-session]');
-  if (!tab?.dataset.recentSession) return;
-  event.preventDefault();
-  closeRecentDropdown();
-  switchToSession(tab.dataset.recentSession, { forceReconnect: true });
-});
-$('#recentTabs')?.addEventListener('mouseleave', () => {
-  if (recentTabsDeferred) {
-    recentTabsDeferred = false;
-    renderSessions({ force: true });
-  }
-});
 $('#recentTitleTrigger')?.addEventListener('click', (event) => {
   const dropdown = $('#recentDropdown');
   const trigger = $('#recentTitleTrigger');
@@ -1481,22 +1487,17 @@ $('#recentTitleTrigger')?.addEventListener('click', (event) => {
     overflow.hidden = true;
     $('#mobileTerminalMoreButton')?.setAttribute('aria-expanded', 'false');
   }
-  const items = selectRecentSessions(sessionVisibilityPartition().visible, state.recentSessions, {
-    limit: DEFAULT_RECENT_SESSIONS_LIMIT,
-    activeName: state.active || '',
+  const tabs = workspaceTabs.getTabs();
+  renderWorkspaceDropdownMenu(dropdown, tabs, {
+    activeTabId: currentActiveWorkspaceTabId(),
+    getSessionMeta: getSessionTabMeta,
+    onSelect: activateWorkspaceTab,
+    onClose: closeWorkspaceTabAction,
   });
-  renderRecentDropdownMenu(items);
-  if (items.length) {
+  if (tabs.length) {
     dropdown.hidden = false;
     trigger.setAttribute('aria-expanded', 'true');
   }
-});
-$('#recentDropdown')?.addEventListener('click', (event) => {
-  const item = event.target.closest?.('.recent-dropdown-item[data-recent-session]');
-  if (!item?.dataset.recentSession) return;
-  event.preventDefault();
-  closeRecentDropdown();
-  switchToSession(item.dataset.recentSession, { forceReconnect: true });
 });
 document.addEventListener('pointerdown', (event) => {
   const dropdown = $('#recentDropdown');
@@ -2426,9 +2427,9 @@ function markActiveSession(session, { record = false } = {}) {
     renderSessions();
   }
   for (const tab of document.querySelectorAll('#recentTabs .recent-tab')) {
-    const isActive = tab.dataset.recentSession === session;
+    const isActive = !workstation?.visible?.() && tab.dataset.tabId === `session:${session}`;
     tab.classList.toggle('active', isActive);
-    tab.setAttribute('aria-selected', String(isActive));
+    tab.querySelector('.recent-tab-btn')?.setAttribute('aria-selected', String(isActive));
   }
   const scope = $('#sidebar') || $('#sessionList');
   for (const row of scope.querySelectorAll('[data-session]')) {
@@ -2772,6 +2773,7 @@ async function renameSession(currentName) {
       method: 'PATCH', body: JSON.stringify({ name: newName }),
     });
     state.recentSessions = saveRecentSessions(localStorage, renameRecentSession(state.recentSessions, currentName, newName));
+    workspaceTabs.renameSession(currentName, newName);
     if (state.active === currentName) {
       state.active = newName;
       syncTerminalSessionLocation(newName);
@@ -3824,5 +3826,13 @@ workstation = bindWorkstation({
   openLegacy: (tab, opener) => alwaysOnPanel.open(tab, opener),
   onBotsChange: () => renderSessions(),
   onCollapsedChange: () => renderSessions(),
+  workspaceTabs,
+  onActivateTab: activateWorkspaceTab,
+  onCloseTab: closeWorkspaceTabAction,
+  onCloseView: () => {
+    if (state.active && !workspaceTabs.getTabs().length) workspaceTabs.open(makeSessionTab(state.active));
+    renderRecentTopbar();
+  },
+  getSessionMeta: getSessionTabMeta,
 });
 workstation.sync();

@@ -253,6 +253,7 @@ export async function renderInbox(host, {
   onSelectItem = null,
   headerMeta = null,
   headerTools = null,
+  renderOverflowMenu = null,
   backLabel = '返回会话',
   onBack = null,
 }) {
@@ -1260,14 +1261,24 @@ export async function renderInbox(host, {
         viewMode = 'inbox';
         await load();
       }, 'ws-topbar-btn');
-      const refreshBtn = actionButton('刷新', () => loadReadList(), 'ws-topbar-btn');
-      const barNodes = [backToInbox, refreshBtn];
-      if (typeof onBack === 'function') {
-        const closeBtn = actionButton(backLabel, () => onBack(), 'ws-topbar-btn ws-topbar-close');
-        closeBtn.title = '返回会话（Esc）';
-        barNodes.push(closeBtn);
+      if (typeof renderOverflowMenu === 'function') {
+        const overflowItems = [
+          { label: '刷新', action: () => loadReadList() },
+        ];
+        if (typeof onBack === 'function') {
+          overflowItems.push({ label: backLabel, title: '返回会话（Esc）', action: () => onBack() });
+        }
+        headerTools.replaceChildren(backToInbox, renderOverflowMenu(overflowItems));
+      } else {
+        const refreshBtn = actionButton('刷新', () => loadReadList(), 'ws-topbar-btn');
+        const barNodes = [backToInbox, refreshBtn];
+        if (typeof onBack === 'function') {
+          const closeBtn = actionButton(backLabel, () => onBack(), 'ws-topbar-btn ws-topbar-close');
+          closeBtn.title = '返回会话（Esc）';
+          barNodes.push(closeBtn);
+        }
+        headerTools.replaceChildren(...barNodes);
       }
-      headerTools.replaceChildren(...barNodes);
     } else {
       summaryLine.textContent = readSummary;
       toolbarActions.replaceChildren(
@@ -1346,20 +1357,35 @@ export async function renderInbox(host, {
       : `待办已清空 · ${updatesCount} 个运行中会话`;
     if (headerTools) {
       if (headerMeta) { headerMeta.textContent = overviewSummary; headerMeta.hidden = false; }
-      const barNodes = [
-        actionButton(readCount > 0 ? `已读 (${readCount})` : '已读列表', async () => {
-          viewMode = 'read';
-          await loadReadList();
-        }, 'ws-topbar-btn'),
-        actionButton('＋ 新建提议', () => openComposer(), 'ws-topbar-btn ws-topbar-primary'),
-        actionButton('刷新', () => load(), 'ws-topbar-btn'),
-      ];
-      if (typeof onBack === 'function') {
-        const closeBtn = actionButton(backLabel, () => onBack(), 'ws-topbar-btn ws-topbar-close');
-        closeBtn.title = '返回会话（Esc）';
-        barNodes.push(closeBtn);
+      const newBtn = actionButton('＋ 新建提议', () => openComposer(), 'ws-topbar-btn ws-topbar-primary');
+      if (typeof renderOverflowMenu === 'function') {
+        const overflowItems = [
+          {
+            label: readCount > 0 ? `已读列表 (${readCount})` : '已读列表',
+            action: async () => { viewMode = 'read'; await loadReadList(); },
+          },
+          { label: '刷新', action: () => load() },
+        ];
+        if (typeof onBack === 'function') {
+          overflowItems.push({ label: backLabel, title: '返回会话（Esc）', action: () => onBack() });
+        }
+        headerTools.replaceChildren(newBtn, renderOverflowMenu(overflowItems));
+      } else {
+        const barNodes = [
+          actionButton(readCount > 0 ? `已读 (${readCount})` : '已读列表', async () => {
+            viewMode = 'read';
+            await loadReadList();
+          }, 'ws-topbar-btn'),
+          newBtn,
+          actionButton('刷新', () => load(), 'ws-topbar-btn'),
+        ];
+        if (typeof onBack === 'function') {
+          const closeBtn = actionButton(backLabel, () => onBack(), 'ws-topbar-btn ws-topbar-close');
+          closeBtn.title = '返回会话（Esc）';
+          barNodes.push(closeBtn);
+        }
+        headerTools.replaceChildren(...barNodes);
       }
-      headerTools.replaceChildren(...barNodes);
     } else {
       summaryLine.textContent = overviewSummary;
       toolbarActions.replaceChildren(
@@ -1630,14 +1656,20 @@ export async function renderInbox(host, {
     if (latestData) paintSingleItem(latestData);
   }
 
-  function paintSingleHeader(metaText, buttons = []) {
+  function paintSingleHeader(metaText, buttons = [], overflowItems = null) {
     if (headerMeta) {
       headerMeta.textContent = metaText || '';
       headerMeta.hidden = !metaText;
     }
     if (headerTools) {
       const nodes = [...buttons];
-      if (typeof onBack === 'function') {
+      if (Array.isArray(overflowItems) && typeof renderOverflowMenu === 'function') {
+        const items = [...overflowItems];
+        if (typeof onBack === 'function') {
+          items.push({ label: backLabel, title: '返回会话（Esc）', action: () => onBack() });
+        }
+        if (items.length) nodes.push(renderOverflowMenu(items));
+      } else if (typeof onBack === 'function') {
         const closeBtn = actionButton(backLabel, () => onBack(), 'ws-topbar-btn ws-topbar-close');
         closeBtn.title = '返回会话（Esc）';
         nodes.push(closeBtn);
@@ -1663,15 +1695,26 @@ export async function renderInbox(host, {
     if (!entries.length) {
       activeItemIndex = 0;
       if (nativeActionBar) nativeActionBar.hidden = true;
-      const bar = [];
-      if (typeof openAllInbox === 'function') {
-        const allBtn = actionButton('全部', () => openAllInbox(), 'ws-topbar-btn');
-        allBtn.title = '打开全部 Inbox 视图';
-        bar.push(allBtn);
+      if (typeof renderOverflowMenu === 'function') {
+        const overflow = [];
+        if (typeof openAllInbox === 'function') {
+          overflow.push({ label: '全部 Inbox', title: '打开全部 Inbox 视图', action: () => openAllInbox() });
+        }
+        overflow.push({ label: '刷新', action: () => load() });
+        paintSingleHeader('待处理已清空', [
+          actionButton('已读列表', async () => { viewMode = 'read'; await loadReadList(); }, 'ws-topbar-btn'),
+        ], overflow);
+      } else {
+        const bar = [];
+        if (typeof openAllInbox === 'function') {
+          const allBtn = actionButton('全部', () => openAllInbox(), 'ws-topbar-btn');
+          allBtn.title = '打开全部 Inbox 视图';
+          bar.push(allBtn);
+        }
+        bar.push(actionButton('已读列表', async () => { viewMode = 'read'; await loadReadList(); }, 'ws-topbar-btn'));
+        bar.push(actionButton('刷新', () => load(), 'ws-topbar-btn'));
+        paintSingleHeader('待处理已清空', bar);
       }
-      bar.push(actionButton('已读列表', async () => { viewMode = 'read'; await loadReadList(); }, 'ws-topbar-btn'));
-      bar.push(actionButton('刷新', () => load(), 'ws-topbar-btn'));
-      paintSingleHeader('待处理已清空', bar);
 
       const doneCard = el('article', null, 'ws-inbox-single-done');
       doneCard.append(
@@ -1709,14 +1752,24 @@ export async function renderInbox(host, {
       nextBtn.setAttribute('aria-label', '下一条');
       bar.push(prevBtn, nextBtn);
     }
-    if (typeof openAllInbox === 'function') {
-      const allBtn = actionButton('全部', () => openAllInbox(), 'ws-topbar-btn');
-      allBtn.title = '打开全部 Inbox 视图';
-      bar.push(allBtn);
+    if (typeof renderOverflowMenu === 'function') {
+      const overflow = [];
+      if (typeof openAllInbox === 'function') {
+        overflow.push({ label: '全部 Inbox', title: '打开全部 Inbox 视图', action: () => openAllInbox() });
+      }
+      overflow.push({ label: '已读列表', action: async () => { viewMode = 'read'; await loadReadList(); } });
+      overflow.push({ label: '刷新', action: () => load() });
+      paintSingleHeader(`第 ${idx + 1} / ${entries.length} 条`, bar, overflow);
+    } else {
+      if (typeof openAllInbox === 'function') {
+        const allBtn = actionButton('全部', () => openAllInbox(), 'ws-topbar-btn');
+        allBtn.title = '打开全部 Inbox 视图';
+        bar.push(allBtn);
+      }
+      const refreshBtn = actionButton('刷新', () => load(), 'ws-topbar-btn');
+      bar.push(refreshBtn);
+      paintSingleHeader(`第 ${idx + 1} / ${entries.length} 条`, bar);
     }
-    const refreshBtn = actionButton('刷新', () => load(), 'ws-topbar-btn');
-    bar.push(refreshBtn);
-    paintSingleHeader(`第 ${idx + 1} / ${entries.length} 条`, bar);
 
     const card = entries[idx].render();
     card.classList.add('ws-inbox-card-native');
