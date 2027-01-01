@@ -110,9 +110,9 @@ test('remote light theme uses the neutral floating surfaces from the supplied re
   assert.match(css, /:root\[data-theme="light"\] \.composer\s*\{[^}]*border-radius:\s*29px;[^}]*background:\s*#fff;[^}]*box-shadow:\s*0 12px 36px #00000012/s);
   assert.match(css, /:root\[data-theme="light"\] \.sheet\s*\{[^}]*background:\s*#fff;/s);
   assert.match(html, /\/remote\.css\?v=68/);
-  assert.match(html, /\/remote\.js\?v=247/);
-  assert.match(html, /\/workstation\.css\?v=26/);
-  assert.match(appHtml, /\/workstation\.css\?v=26/);
+  assert.match(html, /\/remote\.js\?v=248/);
+  assert.match(html, /\/workstation\.css\?v=27/);
+  assert.match(appHtml, /\/workstation\.css\?v=27/);
 });
 
 test('a closed mobile drawer cannot cast a shadow over the conversation', () => {
@@ -332,7 +332,7 @@ test('an open Agent session has a labelled touch-sized progress shortcut above t
   assert.match(remoteJs, /const PROGRESS_PROMPT = AUTONOMY_PROGRESS_PROMPT/);
   assert.match(remoteJs, /progressButton'\)\.addEventListener\('click', askProgress\)/);
   assert.match(html, /remote\.css\?v=68/);
-  assert.match(html, /remote\.js\?v=247/);
+  assert.match(html, /remote\.js\?v=248/);
 });
 
 test('remote supports code block copy, scroll memory across thread switches, and Cmd/Ctrl+K quick switch', () => {

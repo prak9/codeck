@@ -73,6 +73,7 @@ import {
   SESSION_FOLDER_MINIMIZED_STORAGE_KEY,
   SESSION_FOLDER_PREFIXES_STORAGE_KEY,
   SESSION_MINIMIZED_STORAGE_KEY,
+  SESSION_SEARCH_COLLAPSED_STORAGE_KEY,
   SESSION_VISIBILITY_STORAGE_KEY,
   groupSessionsByPrefix,
   loadExpandedSessionFolders,
@@ -80,6 +81,7 @@ import {
   loadMinimizedSessionFolders,
   loadMinimizedSessions,
   loadSessionFolderPrefixes,
+  loadSessionSearchCollapsed,
   parseSessionPrefixInput,
   partitionSessionsByPrefix,
   saveExpandedSessionFolders,
@@ -87,11 +89,12 @@ import {
   saveMinimizedSessionFolders,
   saveMinimizedSessions,
   saveSessionFolderPrefixes,
+  saveSessionSearchCollapsed,
   setSessionFolderExpanded,
   setSessionFolderMinimized,
   setSessionMinimized,
   sortSessionsStable,
-} from './session-visibility.js?v=7';
+} from './session-visibility.js?v=8';
 import {
   SIDEBAR_HIDDEN_STORAGE_KEY,
   applySidebarHidden,
@@ -179,6 +182,7 @@ const state = {
   expandedSessionFolders: loadExpandedSessionFolders(localStorage),
   minimizedSessionFolders: loadMinimizedSessionFolders(localStorage),
   minimizedSessions: loadMinimizedSessions(localStorage),
+  sessionSearchCollapsed: loadSessionSearchCollapsed(localStorage),
   sidebarHidden: loadSidebarHidden(localStorage),
   activeThreadId: null,
   thread: null,
@@ -1855,6 +1859,26 @@ function minimizedThreadFoldersDock(folders) {
   return dock;
 }
 
+function applySessionSearchCollapsed(collapsed, { persist = true, focus = false } = {}) {
+  const next = Boolean(collapsed);
+  state.sessionSearchCollapsed = persist ? saveSessionSearchCollapsed(localStorage, next) : next;
+  if (next) document.documentElement.dataset.sessionSearch = 'collapsed';
+  else delete document.documentElement.dataset.sessionSearch;
+  $('#sessionSearchToggle')?.setAttribute('aria-expanded', String(!next));
+  const input = $('#sessionSearch');
+  if (next && input?.value) {
+    input.value = '';
+    renderThreadList();
+  }
+  if (focus) {
+    if (next) $('#sessionSearchToggle')?.focus({ preventScroll: true });
+    else input?.focus({ preventScroll: true });
+  }
+}
+
+applySessionSearchCollapsed(state.sessionSearchCollapsed, { persist: false });
+$('#sessionSearchCollapseButton')?.addEventListener('click', () => applySessionSearchCollapsed(true, { focus: true }));
+$('#sessionSearchToggle')?.addEventListener('click', () => applySessionSearchCollapsed(false, { focus: true }));
 $('#sessionSearch').addEventListener('input', () => renderThreadList());
 
 function renderThreadList({ force = false } = {}) {
@@ -4610,6 +4634,13 @@ window.addEventListener('storage', (event) => {
       setSidebarHidden(nextHidden, { persist: false, restoreFocus: true });
     }
     if (event.key === SIDEBAR_HIDDEN_STORAGE_KEY) return;
+  }
+  if (event.key === null || event.key === SESSION_SEARCH_COLLAPSED_STORAGE_KEY) {
+    const nextCollapsed = loadSessionSearchCollapsed(localStorage);
+    if (nextCollapsed !== state.sessionSearchCollapsed) {
+      applySessionSearchCollapsed(nextCollapsed, { persist: false });
+    }
+    if (event.key === SESSION_SEARCH_COLLAPSED_STORAGE_KEY) return;
   }
   const displayKeys = new Set([
     SESSION_VISIBILITY_STORAGE_KEY,

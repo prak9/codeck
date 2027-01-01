@@ -6,6 +6,7 @@ import {
   SESSION_FOLDER_MINIMIZED_STORAGE_KEY,
   SESSION_FOLDER_PREFIXES_STORAGE_KEY,
   SESSION_MINIMIZED_STORAGE_KEY,
+  SESSION_SEARCH_COLLAPSED_STORAGE_KEY,
   SESSION_VISIBILITY_STORAGE_KEY,
   groupSessionsByPrefix,
   loadExpandedSessionFolders,
@@ -14,6 +15,7 @@ import {
   loadMinimizedSessionFolders,
   loadMinimizedSessions,
   loadSessionFolderPrefixes,
+  loadSessionSearchCollapsed,
   matchesSessionRule,
   normalizeSessionPrefixes,
   parseSessionPrefixInput,
@@ -23,6 +25,7 @@ import {
   saveMinimizedSessionFolders,
   saveMinimizedSessions,
   saveSessionFolderPrefixes,
+  saveSessionSearchCollapsed,
   setSessionFolderExpanded,
   setSessionFolderMinimized,
   setSessionMinimized,
@@ -253,6 +256,9 @@ test('wildcard rules work for hiding and folder grouping with deterministic spec
 
 test('both sidebars expose accessible browser-local visibility and folder controls', () => {
   for (const html of [appHtml, remoteHtml]) {
+    assert.match(html, /id="sessionSearchToggle"[^>]*aria-controls="sessionSearchBox"/);
+    assert.match(html, /id="sessionSearchCollapseButton"[^>]*aria-label="收起搜索框"/);
+    assert.match(html, /codeck-session-search-collapsed-v1/);
     assert.match(html, /id="sessionVisibilityButton"[^>]*aria-haspopup="dialog"[^>]*aria-controls="sessionVisibilityDialog"/);
     assert.match(html, /id="sessionVisibilityDialog"[^>]*aria-labelledby="sessionVisibilityTitle"/);
     assert.match(html, /<label for="folderSessionPrefixesInput">折叠为文件夹的 session 前缀<\/label>/);
@@ -268,6 +274,9 @@ test('both sidebars expose accessible browser-local visibility and folder contro
     assert.match(source, /loadExpandedSessionFolders/);
     assert.match(source, /loadMinimizedSessionFolders/);
     assert.match(source, /loadMinimizedSessions/);
+    assert.match(source, /loadSessionSearchCollapsed/);
+    assert.match(source, /saveSessionSearchCollapsed/);
+    assert.match(source, /SESSION_SEARCH_COLLAPSED_STORAGE_KEY/);
     assert.match(source, /partitionSessionsByPrefix/);
     assert.match(source, /groupSessionsByPrefix/);
     assert.match(source, /setSessionFolderExpanded/);
@@ -312,4 +321,11 @@ test('both sidebars expose accessible browser-local visibility and folder contro
   const s4 = saveMinimizedSessions(storage, setSessionMinimized(s3, 'codeck', false));
   assert.deepEqual(s4, []);
   assert.equal(storage.getItem(SESSION_MINIMIZED_STORAGE_KEY), null);
+
+  assert.equal(loadSessionSearchCollapsed(storage), false);
+  assert.equal(saveSessionSearchCollapsed(storage, true), true);
+  assert.equal(storage.getItem(SESSION_SEARCH_COLLAPSED_STORAGE_KEY), '1');
+  assert.equal(loadSessionSearchCollapsed(storage), true);
+  assert.equal(saveSessionSearchCollapsed(storage, false), false);
+  assert.equal(storage.getItem(SESSION_SEARCH_COLLAPSED_STORAGE_KEY), null);
 });

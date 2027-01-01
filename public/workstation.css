@@ -1,9 +1,12 @@
 /* The input finds sessions; its trailing history control opens conversation search. */
-.sidebar-heading, .drawer-heading { align-items: center; padding: 12px 14px 8px 18px; }
-.session-search { position: relative; padding: 0 14px 8px; }
+.sidebar-heading, .drawer-heading { align-items: center; gap: 8px; padding: 12px 14px 8px 18px; }
+.sidebar-heading h1, .drawer-heading h1 { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.session-search { position: relative; display: flex; align-items: center; gap: 2px; padding: 0 10px 8px 14px; }
+.session-search[hidden] { display: none; }
+.session-search-field { position: relative; flex: 1; min-width: 0; }
 .session-search input { padding-inline-end: 45px; }
 .session-search .history-search-entry {
-  position: absolute; inset: 0 14px 8px auto; display: grid; place-items: center; width: 40px;
+  position: absolute; inset: 0 0 0 auto; display: grid; place-items: center; width: 40px;
   padding: 0; border-radius: 7px; color: var(--muted);
 }
 .session-search .history-search-entry[hidden] { display: none; }
@@ -12,6 +15,25 @@
   stroke-linecap: round; stroke-linejoin: round; flex: none;
 }
 .session-search .history-search-entry:hover { background: var(--raised); color: var(--ink); }
+.session-search-collapse {
+  display: grid; place-items: center; flex: none; width: 22px; height: 24px; padding: 0;
+  border: 0; border-radius: 6px; background: transparent; color: var(--muted);
+  font: inherit; font-size: 15px; line-height: 1; font-weight: 600; cursor: pointer;
+  opacity: 0; pointer-events: none; transition: opacity 120ms ease, color 120ms ease, background 120ms ease;
+}
+.session-search:hover .session-search-collapse,
+.session-search:focus-within .session-search-collapse { opacity: 0.9; pointer-events: auto; }
+.session-search-collapse:hover { opacity: 1; color: var(--ink); background: var(--selected, #ffffff14); }
+@media (hover: none), (pointer: coarse) {
+  .session-search-collapse { opacity: 0.65; pointer-events: auto; width: 32px; height: 32px; }
+}
+.session-search-toggle { display: grid; place-items: center; }
+.session-search-toggle svg {
+  width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.7;
+  stroke-linecap: round; stroke-linejoin: round;
+}
+:root[data-session-search="collapsed"] .session-search { display: none; }
+:root:not([data-session-search="collapsed"]) .session-search-toggle { display: none; }
 
 .station-nav { flex: none; padding: 0 10px 6px; margin-bottom: 3px; border-bottom: 1px solid var(--line); color: var(--ink); }
 .station-nav[hidden], .station-group[hidden], .station-nav-row[hidden], .station-bots-section[hidden], .station-bots[hidden], .station-collapsed-dock[hidden], .station-panel[hidden] { display: none; }

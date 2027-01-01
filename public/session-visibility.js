@@ -3,6 +3,7 @@ export const SESSION_FOLDER_PREFIXES_STORAGE_KEY = 'codeck-session-folder-prefix
 export const SESSION_FOLDER_EXPANSION_STORAGE_KEY = 'codeck-expanded-session-folders-v1';
 export const SESSION_FOLDER_MINIMIZED_STORAGE_KEY = 'codeck-minimized-session-folders-v1';
 export const SESSION_MINIMIZED_STORAGE_KEY = 'codeck-minimized-sessions-v1';
+export const SESSION_SEARCH_COLLAPSED_STORAGE_KEY = 'codeck-session-search-collapsed-v1';
 
 const MAX_PREFIX_RULES = 100;
 const MAX_MINIMIZED_SESSIONS = 200;
@@ -284,4 +285,23 @@ export function loadMinimizedSessions(storage) {
 
 export function saveMinimizedSessions(storage, sessions) {
   return saveStoredList(storage, SESSION_MINIMIZED_STORAGE_KEY, sessions, MAX_MINIMIZED_SESSIONS);
+}
+
+export function loadSessionSearchCollapsed(storage) {
+  try {
+    return storage?.getItem(SESSION_SEARCH_COLLAPSED_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function saveSessionSearchCollapsed(storage, collapsed) {
+  const value = Boolean(collapsed);
+  try {
+    if (value) storage?.setItem(SESSION_SEARCH_COLLAPSED_STORAGE_KEY, '1');
+    else storage?.removeItem(SESSION_SEARCH_COLLAPSED_STORAGE_KEY);
+  } catch {
+    // Ignore storage write denial in private browsing modes.
+  }
+  return value;
 }
