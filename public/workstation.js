@@ -1,7 +1,7 @@
 import { reconcileChildOrder } from './keyed-children.js?v=1';
 import { renderAutomations, workstationRunLabel } from './workstation-automations.js?v=4';
-import { renderInbox } from './workstation-inbox.js?v=15';
-import { formatNightlyDisplay, parseProposalDisplay, safeInboxUrl, trimCleanTitle } from './inbox-format.js?v=3';
+import { renderInbox } from './workstation-inbox.js?v=16';
+import { formatNightlyDisplay, inboxItemKey, parseProposalDisplay, safeInboxUrl, trimCleanTitle } from './inbox-format.js?v=4';
 import { executionLabel, sessionExecutionState } from './execution-status.js?v=3';
 import { clipboardFiles, readClipboardPayload } from './clipboard-files.js?v=1';
 
@@ -101,6 +101,22 @@ function compactPreviewDate(isoOrMs) {
   return sameDay ? `${pad(d.getHours())}:${pad(d.getMinutes())}` : `${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
 
+const PAGE_SRCDOC_META_CSP = '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\'; style-src \'unsafe-inline\'; img-src data: blob: https:; font-src data:; media-src data: blob:; connect-src \'none\'; frame-src \'none\'; form-action \'none\'; base-uri \'none\'">';
+
+export function buildSandboxedPageSrcdoc(html) {
+  const source = String(html || '');
+  const trimmed = source.trimStart();
+  const headMatch = /^((?:<!doctype[^>]*>\s*)?(?:<html(?:\s[^>]*)?>\s*)?<head(?:\s[^>]*)?>)/i.exec(trimmed);
+  if (headMatch) {
+    return `${headMatch[1]}${PAGE_SRCDOC_META_CSP}${trimmed.slice(headMatch[1].length)}`;
+  }
+  const htmlMatch = /^((?:<!doctype[^>]*>\s*)?<html(?:\s[^>]*)?>)/i.exec(trimmed);
+  if (htmlMatch) {
+    return `${htmlMatch[1]}<head><meta charset="utf-8">${PAGE_SRCDOC_META_CSP}</head>${trimmed.slice(htmlMatch[1].length)}`;
+  }
+  return `<!doctype html><html><head><meta charset="utf-8">${PAGE_SRCDOC_META_CSP}</head><body>${source}</body></html>`;
+}
+
 export function buildInboxPreviewItems(inboxData, limit = Infinity) {
   const todos = inboxData?.todos || {};
   const interactions = Array.isArray(todos.interactions) ? todos.interactions : [];
@@ -113,6 +129,7 @@ export function buildInboxPreviewItems(inboxData, limit = Infinity) {
     const session = item?.target?.session || '';
     const raw = item?.title || item?.text || item?.prompt || item?.question || item?.summary || item?.label || '等待回复';
     items.push({
+      itemKey: inboxItemKey('interaction', item),
       kind: 'interaction',
       tone: 'danger',
       title: trimCleanTitle(raw, 42),
@@ -124,6 +141,7 @@ export function buildInboxPreviewItems(inboxData, limit = Infinity) {
     const session = item?.sessionName || item?.target?.session || '';
     const raw = item?.title || item?.command || item?.summary || '待审批操作';
     items.push({
+      itemKey: inboxItemKey('approval', item),
       kind: 'approval',
       tone: 'danger',
       title: trimCleanTitle(raw, 42),
@@ -144,6 +162,7 @@ export function buildInboxPreviewItems(inboxData, limit = Infinity) {
         : display.cardTone === 'accent' ? 'accent'
           : 'neutral';
     items.push({
+      itemKey: inboxItemKey('proposal', proposal),
       kind: 'proposal',
       tone,
       title: trimCleanTitle(display.title || proposal?.title || '未命名消息', 42),
@@ -154,6 +173,7 @@ export function buildInboxPreviewItems(inboxData, limit = Infinity) {
   for (const review of nightlyReviews) {
     const display = formatNightlyDisplay(review);
     items.push({
+      itemKey: inboxItemKey('nightly', review),
       kind: 'nightly',
       tone: 'neutral',
       title: trimCleanTitle(display.title || review?.title || '夜间复盘', 42),
@@ -213,8 +233,9 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
   host.append(panel);
   const heading = panel.querySelector('h2'), tools = panel.querySelector('[data-tools]'), body = panel.querySelector('[data-body]'), error = panel.querySelector('[role=status]');
   let tasks = [], bots = [], inboxPreviewData = null, outboxPreviewPages = null, authenticated = '', timer, generation = 0, lastBotLiveSignature = '', lastBotSessionsKey = '', lastCollapsedSignature = '';
-  let route = null, opener = null, revision = 0, inflight, loaded = false, pendingRead = 0, cleanupCurrentView = null;
+  let route = null, opener = null, revision = 0, inflight, loaded = false, pendingRead = 0, cleanupCurrentView = null, activeInboxHandle = null;
   function disposeCurrentView() {
+    activeInboxHandle = null;
     const fn = cleanupCurrentView;
     cleanupCurrentView = null;
     if (typeof fn === 'function') {
@@ -294,7 +315,13 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
         || route?.view === 'bind'
         || Boolean(currentTarget && bots.some(bot => bot?.target && sameWorkstationTarget(bot.target, currentTarget)))
       );
-      const isActive = item.key === 'bots' ? isBotsActive : route?.view === item.key;
+      const isActive = item.key === 'bots'
+        ? isBotsActive
+        : (item.key === 'inbox'
+          ? (route?.view === 'inbox' || route?.view === 'inbox-item')
+          : (item.key === 'pages'
+            ? (route?.view === 'pages' || route?.view === 'page-item')
+            : route?.view === item.key));
       let alertStatus = '';
       if (item.key === 'inbox' && count > 0) alertStatus = 'problem';
       else if (item.key === 'bots') {
@@ -420,14 +447,33 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
       for (const item of items) {
         const row = el('button', null, 'station-preview-row');
         row.type = 'button';
+        row.dataset.inboxItemKey = item.itemKey;
         row.title = item.fullTitle || item.title;
+        if (route?.view === 'inbox-item' && route.itemKey === item.itemKey) {
+          row.setAttribute('aria-current', 'page');
+        }
         const dot = el('span', '', `station-preview-dot is-${item.tone}`);
         dot.setAttribute('aria-hidden', 'true');
         row.append(dot, el('span', item.title, 'station-preview-title'));
         if (item.meta) row.append(el('span', item.meta, 'station-preview-meta'));
         row.onclick = () => {
-          if (route?.view !== 'inbox') navigate({ view: 'inbox' }, row);
-          else closeDrawer?.();
+          if (route?.view === 'inbox-item' && route.itemKey === item.itemKey) {
+            closeDrawer?.();
+            return;
+          }
+          if (route?.view === 'inbox-item' && activeInboxHandle?.focusItem) {
+            route = { view: 'inbox-item', itemKey: item.itemKey, title: item.title };
+            heading.textContent = item.title || 'Inbox';
+            if (history.state?.stationKey === pageKey) {
+              history.replaceState({ ...history.state, stationRoute: route }, '');
+            }
+            activeInboxHandle.focusItem(item.itemKey);
+            syncNavigation();
+            closeDrawer?.();
+            return;
+          }
+          const replace = route?.view === 'inbox-item' || route?.view === 'page-item';
+          navigate({ view: 'inbox-item', itemKey: item.itemKey, title: item.title }, row, replace);
         };
         nodes.push(row);
       }
@@ -463,16 +509,30 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
       nodes.push(el('p', outboxPreviewPages ? '暂无已发布页面' : '正在读取…', 'station-preview-empty'));
     } else {
       for (const item of items) {
-        const link = el('a', null, 'station-preview-row');
-        link.href = item.url;
-        link.target = '_blank';
-        link.rel = 'noopener';
-        link.title = item.fullTitle || item.title;
+        const row = el('button', null, 'station-preview-row');
+        row.type = 'button';
+        row.dataset.pageItemId = item.id;
+        row.title = item.fullTitle || item.title;
+        if (route?.view === 'page-item' && route.id === item.id) {
+          row.setAttribute('aria-current', 'page');
+        }
         const dot = el('span', '', 'station-preview-dot is-neutral');
         dot.setAttribute('aria-hidden', 'true');
-        link.append(dot, el('span', item.title, 'station-preview-title'));
-        if (item.meta) link.append(el('span', item.meta, 'station-preview-meta'));
-        nodes.push(link);
+        row.append(dot, el('span', item.title, 'station-preview-title'));
+        if (item.meta) row.append(el('span', item.meta, 'station-preview-meta'));
+        row.onclick = (event) => {
+          if (event.metaKey || event.ctrlKey) {
+            window.open(item.url, '_blank', 'noopener');
+            return;
+          }
+          if (route?.view === 'page-item' && route.id === item.id) {
+            closeDrawer?.();
+            return;
+          }
+          const replace = route?.view === 'inbox-item' || route?.view === 'page-item';
+          navigate({ view: 'page-item', id: item.id, title: item.title }, row, replace);
+        };
+        nodes.push(row);
       }
       if (remaining > 0) {
         const more = el('button', `查看全部 ${total} 篇 ›`, 'station-preview-row station-preview-more');
@@ -868,8 +928,20 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
       return;
     }
     if (route.view === 'inbox') inboxButton?.setAttribute('aria-current', 'page');
-    else if (route.view === 'pages') pagesButton?.setAttribute('aria-current', 'page');
-    else if (route.view === 'docs') docsButton?.setAttribute('aria-current', 'page');
+    else if (route.view === 'inbox-item') {
+      const matched = route.itemKey
+        ? inboxPreviewList?.querySelector(`[data-inbox-item-key="${CSS.escape(route.itemKey)}"]`)
+        : null;
+      if (matched) matched.setAttribute('aria-current', 'page');
+      else inboxButton?.setAttribute('aria-current', 'location');
+    } else if (route.view === 'pages') pagesButton?.setAttribute('aria-current', 'page');
+    else if (route.view === 'page-item') {
+      const matched = route.id
+        ? pagesPreviewList?.querySelector(`[data-page-item-id="${CSS.escape(route.id)}"]`)
+        : null;
+      if (matched) matched.setAttribute('aria-current', 'page');
+      else pagesButton?.setAttribute('aria-current', 'location');
+    } else if (route.view === 'docs') docsButton?.setAttribute('aria-current', 'page');
     else if (route.view === 'drive') driveButton?.setAttribute('aria-current', 'page');
     else if (route.view === 'automations') automationButton.setAttribute('aria-current', 'page');
     else {
@@ -886,8 +958,9 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
         collapsedDock?.querySelector('[data-expand-nav="bots"]')?.setAttribute('aria-current', 'location');
       }
     }
-    if (['inbox', 'pages', 'docs', 'drive'].includes(route.view) && collapsedNavItems.has(route.view)) {
-      collapsedDock?.querySelector(`[data-expand-nav="${CSS.escape(route.view)}"]`)?.setAttribute('aria-current', 'page');
+    const navKey = route.view === 'inbox-item' ? 'inbox' : (route.view === 'page-item' ? 'pages' : route.view);
+    if (['inbox', 'pages', 'docs', 'drive'].includes(navKey) && collapsedNavItems.has(navKey)) {
+      collapsedDock?.querySelector(`[data-expand-nav="${CSS.escape(navKey)}"]`)?.setAttribute('aria-current', 'page');
     }
     notifyCollapsedChange();
   }
@@ -1469,6 +1542,11 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
       titleLink.href = '/pages/' + encodeURIComponent(page.id);
       titleLink.target = '_blank';
       titleLink.rel = 'noopener';
+      titleLink.addEventListener('click', (event) => {
+        if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
+        event.preventDefault();
+        navigate({ view: 'page-item', id: page.id, title: page.title }, titleLink);
+      });
 
       const meta = el('div', null, 'ws-page-meta');
       if (page.folder) meta.append(el('span', page.folder, 'ws-pill ws-pill-info'));
@@ -1707,6 +1785,107 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
 
     paintToolbar();
     await loadPages();
+  }
+
+  async function renderSinglePageView(hostNode, pageId, currentRevision) {
+    const view = el('section', null, 'ws-pages ws-page-reader');
+    const loading = el('p', '正在加载页面内容…', 'station-empty');
+    view.append(loading);
+    hostNode.replaceChildren(view);
+
+    const page = await request('/api/pages/' + encodeURIComponent(pageId));
+    if (currentRevision !== revision) return;
+    const title = page.title || page.id || 'Outbox';
+    heading.textContent = title;
+    if (route?.view === 'page-item' && route.id === pageId) {
+      route = { ...route, title };
+      if (history.state?.stationKey === pageKey) {
+        history.replaceState({ ...history.state, stationRoute: route }, '');
+      }
+    }
+
+    const head = el('div', null, 'ws-bb-doc-head ws-page-reader-head');
+    const metaBox = el('div', null, 'ws-page-meta');
+    if (page.folder) metaBox.append(el('span', page.folder, 'ws-pill ws-pill-info'));
+    const timeLabel = formatPageTime(page.updatedAt || page.createdAt);
+    if (timeLabel) metaBox.append(el('span', `更新于 ${timeLabel}`, 'station-meta'));
+    if (page.source?.session) metaBox.append(el('span', `来源 ${page.source.session}`, 'ws-pill ws-pill-session'));
+
+    const actions = el('div', null, 'station-actions ws-page-actions');
+    if (page.source?.session) {
+      actions.append(button(`打开会话 ${page.source.session}`, btn => withAction(btn, () => jumpByName(page.source.session))));
+    }
+    const openNewTab = el('a', '新标签打开 ↗', 'station-secondary ws-page-open');
+    openNewTab.href = '/pages/' + encodeURIComponent(page.id);
+    openNewTab.target = '_blank';
+    openNewTab.rel = 'noopener';
+
+    const shareBtn = el('button', '分享', 'station-secondary ws-page-share-btn');
+    shareBtn.type = 'button';
+    shareBtn.title = '生成 7 天安全分享链接并复制';
+    shareBtn.onclick = async () => {
+      if (shareBtn.disabled) return;
+      shareBtn.disabled = true;
+      shareBtn.textContent = '…';
+      try {
+        const data = await request('/api/pages/' + encodeURIComponent(page.id) + '/share', 'POST', { ttl: '7d' });
+        const url = new URL(data.url, location.origin).href;
+        const until = data.expiresAt ? new Date(data.expiresAt).toLocaleString('zh-CN', { hour12: false }) : '';
+        shareBtn.title = until ? `安全分享链接（有效至 ${until}）` : '安全分享链接';
+        const copied = await copyTextToDevice(url);
+        if (copied) shareBtn.textContent = '已复制';
+        else {
+          window.prompt('安全分享链接（7 天有效）', url);
+          shareBtn.textContent = '已生成';
+        }
+        setTimeout(() => { shareBtn.textContent = '分享'; }, 2000);
+      } catch (err) {
+        shareBtn.textContent = '失败';
+        showError(err.message || '分享失败');
+        setTimeout(() => { shareBtn.textContent = '分享'; }, 2000);
+      } finally {
+        shareBtn.disabled = false;
+      }
+    };
+
+    const deleteBtn = el('button', '删除', 'ws-page-delete-btn');
+    deleteBtn.type = 'button';
+    deleteBtn.title = '永久删除此页面';
+    deleteBtn.onclick = async () => {
+      if (!window.confirm(`确认永久删除页面「${title}」？此操作不可恢复。`)) return;
+      deleteBtn.disabled = true;
+      deleteBtn.textContent = '…';
+      try {
+        await request('/api/pages/' + encodeURIComponent(page.id), 'DELETE');
+        const currentList = Array.isArray(outboxPreviewPages) ? outboxPreviewPages : [];
+        const oldIdx = currentList.findIndex(item => item.id === page.id);
+        const remaining = currentList.filter(item => item.id !== page.id);
+        updatePagesBadge(remaining.length, remaining);
+        if (remaining.length) {
+          const next = remaining[Math.min(Math.max(oldIdx, 0), remaining.length - 1)];
+          navigate({ view: 'page-item', id: next.id, title: next.title || next.id }, null, true);
+        } else {
+          await close();
+        }
+      } catch (err) {
+        deleteBtn.disabled = false;
+        deleteBtn.textContent = '删除';
+        showError(err.message || '删除页面失败');
+      }
+    };
+
+    const allPagesBtn = button('全部 Outbox', () => navigate({ view: 'pages' }, allPagesBtn, true), 'station-secondary');
+    actions.append(openNewTab, shareBtn, deleteBtn, allPagesBtn);
+    head.append(metaBox, actions);
+
+    const frame = document.createElement('iframe');
+    frame.className = 'ws-bb-frame ws-page-reader-frame';
+    frame.title = title;
+    frame.setAttribute('sandbox', 'allow-scripts');
+    frame.setAttribute('referrerpolicy', 'no-referrer');
+    frame.srcdoc = buildSandboxedPageSrcdoc(page.html);
+
+    view.replaceChildren(head, frame);
   }
 
   async function renderDocsView(hostNode, currentRevision) {
@@ -3819,7 +3998,18 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
     if (!route) return;
     const current = revision, view = route.view;
     const task = tasks.find(t => t.id === route.id), bot = bots.find(b => b.id === route.id);
-    heading.textContent = ({ inbox: 'Inbox', pages: 'Outbox', docs: 'Docs', drive: 'Drive', automations: 'Automations', bind: '绑定 Bot', detail: task?.title || '任务详情', bot: bot?.name || 'Bot' })[view];
+    heading.textContent = ({
+      inbox: 'Inbox',
+      pages: 'Outbox',
+      docs: 'Docs',
+      drive: 'Drive',
+      'inbox-item': route.title || 'Inbox',
+      'page-item': route.title || 'Outbox',
+      automations: 'Automations',
+      bind: '绑定 Bot',
+      detail: task?.title || '任务详情',
+      bot: bot?.name || 'Bot',
+    })[view];
     tools.replaceChildren(button(depth < 2 ? '返回会话' : '返回', back));
     if (openDrawer) {
       const menu = button('☰', openDrawer);
@@ -3827,25 +4017,51 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
       tools.prepend(menu);
     }
     showError(''); disposeCurrentView(); body.replaceChildren();
-    if (view === 'inbox') {
+    if (view === 'inbox' || view === 'inbox-item') {
       const content = el('div'); body.append(content);
+      const isSingle = view === 'inbox-item';
       void renderInbox(content, {
         token,
         jump,
         jumpByName,
         openTask: id => navigate({ view: 'detail', id }),
-        openPages: () => navigate({ view: 'pages' }),
+        openPage: (id, trigger) => navigate({ view: 'page-item', id }, trigger || null),
+        openAllInbox: () => navigate({ view: 'inbox' }, null, true),
+        onClose: () => close(),
         onCountsChange: updateInboxBadges,
+        ...(isSingle ? {
+          focusItemKey: route.itemKey || '',
+          initialData: inboxPreviewData,
+          onSelectItem: (itemKey, title) => {
+            if (current !== revision || route?.view !== 'inbox-item') return;
+            const changed = route.itemKey !== itemKey || route.title !== title;
+            route = { view: 'inbox-item', itemKey, title: title || 'Inbox' };
+            heading.textContent = route.title;
+            if (changed && history.state?.stationKey === pageKey) {
+              history.replaceState({ ...history.state, stationRoute: route }, '');
+            }
+            syncNavigation();
+          },
+        } : {}),
       }).then(handle => {
-        if (!handle?.dispose) return;
-        if (current !== revision) handle.dispose();
-        else cleanupCurrentView = handle.dispose;
+        if (!handle) return;
+        if (current !== revision) {
+          handle.dispose?.();
+          return;
+        }
+        if (isSingle) activeInboxHandle = handle;
+        if (handle.dispose) cleanupCurrentView = handle.dispose;
       }).catch(e => {
         if (current === revision) { showError(e.message); body.append(button('重试', () => paint())); }
       });
     } else if (view === 'pages') {
       const content = el('div'); body.append(content);
       void renderPagesView(content, current).catch(e => {
+        if (current === revision) { showError(e.message); body.append(button('重试', () => paint())); }
+      });
+    } else if (view === 'page-item') {
+      const content = el('div'); body.append(content);
+      void renderSinglePageView(content, route.id, current).catch(e => {
         if (current === revision) { showError(e.message); body.append(button('重试', () => paint())); }
       });
     } else if (view === 'docs') {

@@ -195,6 +195,7 @@
   transition: background 120ms ease, color 120ms ease;
 }
 .station-nav .station-preview-row:hover { background: var(--selected); color: var(--ink); }
+.station-nav .station-preview-row[aria-current="page"] { background: var(--selected); color: var(--ink); font-weight: 600; }
 .station-preview-dot { width: 5px; height: 5px; border-radius: 50%; flex: none; background: var(--subtle); opacity: .55; }
 .station-preview-dot.is-danger { background: #ff5c5c; opacity: 1; }
 .station-preview-dot.is-warn { background: #ffd45a; opacity: 1; }
@@ -717,6 +718,10 @@
   width: 100%; height: 52vh; min-height: 360px; border: 1px solid var(--line); border-radius: 10px;
   background: var(--bg, #0d1117);
 }
+.ws-page-reader { display: grid; gap: 12px; min-width: 0; }
+.ws-page-reader-head { margin: 0; }
+.ws-page-reader-frame { height: calc(100dvh - 196px); min-height: 420px; }
+.ws-inbox-single-done { display: grid; gap: 10px; }
 .ws-bb-notes { display: grid; gap: 8px; margin: 0; padding: 12px 14px; }
 .ws-bb-notes h3 { margin: 0; font-size: 13.5px; }
 .ws-bb-note-list { display: grid; gap: 8px; }
@@ -800,4 +805,5 @@
   .ws-bb-workspace { grid-template-columns: 1fr; }
   .ws-bb-sidebar { max-height: 240px; }
   .ws-bb-frame { height: 48vh; min-height: 300px; }
+  .ws-page-reader-frame { height: calc(100dvh - 220px); min-height: 360px; }
 }

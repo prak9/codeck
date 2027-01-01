@@ -8,11 +8,12 @@ import {
 import {
   expandInlineNumberedList,
   formatNightlyDisplay,
+  inboxItemKey,
   parseEvidenceLinks,
   parseMessageSummary,
   parseProposalDisplay,
   safeInboxUrl,
-} from './inbox-format.js?v=3';
+} from './inbox-format.js?v=4';
 import { createSpeechInput, mergeSpeechDraft } from './remote-speech.js?v=8';
 
 const relativeTime = new Intl.RelativeTimeFormat('zh-CN', { numeric: 'auto' });
@@ -173,7 +174,23 @@ function renderFormattedProse(rawText, { mode = 'summary', collapsible = true } 
   return { node: wrap, telemetry, charCount };
 }
 
-function renderEvidenceRow(rawEvidence, primaryUrl = '', sourceSession = '') {
+function localPageIdFromUrl(url) {
+  const match = /^\/pages\/([a-zA-Z0-9][a-zA-Z0-9_-]{0,63})(?:[?#]|$)/.exec(String(url || '').trim());
+  return match ? match[1] : '';
+}
+
+function bindInPlacePageLink(anchor, url, openPage) {
+  if (typeof openPage !== 'function') return;
+  const pageId = localPageIdFromUrl(url);
+  if (!pageId) return;
+  anchor.addEventListener('click', (event) => {
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
+    event.preventDefault();
+    openPage(pageId, anchor);
+  });
+}
+
+function renderEvidenceRow(rawEvidence, primaryUrl = '', sourceSession = '', openPage = null) {
   const { links, notes } = parseEvidenceLinks(rawEvidence, primaryUrl, sourceSession);
   if (!links.length && !notes.length) return null;
   const row = el('div', null, 'ws-card-evidence-row');
@@ -182,6 +199,7 @@ function renderEvidenceRow(rawEvidence, primaryUrl = '', sourceSession = '') {
     a.href = item.url;
     a.target = '_blank';
     a.rel = 'noopener noreferrer';
+    bindInPlacePageLink(a, item.url, openPage);
     row.append(a);
   }
   for (const note of notes) {
@@ -220,7 +238,19 @@ function dotTone(update) {
   return 'idle';
 }
 
-export async function renderInbox(host, { token, jump, jumpByName, openTask, onCountsChange }) {
+export async function renderInbox(host, {
+  token,
+  jump,
+  jumpByName,
+  openTask,
+  openPage = null,
+  openAllInbox = null,
+  onClose = null,
+  onCountsChange,
+  focusItemKey = '',
+  initialData = null,
+  onSelectItem = null,
+}) {
   const view = el('section', null, 'ws-inbox');
   const toolbar = el('div', null, 'ws-inbox-toolbar');
   const summaryLine = el('p', '正在加载收件箱…', 'station-meta');
@@ -235,6 +265,10 @@ export async function renderInbox(host, { token, jump, jumpByName, openTask, onC
   view.append(toolbar, notice, composerHost, content);
   host.replaceChildren(view);
 
+  const singleItemMode = Boolean(focusItemKey);
+  let activeItemKey = String(focusItemKey || '');
+  let activeItemIndex = 0;
+  let singleItemEntries = [];
   let generation = 0;
   let viewMode = 'inbox';
   let todoFilter = 'all';
@@ -359,6 +393,13 @@ export async function renderInbox(host, { token, jump, jumpByName, openTask, onC
     if (!action) return;
     event.preventDefault();
     if (action === 'next' || action === 'prev') {
+      if (singleItemMode) {
+        if (singleItemEntries.length > 1) {
+          const nextIdx = nextDecisionIndex(activeItemIndex, singleItemEntries.length, action);
+          selectSingleEntryByIndex(nextIdx);
+        }
+        return;
+      }
       focusedDecisionIndex = nextDecisionIndex(focusedDecisionIndex, activeDecisionDeck.length, action);
       syncFocusedDecisionCard();
       activeDecisionDeck[focusedDecisionIndex]?.card?.scrollIntoView?.({ block: 'nearest' });
@@ -568,7 +609,7 @@ export async function renderInbox(host, { token, jump, jumpByName, openTask, onC
     titleInput.focus();
   }
 
-  function renderInteractionCard(item) {
+  function renderInteractionCard(item, { expandProse = false } = {}) {
     const card = el('article', null, 'station-card ws-inbox-card ws-tone-warn');
     const top = el('div', null, 'ws-card-top');
     const badges = el('div', null, 'ws-card-badges');
@@ -582,7 +623,7 @@ export async function renderInbox(host, { token, jump, jumpByName, openTask, onC
     top.append(badges);
     card.append(top);
 
-    const { node: proseNode } = renderFormattedProse(item.text || '', { mode: 'interaction' });
+    const { node: proseNode } = renderFormattedProse(item.text || '', { mode: 'interaction', collapsible: !expandProse });
     card.append(proseNode);
 
     if (item.kind === 'note' && item.actionable) {
@@ -704,6 +745,7 @@ export async function renderInbox(host, { token, jump, jumpByName, openTask, onC
       });
       if (!autoAdvance) focusedDecisionIndex = 0;
       await load();
+      if (singleItemMode) showNotice(decision === 'approved' ? '已批准该条风控审批。' : '已拒绝该条风控审批。', false);
     };
 
     const footer = el('div', null, 'ws-card-footer');
@@ -723,7 +765,7 @@ export async function renderInbox(host, { token, jump, jumpByName, openTask, onC
     });
   }
 
-  function renderProposalCard(proposal, { display = parseProposalDisplay(proposal) } = {}) {
+  function renderProposalCard(proposal, { display = parseProposalDisplay(proposal), expandProse = false } = {}) {
     const card = el('article', null, `station-card ws-inbox-card ws-proposal-card ws-tone-${display.cardTone}`);
     const isFinding = proposal.kind === 'finding';
     const isDailyReport = proposal.source === 'daily_report';
@@ -750,12 +792,12 @@ export async function renderInbox(host, { token, jump, jumpByName, openTask, onC
     // Zone 3: Rich formatted summary + subtle telemetry + clickable evidence chips
     let telemetry = [];
     if (proposal.summary) {
-      const rendered = renderFormattedProse(proposal.summary, { mode: 'summary' });
+      const rendered = renderFormattedProse(proposal.summary, { mode: 'summary', collapsible: !expandProse });
       telemetry = rendered.telemetry;
       card.append(rendered.node);
     }
 
-    const evidenceRow = renderEvidenceRow(proposal.evidence, linkUrl, sourceSession);
+    const evidenceRow = renderEvidenceRow(proposal.evidence, linkUrl, sourceSession, openPage);
     if (evidenceRow) card.append(evidenceRow);
 
     if (proposal.status === 'failed' && proposal.dispatchResult?.error) {
@@ -788,6 +830,7 @@ export async function renderInbox(host, { token, jump, jumpByName, openTask, onC
       await request(`/api/workstation/proposals/${encodeURIComponent(proposal.id)}/dismiss`, 'POST', note ? { note } : {});
       if (!autoAdvance) focusedDecisionIndex = 0;
       await load();
+      if (singleItemMode) showNotice(`已忽略「${display.title}」。`, false);
     };
 
     const footer = el('div', null, 'ws-card-footer');
@@ -797,6 +840,7 @@ export async function renderInbox(host, { token, jump, jumpByName, openTask, onC
       openLink.href = linkUrl;
       openLink.target = '_blank';
       openLink.rel = 'noopener noreferrer';
+      bindInPlacePageLink(openLink, linkUrl, openPage);
       actions.append(openLink);
     }
     if (sourceSession) {
@@ -900,8 +944,9 @@ export async function renderInbox(host, { token, jump, jumpByName, openTask, onC
         ...(note ? { note } : {}),
       });
       if (!autoAdvance) focusedDecisionIndex = 0;
-      if (applyToSoul) showNotice(`已备份并写入 ${item.botName || item.botId} 的 SOUL.md。`, false);
       await load();
+      if (applyToSoul) showNotice(`已备份并写入 ${item.botName || item.botId} 的 SOUL.md。`, false);
+      else if (singleItemMode) showNotice(status === 'approved' ? '已批准该条夜间复盘。' : '已忽略该条夜间复盘。', false);
     };
 
     const footer = el('div', null, 'ws-card-footer');
@@ -1005,6 +1050,7 @@ export async function renderInbox(host, { token, jump, jumpByName, openTask, onC
       openLink.href = linkUrl;
       openLink.target = '_blank';
       openLink.rel = 'noopener noreferrer';
+      bindInPlacePageLink(openLink, linkUrl, openPage);
       actions.append(openLink);
     }
     if (sourceSession) {
@@ -1405,6 +1451,136 @@ export async function renderInbox(host, { token, jump, jumpByName, openTask, onC
     content.append(recent);
   }
 
+  function orderedPendingEntries(data) {
+    const todos = data?.todos || {};
+    const entries = [];
+    for (const item of todos.interactions || []) {
+      const raw = item?.title || item?.text || item?.prompt || item?.question || item?.summary || item?.label || '等待回复';
+      entries.push({
+        itemKey: inboxItemKey('interaction', item),
+        kind: 'interaction',
+        title: String(raw).trim() || '等待回复',
+        render: () => renderInteractionCard(item, { expandProse: true }),
+      });
+    }
+    for (const item of todos.approvals || []) {
+      entries.push({
+        itemKey: inboxItemKey('approval', item),
+        kind: 'approval',
+        title: item?.summary || item?.title || '风控审批',
+        render: () => renderApprovalCard(item),
+      });
+    }
+    const enrichedProposals = (todos.proposals || []).map((proposal) => ({
+      proposal,
+      display: parseProposalDisplay(proposal),
+    })).sort((a, b) => {
+      const pa = TONE_PRIORITY[a.display.cardTone] ?? 5;
+      const pb = TONE_PRIORITY[b.display.cardTone] ?? 5;
+      if (pa !== pb) return pa - pb;
+      return (b.proposal.createdAt || 0) - (a.proposal.createdAt || 0);
+    });
+    for (const { proposal, display } of enrichedProposals) {
+      entries.push({
+        itemKey: inboxItemKey('proposal', proposal),
+        kind: 'proposal',
+        title: display.title || proposal?.title || '未命名消息',
+        render: () => renderProposalCard(proposal, { display, expandProse: true }),
+      });
+    }
+    for (const item of todos.nightlyReviews || []) {
+      const info = formatNightlyDisplay(item);
+      entries.push({
+        itemKey: inboxItemKey('nightly', item),
+        kind: 'nightly',
+        title: info.title || item?.title || '夜间复盘',
+        render: () => renderNightlyCard(item),
+      });
+    }
+    return entries;
+  }
+
+  function selectSingleEntryByIndex(index) {
+    if (!singleItemEntries.length) return;
+    const clamped = clampDecisionIndex(index, singleItemEntries.length);
+    const next = singleItemEntries[clamped];
+    if (!next) return;
+    activeItemIndex = clamped;
+    activeItemKey = next.itemKey;
+    onSelectItem?.(next.itemKey, next.title);
+    if (latestData) paintSingleItem(latestData);
+  }
+
+  function paintSingleItem(data) {
+    latestData = data;
+    onCountsChange?.(data.counts, data);
+    disposeSpeechInputs();
+    content.replaceChildren();
+    activeDecisionDeck = [];
+
+    const entries = orderedPendingEntries(data);
+    singleItemEntries = entries;
+
+    if (!entries.length) {
+      activeItemIndex = 0;
+      summaryLine.textContent = 'Inbox · 待处理已清空';
+      const bar = [];
+      if (typeof openAllInbox === 'function') bar.push(actionButton('全部 Inbox', () => openAllInbox()));
+      bar.push(actionButton('已读列表', async () => { viewMode = 'read'; await loadReadList(); }));
+      bar.push(actionButton('刷新', () => load()));
+      toolbarActions.replaceChildren(...bar);
+
+      const doneCard = el('article', null, 'station-card ws-inbox-card ws-inbox-single-done');
+      doneCard.append(
+        el('h4', '当前待处理事项已全部处理完成', 'ws-card-title'),
+        el('p', '可以从左侧继续切换会话，或查看已读记录。', 'station-meta'),
+      );
+      const footer = el('div', null, 'ws-card-footer');
+      const actions = el('div', null, 'station-actions');
+      if (typeof onClose === 'function') actions.append(actionButton('返回会话', () => onClose(), 'station-primary'));
+      actions.append(actionButton('查看已读列表', async () => { viewMode = 'read'; await loadReadList(); }, 'station-secondary'));
+      if (typeof openAllInbox === 'function') actions.append(actionButton('打开完整 Inbox', () => openAllInbox(), 'station-secondary'));
+      footer.append(actions);
+      doneCard.append(footer);
+      content.append(doneCard);
+      return;
+    }
+
+    let idx = entries.findIndex((entry) => entry.itemKey === activeItemKey);
+    if (idx < 0) {
+      idx = clampDecisionIndex(activeItemIndex, entries.length);
+      activeItemKey = entries[idx].itemKey;
+      onSelectItem?.(entries[idx].itemKey, entries[idx].title);
+    } else {
+      onSelectItem?.(entries[idx].itemKey, entries[idx].title);
+    }
+    activeItemIndex = idx;
+
+    summaryLine.textContent = `Inbox · 第 ${idx + 1} / ${entries.length} 条 · 快捷键 T 采纳 · S 忽略 · J/K 切换`;
+    const bar = [];
+    if (entries.length > 1) {
+      const prevBtn = actionButton('← 上一条', () => selectSingleEntryByIndex(idx - 1), 'station-secondary');
+      prevBtn.disabled = idx <= 0;
+      const nextBtn = actionButton('下一条 →', () => selectSingleEntryByIndex(idx + 1), 'station-secondary');
+      nextBtn.disabled = idx >= entries.length - 1;
+      bar.push(prevBtn, nextBtn);
+    }
+    if (typeof openAllInbox === 'function') bar.push(actionButton('全部 Inbox', () => openAllInbox(), 'station-secondary'));
+    bar.push(actionButton('刷新', () => load()));
+    toolbarActions.replaceChildren(...bar);
+
+    const list = el('div', null, 'ws-inbox-list ws-inbox-single');
+    list.append(entries[idx].render());
+    content.append(list);
+    focusedDecisionIndex = 0;
+    syncFocusedDecisionCard();
+  }
+
+  function paintCurrentInbox(data) {
+    if (singleItemMode) paintSingleItem(data);
+    else paintData(data);
+  }
+
   async function loadReadList() {
     const ticket = ++generation;
     const [readData, inboxData] = await Promise.all([
@@ -1419,11 +1595,16 @@ export async function renderInbox(host, { token, jump, jumpByName, openTask, onC
     paintReadView(readData);
   }
 
-  async function load() {
+  async function load({ preserveFocusInput = false } = {}) {
     const ticket = ++generation;
     const data = await request('/api/workstation/inbox');
     if (ticket !== generation || disposed || !view.isConnected) return;
-    paintData(data);
+    if (preserveFocusInput && view.querySelector('input:focus, textarea:focus')) {
+      latestData = data;
+      onCountsChange?.(data.counts, data);
+      return;
+    }
+    paintCurrentInbox(data);
   }
 
   async function refreshCurrentView() {
@@ -1431,11 +1612,29 @@ export async function renderInbox(host, { token, jump, jumpByName, openTask, onC
     return load();
   }
 
+  function focusItem(nextItemKey) {
+    if (!singleItemMode || disposed) return;
+    const clean = String(nextItemKey || '');
+    if (!clean) return;
+    viewMode = 'inbox';
+    composerHost.hidden = true;
+    composerHost.replaceChildren();
+    showNotice('');
+    activeItemKey = clean;
+    if (latestData) paintSingleItem(latestData);
+    else void load();
+  }
+
   try {
-    await load();
+    if (singleItemMode && initialData?.todos) {
+      paintSingleItem(initialData);
+      void load({ preserveFocusInput: true }).catch(() => {});
+    } else {
+      await load();
+    }
   } catch (error) {
     dispose();
     throw error;
   }
-  return { refresh: refreshCurrentView, dispose };
+  return { refresh: refreshCurrentView, dispose, focusItem };
 }

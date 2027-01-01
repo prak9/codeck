@@ -433,3 +433,21 @@ export function formatNightlyDisplay(item = {}) {
     suggestion: String(item.suggestion || '').trim(),
   };
 }
+
+/**
+ * Stable identifier for a single pending Inbox item shared between sidebar preview and detail view.
+ */
+export function inboxItemKey(kind, item = {}) {
+  if (kind === 'interaction') {
+    const key = String(item?.key || '').trim();
+    if (key) return `interaction:${key}`;
+    const fallback = [item?.target?.session, item?.target?.threadId, item?.label, item?.title, item?.text]
+      .filter(Boolean)
+      .join(':');
+    return `interaction:${fallback || 'unknown'}`;
+  }
+  if (kind === 'approval') return `approval:${String(item?.id || '').trim()}`;
+  if (kind === 'proposal') return `proposal:${String(item?.id || '').trim()}`;
+  if (kind === 'nightly') return `nightly:${String(item?.date || '').trim()}:${String(item?.id || '').trim()}`;
+  return `${String(kind || 'item')}:${String(item?.id || item?.key || '')}`;
+}

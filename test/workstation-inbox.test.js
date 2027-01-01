@@ -447,30 +447,39 @@ test('both terminal and remote views wire Inbox navigation and owner-only defaul
     assert.match(html, /id="inboxCountBadge"[^>]*hidden/, `${name} includes inbox count badge`);
     assert.match(html, /id="stationInboxBadge"[^>]*hidden/, `${name} includes workstation summary badge`);
   }
-  const { sortWorkstationBots, buildInboxPreviewItems, buildOutboxPreviewItems } = await import('../public/workstation.js');
+  const { sortWorkstationBots, buildInboxPreviewItems, buildOutboxPreviewItems, buildSandboxedPageSrcdoc } = await import('../public/workstation.js');
+  const { inboxItemKey } = await import('../public/inbox-format.js');
   const inboxSample = {
     counts: { todos: 7 },
     todos: {
-      interactions: [{ title: '需要确认参数', target: { session: 'quant-exp' } }, { text: '检查回测指标', target: { session: 'alpha' } }],
-      approvals: [{ title: '执行发布命令', sessionName: 'codeck' }],
+      interactions: [{ key: 'k-1', title: '需要确认参数', target: { session: 'quant-exp' } }, { key: 'k-2', text: '检查回测指标', target: { session: 'alpha' } }],
+      approvals: [{ id: 'ap-1', title: '执行发布命令', sessionName: 'codeck' }],
       proposals: [
         { id: 'p1', title: '[TOP 1] 2027-01-01 · Intel 公告', source: 'invest_monitor', createdAt: 1700000000000 },
         { id: 'p2', title: '[HARD_BLOCKER] 回归异常', source: 'quant_researcher', createdAt: 1700000001000 },
       ],
-      nightlyReviews: [{ id: 'n1', title: '夜间复盘：重复交代' }, { id: 'n2', title: '夜间复盘：纠偏' }],
+      nightlyReviews: [{ id: 'n1', date: '2027-01-01', title: '夜间复盘：重复交代' }, { id: 'n2', date: '2027-01-01', title: '夜间复盘：纠偏' }],
     },
   };
   const inboxPreview = buildInboxPreviewItems(inboxSample, 4);
   assert.equal(inboxPreview.items.length, 4);
   assert.equal(inboxPreview.remaining, 3);
   assert.equal(inboxPreview.items[0].kind, 'interaction');
+  assert.equal(inboxPreview.items[0].itemKey, inboxItemKey('interaction', inboxSample.todos.interactions[0]));
   assert.equal(inboxPreview.items[0].tone, 'danger');
   assert.equal(inboxPreview.items[1].title, '检查回测指标');
   assert.equal(inboxPreview.items[2].kind, 'approval');
+  assert.equal(inboxPreview.items[2].itemKey, 'approval:ap-1');
   assert.equal(inboxPreview.items[3].tone, 'danger');
+  assert.equal(inboxPreview.items[3].itemKey, 'proposal:p2');
   const inboxAll = buildInboxPreviewItems(inboxSample);
   assert.equal(inboxAll.items.length, 7);
   assert.equal(inboxAll.remaining, 0);
+  assert.equal(inboxAll.items[5].itemKey, 'nightly:2027-01-01:n1');
+  const fullDoc = buildSandboxedPageSrcdoc('<!doctype html><html><head><title>R</title></head><body>ok</body></html>');
+  assert.match(fullDoc, /^<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="[^"]*connect-src 'none'[^"]*"><title>R<\/title>/);
+  const fragDoc = buildSandboxedPageSrcdoc('<div><script>const s = "<head>";</script>hi</div>');
+  assert.match(fragDoc, /^<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="[^"]*connect-src 'none'[^"]*"><\/head><body><div>/);
   const outboxPages = [
     { id: 'old', title: 'Old Page', updatedAt: '2026-12-20T00:00:00.000Z' },
     { id: 'new', title: 'Joe 期货日报', folder: '期货日报', updatedAt: '2026-12-31T10:00:00.000Z' },
