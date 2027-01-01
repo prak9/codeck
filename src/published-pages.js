@@ -431,7 +431,20 @@ header{padding:14px 20px;display:flex;gap:18px;align-items:center;border-bottom:
 a{color:inherit;text-decoration:none}.home-link{background:#28282b;border:1px solid #444448;border-radius:8px;padding:7px 12px}
 main{max-width:880px;width:calc(100% - 40px);margin:32px auto}h1{font-size:24px}ul{padding:0;list-style:none}
 li{padding:16px 0;border-bottom:1px solid #38383c}small{display:block;color:#999;margin-top:8px}
-@media(max-width:480px){header{padding:12px;gap:8px}.home-link{padding:7px 9px;font-size:13px}}`;
+@media(max-width:600px){header{padding:10px 12px;gap:10px}.home-link{padding:6px 10px;font-size:13px}main{width:calc(100% - 28px);margin:16px auto}h1{font-size:20px}li{padding:13px 0}}`;
+
+const mobileReadabilityStyle = `<style id="codeck-mobile-style">@media (max-width:720px){html,body{max-width:100% !important;overflow-x:clip !important;-webkit-text-size-adjust:100%;}main,article,section,aside,header,footer,nav,.shell,.layout,.container,.page,.wrap,.content,.main,.sidebar,.md-layout,.md-article{min-width:0;max-width:100%;}.shell>*,.layout>*,.md-layout>*,.content>*,main>*{min-width:0;max-width:100%;}img,svg,canvas,video,pre,.table-wrap,.table-scroll,.tbl-scroll,.scroll{max-width:100%;}.table-wrap,.table-scroll,.tbl-scroll,.scroll{overflow-x:auto !important;-webkit-overflow-scrolling:touch;}.table-wrap th,.table-scroll th,.tbl-scroll th,.scroll th{white-space:nowrap;}.table-wrap td,.table-scroll td,.tbl-scroll td,.scroll td{overflow-wrap:break-word;word-break:normal;}.table-wrap table,.table-scroll table,.tbl-scroll table,.scroll table{font-size:12.5px;}.table-wrap :is(th,td),.table-scroll :is(th,td),.tbl-scroll :is(th,td),.scroll :is(th,td){padding:7px 9px;}.table-wrap td,.table-scroll td{min-width:68px;}body>table,main>table,article>table,section>table{display:block;max-width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch;}pre{overflow-x:auto;-webkit-overflow-scrolling:touch;font-size:12.5px;}}</style>`;
+
+function injectMobileReadability(html, tailScript = '') {
+  const source = String(html || '');
+  const hasViewport = /<meta\s+[^>]*name\s*=\s*["']?viewport["']?/i.test(source);
+  const viewportMeta = hasViewport ? '' : '<meta name="viewport" content="width=device-width, initial-scale=1">';
+  const closeHead = /<\/head>/i.exec(source);
+  const withStyle = closeHead
+    ? `${source.slice(0, closeHead.index)}${viewportMeta}${mobileReadabilityStyle}${source.slice(closeHead.index)}`
+    : `${viewportMeta}${mobileReadabilityStyle}${source}`;
+  return tailScript ? `${withStyle}${tailScript}` : withStyle;
+}
 
 function document(title, body, css = directoryCss) {
   return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escape(title)} · Codeck</title><style>${css}</style></head><body>${body}</body></html>`;
@@ -532,13 +545,26 @@ export function mountPublishedPages(app, { store, apiAuth, pageAuth, resolveTarg
     const del = req.pageShare ? null : deleteControls(page.title, nonce);
     const nav = req.pageShare ? '' : `<nav aria-label="页面导航">${homeLink}<a href="/pages">Pages</a></nav>`;
     const downloadLink = `<a class="reader-download" href="/pages/${page.id}/content?${req.pageShare ? `share=${encodeURIComponent(req.pageShare)}&` : ''}download=1">下载 HTML</a>`;
+    const moreScript = req.pageShare ? '' : `<script nonce="${nonce}">(() => {
+      const btn = document.getElementById('reader-more-toggle');
+      const panel = document.getElementById('reader-more-panel');
+      if (!btn || !panel) return;
+      const close = () => { panel.classList.remove('is-open'); btn.setAttribute('aria-expanded', 'false'); };
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        const open = !panel.classList.contains('is-open');
+        panel.classList.toggle('is-open', open);
+        btn.setAttribute('aria-expanded', String(open));
+      };
+      document.addEventListener('click', (e) => { if (!panel.contains(e.target) && e.target !== btn) close(); });
+      document.addEventListener('keydown', (e) => { if (e.key === 'Escape') close(); });
+    })();</script>`;
     const actions = req.pageShare
       ? `<div class="reader-actions">${downloadLink}</div>`
-      : `<div class="reader-actions">${evidencePanel(page)}
-      <button id="feedback-toggle" type="button" aria-expanded="false" aria-controls="feedback-panel">批注</button>${downloadLink}${share?.buttons || ''}${del?.button || ''}</div>`;
+      : `<div class="reader-actions"><button id="feedback-toggle" type="button" aria-expanded="false" aria-controls="feedback-panel">批注</button><button id="reader-more-toggle" class="reader-more-btn" type="button" aria-expanded="false" aria-controls="reader-more-panel" aria-label="更多操作">⋯</button><div id="reader-more-panel" class="reader-more-panel"><a class="reader-more-pages-link" href="/pages">全部页面</a>${evidencePanel(page)}${downloadLink}${share?.buttons || ''}${del?.button || ''}</div></div>`;
     const title = escape(page.title);
     res.type('html').send(document(page.title, `<header>${nav}<b title="${title}">${title}</b>${actions}</header>
-      ${share?.panel || ''}${del?.script || ''}${req.pageShare ? '' : feedbackControls(nonce, page.contentHash)}
+      ${share?.panel || ''}${del?.script || ''}${moreScript}${req.pageShare ? '' : feedbackControls(nonce, page.contentHash)}
       <iframe title="${title}" sandbox="allow-scripts" referrerpolicy="no-referrer" src="/pages/${page.id}/content${req.pageShare ? `?share=${req.pageShare}` : `?revision=${page.contentHash}`}"></iframe>`, readerCss));
   }));
   app.get('/pages/:id/content', run(async (req, res) => {
@@ -552,6 +578,6 @@ export function mountPublishedPages(app, { store, apiAuth, pageAuth, resolveTarg
     // authenticated API requests, popups or top-level navigation from page JS.
     res.set({ 'Content-Security-Policy': "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob: https:; font-src data:; media-src data: blob:; connect-src 'none'; frame-src 'none'; frame-ancestors 'self'; form-action 'none'; base-uri 'none'",
       'X-Frame-Options': 'SAMEORIGIN' });
-    res.type('html').send(req.pageShare ? page.html : page.html + `<script>${paragraphPicker}</script>`);
+    res.type('html').send(req.pageShare ? page.html : injectMobileReadability(page.html, `<script>${paragraphPicker}</script>`));
   }));
 }

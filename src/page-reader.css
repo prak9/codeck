@@ -21,8 +21,11 @@ header {
   min-height: 52px;
 }
 header b { flex: 1; min-width: 0; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-nav, .reader-actions { display: flex; align-items: center; gap: 4px; }
+nav, .reader-actions { display: flex; align-items: center; gap: 4px; flex: none; }
 nav { border-right: 1px solid var(--edge); padding-right: 12px; }
+.reader-more-btn { display: none; }
+.reader-more-panel { display: contents; }
+.reader-more-pages-link { display: none; }
 button, summary, nav a, .reader-actions a {
   cursor: pointer;
   font: inherit;
@@ -75,10 +78,64 @@ li { border-bottom: 1px solid var(--edge); padding: 8px 0; }
 iframe { flex: 1; width: 100%; min-height: 0; border: 0; background: white; }
 .feedback-open iframe { width: calc(100% - 376px); }
 @media (max-width: 700px) {
-  header { flex-wrap: wrap; gap: 4px 10px; }
-  nav { gap: 0; padding-right: 4px; }
-  .reader-actions { flex-basis: 100%; flex-wrap: wrap; justify-content: flex-end; }
-  button, summary, nav a { padding: 8px; }
+  header {
+    flex-wrap: nowrap;
+    gap: 6px;
+    padding: max(6px, env(safe-area-inset-top)) 10px 6px 8px;
+    min-height: 48px;
+  }
+  nav { gap: 0; padding-right: 6px; border-right: 1px solid var(--edge); }
+  nav a.home-link { padding: 6px 6px; font-size: 12.5px; white-space: nowrap; }
+  nav a:not(.home-link) { display: none; }
+  header b { font-size: 14px; }
+  .reader-actions { flex: none; gap: 2px; }
+  .reader-actions > button,
+  .reader-actions > a.reader-download { padding: 6px 8px; font-size: 13px; white-space: nowrap; }
+  .reader-more-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 34px;
+    height: 34px;
+    padding: 0 6px;
+    font-size: 18px;
+    line-height: 1;
+    border-radius: 7px;
+  }
+  .reader-more-panel {
+    display: none;
+    position: absolute;
+    top: calc(100% + 1px);
+    left: 0;
+    right: 0;
+    z-index: 6;
+    padding: 10px 12px;
+    background: #ffffff;
+    border-bottom: 1px solid var(--edge);
+    box-shadow: 0 12px 28px rgba(24, 32, 52, 0.14);
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+  .reader-more-panel.is-open { display: flex; }
+  .reader-more-pages-link { display: inline-flex; align-items: center; color: var(--secondary); }
+  .reader-more-panel .page-evidence { flex-basis: 100%; }
+  .reader-more-panel .page-evidence section {
+    position: static;
+    width: 100%;
+    margin-top: 6px;
+    box-shadow: none;
+  }
+  .reader-more-panel > a,
+  .reader-more-panel > button,
+  .reader-more-panel > select {
+    min-height: 36px;
+    border: 1px solid var(--edge);
+    border-radius: 7px;
+    padding: 6px 10px;
+    font-size: 13px;
+  }
+  #delete-page { color: #b42318; border-color: #f3c4c0; }
   .feedback-open iframe { width: 100%; order: 1; }
   #feedback-panel { position: static; order: 2; width: auto; max-height: 38vh; border-radius: 0; flex-shrink: 0; }
   #feedback-panel textarea { max-height: 60px; }

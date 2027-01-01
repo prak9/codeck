@@ -1034,10 +1034,10 @@ a.mode-switch-item:hover { color: var(--ink); background: var(--selected); }
 }
 .ws-inbox-collapsible[open] > summary.ws-inbox-section-head h3::before { content: '▾ '; }
 
-.ws-pages { display: grid; gap: 16px; }
+.ws-pages { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; min-width: 0; }
 .ws-pages-tabs { gap: 8px; }
 .ws-pages-pane,
-.ws-clip-pane { display: grid; gap: 14px; }
+.ws-clip-pane { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; min-width: 0; }
 .ws-clip-pane[hidden],
 .ws-pages-pane[hidden] { display: none; }
 .ws-clip-list { display: grid; gap: 10px; }
@@ -1096,13 +1096,13 @@ a.mode-switch-item:hover { color: var(--ink); background: var(--selected); }
   display: block; max-width: 100%; max-height: calc(92dvh - 88px); margin: 0 auto;
   border-radius: 8px; object-fit: contain;
 }
-.ws-pages-controls { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.ws-pages-controls { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; min-width: 0; max-width: 100%; }
 .ws-pages-controls > input[type="search"] {
   flex: 0 1 260px; min-height: 32px; padding: 5px 10px; font-size: 13px;
 }
-.ws-pages-filters { flex-wrap: wrap; }
-.ws-pages-groups { display: grid; gap: 18px; }
-.ws-pages-list { display: grid; gap: 0; margin-top: 2px; border-top: 1px solid var(--line); }
+.ws-pages-filters { flex-wrap: wrap; min-width: 0; max-width: 100%; }
+.ws-pages-groups { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; min-width: 0; }
+.ws-pages-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; margin-top: 2px; border-top: 1px solid var(--line); min-width: 0; }
 .ws-inbox-collapsible > .ws-pages-list { border-top: 0; margin-top: 0; }
 .ws-page-card {
   display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
@@ -1654,14 +1654,40 @@ a.mode-switch-item:hover { color: var(--ink); background: var(--selected); }
   .ws-drive-controls > input[type="search"],
   .ws-pages-controls > input[type="search"],
   .ws-clip-pane > input[type="search"] { flex: 1 1 100%; max-width: none; }
-  .station-panel .ws-filter-btn { min-height: 36px; padding: 4px 12px; }
+  .ws-pages { gap: 12px; }
+  .ws-pages-pane { gap: 10px; }
+  .ws-pages-controls { gap: 8px; }
+  .ws-pages-filters {
+    flex-wrap: nowrap; overflow-x: auto; max-width: 100%;
+    scrollbar-width: none; -webkit-overflow-scrolling: touch; padding-bottom: 2px;
+  }
+  .ws-pages-filters::-webkit-scrollbar { display: none; }
+  .station-panel .ws-filter-btn { flex: none; min-height: 30px; padding: 3px 11px; font-size: 12.5px; white-space: nowrap; }
   .station-panel .ws-card-footer button,
   .station-panel .ws-card-footer a { min-height: 40px; padding: 6px 12px; font-size: 13px; }
   .ws-inbox-card { padding: 13px 13px; }
   .ws-card-time { margin-inline-start: 0; }
   .ws-update-time { margin-inline-start: 0; }
-  .ws-page-card { flex-direction: column; align-items: stretch; }
-  .ws-page-actions { justify-content: flex-end; }
+  .ws-page-card {
+    display: grid; grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center; gap: 4px 8px; padding: 10px 4px;
+    min-width: 0; max-width: 100%;
+  }
+  .ws-page-card:has(> .ws-page-checkbox) { grid-template-columns: 20px minmax(0, 1fr) auto; }
+  .ws-page-card > .ws-page-checkbox { grid-column: 1; grid-row: 1 / 3; align-self: center; }
+  .ws-page-card > .ws-page-main { display: contents; }
+  .ws-page-card .ws-page-title-link {
+    grid-column: 1 / -1; min-width: 0; font-size: 14px; line-height: 1.38;
+    white-space: normal; overflow-wrap: anywhere;
+  }
+  .ws-page-card:has(> .ws-page-checkbox) .ws-page-title-link { grid-column: 2 / -1; }
+  .ws-page-card .ws-page-meta { grid-column: 1; gap: 6px; min-width: 0; }
+  .ws-page-card:has(> .ws-page-checkbox) .ws-page-meta { grid-column: 2; }
+  .ws-page-card .ws-page-actions {
+    grid-column: -2 / -1; justify-self: end; align-self: center;
+    opacity: 1 !important; gap: 2px; flex-wrap: nowrap;
+  }
+  .station-panel .ws-page-card .ws-row-btn { min-height: 26px; padding: 2px 7px; font-size: 12px; }
   .ws-bb-workspace { grid-template-columns: 1fr; }
   .ws-bb-sidebar { max-height: 240px; }
   .ws-bb-frame { height: 48vh; min-height: 300px; }

@@ -484,3 +484,36 @@ test('renderMarkdownDocument inlines non-ASCII and spaced local images after mar
   const expectedDataUri = `data:image/png;base64,${tinyPng.toString('base64')}`;
   assert.equal(stored.html.split(expectedDataUri).length - 1, 2, 'both non-ASCII and spaced local images must inline');
 });
+
+test('mobile Pages keep single-row standalone header, inject non-destructive mobile readability shield for owner views, and prevent vertical table-header crushing', async t => {
+  const f = await fixture(t);
+  const rawHtml = '<!doctype html><html><head><title>Legacy</title></head><body><div class="shell"><aside class="sidebar">toc</aside><div class="table-wrap"><table><tr><th>内部轮次</th></tr><tr><td>13</td></tr></table></div></div></body></html>';
+  await f.store.put('mob-legacy', { title: 'Mobile Legacy Page', html: rawHtml });
+
+  const ownerShell = await (await fetch(f.base + '/pages/mob-legacy', { headers: { Cookie: 'fixture-login=yes' } })).text();
+  assert.match(ownerShell, /id="reader-more-toggle"[^>]*aria-controls="reader-more-panel"/);
+  assert.match(ownerShell, /id="reader-more-panel"[^>]*class="reader-more-panel"/);
+  assert.match(ownerShell, /class="reader-more-pages-link"/);
+
+  const ownerContent = await (await fetch(f.base + '/pages/mob-legacy/content', { headers: { Cookie: 'fixture-login=yes' } })).text();
+  assert.match(ownerContent, /name="viewport" content="width=device-width, initial-scale=1"/);
+  assert.match(ownerContent, /id="codeck-mobile-style"/);
+  assert.match(ownerContent, /overflow-x:clip !important/);
+  assert.match(ownerContent, /\.table-wrap th/);
+
+  // Download & share links still preserve exact original stored HTML
+  const downloadText = await (await fetch(f.base + '/pages/mob-legacy/content?download=1', { headers: { Cookie: 'fixture-login=yes' } })).text();
+  assert.equal(downloadText, rawHtml);
+  const shared = await f.store.createShare('mob-legacy');
+  const shareToken = new URL(shared.url, f.base).searchParams.get('share');
+  const shareContent = await (await fetch(`${f.base}/pages/mob-legacy/content?share=${shareToken}`)).text();
+  assert.equal(shareContent, rawHtml);
+
+  const [reportCss, readerCss] = await Promise.all([
+    fs.readFile(new URL('../src/page-report.css', import.meta.url), 'utf8'),
+    fs.readFile(new URL('../src/page-reader.css', import.meta.url), 'utf8'),
+  ]);
+  assert.match(reportCss, /th\s*\{\s*white-space:\s*nowrap;/);
+  assert.match(reportCss, /@media \(width <= 640px\)/);
+  assert.match(readerCss, /\.reader-more-panel\.is-open\s*\{\s*display:\s*flex;\s*\}/);
+});

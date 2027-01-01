@@ -254,7 +254,16 @@ details summary { cursor: pointer; font-weight: 600; }
 
 main > p, main > section > p { max-width: 78ch; }
 img, svg, video { max-width: 100%; height: auto; }
-.table-scroll, .table-wrap { overflow-x: auto; width: 100%; }
+.table-scroll, .table-wrap {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  width: 100%;
+  max-width: 100%;
+  margin-block: 1rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--card);
+}
 table {
   border-collapse: collapse;
   width: 100%;
@@ -263,8 +272,19 @@ table {
   border-radius: var(--radius);
   font-size: 14px;
 }
+.table-scroll > table, .table-wrap > table {
+  border: 0;
+  border-radius: 0;
+}
 thead tr { background: var(--secondary); color: var(--muted-fg); }
-th, td { padding: 10px 14px; text-align: start; border-bottom: 1px solid var(--border); }
+th, td {
+  padding: 10px 14px;
+  text-align: start;
+  border-bottom: 1px solid var(--border);
+  overflow-wrap: break-word;
+  word-break: normal;
+}
+th { white-space: nowrap; font-weight: 600; }
 tbody tr:last-child td { border-bottom: 0; }
 
 .colophon {
@@ -338,10 +358,24 @@ tbody tr:last-child td { border-bottom: 0; }
   color: var(--muted-fg);
 }
 
-@media (width <= 600px) {
-  main { width: auto; margin-inline: 16px; }
-  .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .75rem; }
-  .columns { grid-template-columns: 1fr; }
+@media (width <= 640px) {
+  html, body { max-width: 100%; overflow-x: clip; -webkit-text-size-adjust: 100%; }
+  main { width: auto; margin-inline: 14px; padding-block: 14px 40px; }
+  .report-toolbar { margin-bottom: 10px; }
+  h1 { font-size: 1.375rem; line-height: 1.28; }
+  h2 { font-size: 1.125rem; margin-block: 1.25em .5em; }
+  h3 { font-size: 1rem; }
+  blockquote, .callout { margin-block: 1rem; padding: 12px 14px; }
+  pre { padding: 10px 12px; font-size: 12.5px; }
+  table { font-size: 12.5px; }
+  th, td { padding: 7px 10px; }
+  .table-wrap td, .table-scroll td { min-width: 72px; }
+  .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .65rem; margin-block: 1rem; }
+  .metrics > div { padding: 10px 12px; }
+  .metrics dd { font-size: 1.15rem; }
+  .columns { grid-template-columns: 1fr; gap: .75rem; margin-block: 1rem; }
+  .columns > section { padding: 12px 14px; }
+  .md-figure { margin: 1rem 0; padding: 8px; }
 }
 @media (width <= 350px) { .metrics { grid-template-columns: 1fr; } }
 @media print {

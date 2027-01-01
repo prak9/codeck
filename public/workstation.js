@@ -118,6 +118,20 @@ const PAGE_EMBED_STYLE = `<style id="codeck-embed-style">
   html[data-codeck-embed="1"] .wrap{margin-left:0 !important;margin-right:auto !important;}
   html[data-codeck-embed="1"] main{width:auto !important;max-width:min(1360px,100%) !important;padding-inline:clamp(24px,3vw,44px) !important;}
 }
+@media (max-width:720px){
+  html,body{max-width:100% !important;overflow-x:clip !important;-webkit-text-size-adjust:100%;}
+  main,article,section,aside,header,footer,nav,.shell,.layout,.container,.page,.wrap,.content,.main,.sidebar,.md-layout,.md-article{min-width:0;max-width:100%;}
+  .shell>*,.layout>*,.md-layout>*,.content>*,main>*{min-width:0;max-width:100%;}
+  img,svg,canvas,video,pre,.table-wrap,.table-scroll,.tbl-scroll,.scroll{max-width:100%;}
+  .table-wrap,.table-scroll,.tbl-scroll,.scroll{overflow-x:auto !important;-webkit-overflow-scrolling:touch;}
+  .table-wrap th,.table-scroll th,.tbl-scroll th,.scroll th{white-space:nowrap;}
+  .table-wrap td,.table-scroll td,.tbl-scroll td,.scroll td{overflow-wrap:break-word;word-break:normal;}
+  .table-wrap table,.table-scroll table,.tbl-scroll table,.scroll table{font-size:12.5px;}
+  .table-wrap :is(th,td),.table-scroll :is(th,td),.tbl-scroll :is(th,td),.scroll :is(th,td){padding:7px 9px;}
+  .table-wrap td,.table-scroll td{min-width:68px;}
+  body>table,main>table,article>table,section>table{display:block;max-width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch;}
+  pre{overflow-x:auto;-webkit-overflow-scrolling:touch;font-size:12.5px;}
+}
 html[data-codeck-annotating="1"] :is(p,li,h1,h2,h3,h4,blockquote,pre,td):hover{outline:1.5px dashed rgba(255,107,53,.55);outline-offset:2px;border-radius:4px;}
 </style>`;
 
@@ -146,12 +160,15 @@ export function buildSandboxedPageSrcdoc(html, { leftAlign = true, enablePicker 
     }
   }
   doc = injectEmbedHtmlAttrs(doc, { leftAlign });
-  if (leftAlign || enablePicker) {
+  const viewportMeta = /<meta\s+[^>]*name\s*=\s*["']?viewport["']?/i.test(doc)
+    ? ''
+    : '<meta name="viewport" content="width=device-width, initial-scale=1">';
+  if (leftAlign || enablePicker || viewportMeta) {
     const closeHead = /<\/head>/i.exec(doc);
     if (closeHead) {
-      doc = `${doc.slice(0, closeHead.index)}${PAGE_EMBED_STYLE}${doc.slice(closeHead.index)}`;
+      doc = `${doc.slice(0, closeHead.index)}${viewportMeta}${PAGE_EMBED_STYLE}${doc.slice(closeHead.index)}`;
     } else {
-      doc = doc.replace(/(<meta http-equiv="Content-Security-Policy"[^>]*>)/i, `$1${PAGE_EMBED_STYLE}`);
+      doc = doc.replace(/(<meta http-equiv="Content-Security-Policy"[^>]*>)/i, `$1${viewportMeta}${PAGE_EMBED_STYLE}`);
     }
   }
   if (enablePicker) {
@@ -2385,7 +2402,7 @@ export function bindWorkstation({
       }
     }
 
-    function buildPageCard(page) {
+    function buildPageCard(page, { showFolderPill = true } = {}) {
       const card = el('article', null, 'station-card ws-page-card' + (selectedIds.has(page.id) ? ' ws-page-selected' : ''));
       if (selectMode) {
         const cb = document.createElement('input');
@@ -2414,7 +2431,7 @@ export function bindWorkstation({
       });
 
       const meta = el('div', null, 'ws-page-meta');
-      if (page.folder) meta.append(el('span', page.folder, 'ws-pill ws-pill-info'));
+      if (showFolderPill && page.folder) meta.append(el('span', page.folder, 'ws-pill ws-pill-info'));
       const timeLabel = formatPageTime(page.updatedAt || page.createdAt);
       if (timeLabel) meta.append(el('span', `更新于 ${timeLabel}`, 'station-meta'));
       main.append(titleLink, meta);
@@ -2568,18 +2585,48 @@ export function bindWorkstation({
 
     function paintToolbar() {
       if (currentRevision !== revision) return;
-      const batchToggle = button(selectMode ? '退出批量' : '批量删除', () => {
-        selectMode = !selectMode;
-        if (!selectMode) selectedIds.clear();
-        paintToolbar();
-        paintList();
-      }, 'ws-topbar-btn' + (selectMode ? ' is-active' : ''));
-      const cleanupToggle = button(showCleanup ? '收起清理' : '清理旧页', () => {
-        showCleanup = !showCleanup;
-        paintToolbar();
-        paintCleanupPanel();
-      }, 'ws-topbar-btn' + (showCleanup ? ' is-active' : ''));
-      setTopbarTools([batchToggle, cleanupToggle, action('刷新', loadPages, 'ws-topbar-btn')]);
+      const barNodes = [];
+      if (selectMode) {
+        barNodes.push(button('退出批量', () => {
+          selectMode = false;
+          selectedIds.clear();
+          paintToolbar();
+          paintList();
+        }, 'ws-topbar-btn is-active'));
+      }
+      if (showCleanup) {
+        barNodes.push(button('收起清理', () => {
+          showCleanup = false;
+          paintToolbar();
+          paintCleanupPanel();
+        }, 'ws-topbar-btn is-active'));
+      }
+      barNodes.push(action('刷新', loadPages, 'ws-topbar-btn'));
+      barNodes.push(createTopbarOverflowMenu([
+        {
+          label: selectMode ? '退出批量删除' : '批量删除',
+          action: () => {
+            selectMode = !selectMode;
+            if (!selectMode) selectedIds.clear();
+            paintToolbar();
+            paintList();
+          },
+        },
+        {
+          label: showCleanup ? '收起清理旧页' : '清理旧页',
+          action: () => {
+            showCleanup = !showCleanup;
+            paintToolbar();
+            paintCleanupPanel();
+          },
+        },
+        {
+          label: depth < 2 ? '返回会话' : '返回',
+          title: '返回会话（Esc）',
+          action: back,
+        },
+      ]));
+      tools.replaceChildren(...barNodes);
     }
 
     function paintList() {
@@ -2677,7 +2724,8 @@ export function bindWorkstation({
           const head = el('summary', null, 'ws-inbox-section-head');
           head.append(el('h3', `${label}（${items.length}）`));
           const bodyList = el('div', null, 'ws-pages-list');
-          for (const page of items) bodyList.append(buildPageCard(page));
+          const hideRedundantFolder = folderNames.length > 0;
+          for (const page of items) bodyList.append(buildPageCard(page, { showFolderPill: !hideRedundantFolder }));
           group.append(head, bodyList);
           listHost.append(group);
         }
