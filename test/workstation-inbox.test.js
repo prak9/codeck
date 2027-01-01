@@ -437,6 +437,9 @@ test('both terminal and remote views wire Inbox navigation and owner-only defaul
     assert.match(html, /id="pagesPreviewToggle"[^>]*aria-controls="stationPagesPreview"/, `${name} wires Outbox inline preview toggle`);
     assert.match(html, /id="stationPagesPreview"[^>]*hidden/, `${name} hides Outbox inline preview by default`);
     assert.match(html, /id="docsButton"[^>]*hidden/, `${name} hides docsButton by default for non-owner isolation`);
+    assert.match(html, /id="docsPreviewToggle"[^>]*aria-controls="stationDocsPreview"/, `${name} wires Docs inline preview toggle`);
+    assert.match(html, /id="stationDocsPreview"[^>]*hidden/, `${name} hides Docs inline preview by default`);
+    assert.match(html, /class="mode-switch"/, `${name} renders unified mode switch in sidebar brand`);
     assert.match(html, /id="docsCountBadge"[^>]*hidden/, `${name} includes docs count badge`);
     assert.match(html, /id="driveButton"[^>]*hidden/, `${name} hides driveButton by default for non-owner isolation`);
     assert.match(html, /id="driveCountBadge"[^>]*hidden/, `${name} includes drive count badge`);

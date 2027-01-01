@@ -2,7 +2,7 @@ import { bindWorkfiles, uploadWorkContext } from './workfiles.js?v=5';
 import { renderSessionProgress } from './session-progress.js?v=2';
 import { bindHistorySearch } from './history-search.js?v=4';
 import { bindAlwaysOnPanel } from './always-on-panel.js?v=8';
-import { bindWorkstation, filterQuickSwitchWorkstationItems, workstationTarget } from './workstation.js?v=52';
+import { bindWorkstation, filterQuickSwitchWorkstationItems, workstationTarget } from './workstation.js?v=53';
 import { sessionExecutionState, executionLabel, checkpointLabel } from './execution-status.js?v=3';
 import { createTerminalStream, decodeTerminalSocketMessage } from './terminal-stream.js?v=2';
 import { bindMobileScroll } from './mobile-scroll.js?v=3';
@@ -2629,7 +2629,7 @@ $('#sidebarScrim')?.addEventListener('click', () => {
 
 // 切到对话模式时带上当前会话 —— 否则从一个会话的终端出去, 落到的是空的对话页。
 document.addEventListener('click', (event) => {
-  const link = event.target?.closest?.('a.remote-entry');
+  const link = event.target?.closest?.('a.remote-entry, a[data-remote-mode]');
   if (!link || event.defaultPrevented || event.metaKey || event.ctrlKey || event.shiftKey) return;
   if (!state.active) return;
   event.preventDefault();

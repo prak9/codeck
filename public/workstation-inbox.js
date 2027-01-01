@@ -281,6 +281,8 @@ export async function renderInbox(host, {
     nativeActionBar.append(nativeActionBarInner);
     notice.className = 'ws-inbox-native-notice';
     view.append(nativeScroll, notice, nativeActionBar);
+  } else if (headerTools) {
+    view.append(notice, composerHost, content);
   } else {
     view.append(toolbar, notice, composerHost, content);
   }
@@ -1224,10 +1226,10 @@ export async function renderInbox(host, {
     const readSummary = total
       ? `已读列表 · 共 ${total} 条已处理记录`
       : '已读列表 · 暂无已读记录';
-    if (singleItemMode && headerTools) {
+    if (headerTools) {
       if (nativeActionBar) nativeActionBar.hidden = true;
       if (headerMeta) { headerMeta.textContent = readSummary; headerMeta.hidden = false; }
-      const backToInbox = actionButton('← 返回待处理', async () => {
+      const backToInbox = actionButton(singleItemMode ? '← 返回待处理' : '← 返回收件箱', async () => {
         viewMode = 'inbox';
         await load();
       }, 'ws-topbar-btn');
@@ -1309,19 +1311,39 @@ export async function renderInbox(host, {
     latestData = data;
     onCountsChange?.(data.counts, data);
     const readCount = Number(data.counts?.read ?? data.recentProposals?.length) || 0;
+    const updatesCount = Number(data.counts?.updates ?? data.updates?.length) || 0;
     const primaryTodoCount = (data.todos.interactions?.length || 0) + (data.todos.approvals?.length || 0) + (data.todos.proposals?.length || 0);
     const nightlyCount = data.todos.nightlyReviews?.length || 0;
-    summaryLine.textContent = data.counts.todos
-      ? `${primaryTodoCount} 项重点消息${nightlyCount ? ` · ${nightlyCount} 项夜间复盘` : ''} · ${data.counts.updates} 个会话`
-      : `待办已清空 · ${data.counts.updates} 个运行中会话`;
-    toolbarActions.replaceChildren(
-      actionButton(readCount > 0 ? `已读列表（${readCount}）` : '已读列表', async () => {
-        viewMode = 'read';
-        await loadReadList();
-      }),
-      actionButton('＋ 新建提议', () => openComposer(), 'station-primary'),
-      actionButton('刷新', () => load()),
-    );
+    const overviewSummary = data.counts.todos
+      ? `${primaryTodoCount} 项重点消息${nightlyCount ? ` · ${nightlyCount} 项夜间复盘` : ''} · ${updatesCount} 个会话`
+      : `待办已清空 · ${updatesCount} 个运行中会话`;
+    if (headerTools) {
+      if (headerMeta) { headerMeta.textContent = overviewSummary; headerMeta.hidden = false; }
+      const barNodes = [
+        actionButton(readCount > 0 ? `已读 (${readCount})` : '已读列表', async () => {
+          viewMode = 'read';
+          await loadReadList();
+        }, 'ws-topbar-btn'),
+        actionButton('＋ 新建提议', () => openComposer(), 'ws-topbar-btn ws-topbar-primary'),
+        actionButton('刷新', () => load(), 'ws-topbar-btn'),
+      ];
+      if (typeof onBack === 'function') {
+        const closeBtn = actionButton(backLabel, () => onBack(), 'ws-topbar-btn ws-topbar-close');
+        closeBtn.title = '返回会话（Esc）';
+        barNodes.push(closeBtn);
+      }
+      headerTools.replaceChildren(...barNodes);
+    } else {
+      summaryLine.textContent = overviewSummary;
+      toolbarActions.replaceChildren(
+        actionButton(readCount > 0 ? `已读列表（${readCount}）` : '已读列表', async () => {
+          viewMode = 'read';
+          await loadReadList();
+        }),
+        actionButton('＋ 新建提议', () => openComposer(), 'station-primary'),
+        actionButton('刷新', () => load()),
+      );
+    }
 
     disposeSpeechInputs();
     content.replaceChildren();

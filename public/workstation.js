@@ -1,6 +1,6 @@
 import { reconcileChildOrder } from './keyed-children.js?v=1';
 import { renderAutomations, workstationRunLabel } from './workstation-automations.js?v=4';
-import { renderInbox } from './workstation-inbox.js?v=17';
+import { renderInbox } from './workstation-inbox.js?v=18';
 import { formatNightlyDisplay, inboxItemKey, parseProposalDisplay, safeInboxUrl, trimCleanTitle } from './inbox-format.js?v=4';
 import { executionLabel, sessionExecutionState } from './execution-status.js?v=3';
 import { clipboardFiles, readClipboardPayload } from './clipboard-files.js?v=1';
@@ -360,9 +360,9 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
   const botsToggle = document.getElementById('botsToggle'), botsList = document.getElementById('stationBots');
   const panel = el('section', null, 'station-panel'); panel.hidden = true;
   panel.setAttribute('aria-labelledby', 'stationTitle');
-  panel.innerHTML = '<div class="station-inner"><header class="station-heading"><div class="ws-heading-main"><button class="ws-native-sidebar-toggle" type="button" aria-label="切换左边栏" title="切换左边栏" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><rect class="sidebar-toggle-pane" x="4.5" y="5.5" width="4.5" height="13" rx="1.2"/><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M9.5 4.5v15"/></svg></button><h2 id="stationTitle" tabindex="-1"></h2><span class="ws-native-head-meta" data-head-meta hidden></span></div><div class="station-actions" data-tools></div></header><p class="station-error" role="status" hidden></p><div data-body></div></div>';
+  panel.innerHTML = '<div class="station-inner"><header class="station-heading"><div class="ws-heading-main"><button class="ws-native-sidebar-toggle" type="button" aria-label="切换左边栏" title="切换左边栏" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><rect class="sidebar-toggle-pane" x="4.5" y="5.5" width="4.5" height="13" rx="1.2"/><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M9.5 4.5v15"/></svg></button><h2 id="stationTitle" tabindex="-1"></h2><div class="ws-topbar-tabs" data-head-tabs hidden></div><span class="ws-native-head-meta" data-head-meta hidden></span></div><div class="station-actions" data-tools></div></header><p class="station-error" role="status" hidden></p><div data-body></div></div>';
   host.append(panel);
-  const heading = panel.querySelector('h2'), headMeta = panel.querySelector('[data-head-meta]'), nativeSidebarBtn = panel.querySelector('.ws-native-sidebar-toggle'), tools = panel.querySelector('[data-tools]'), body = panel.querySelector('[data-body]'), error = panel.querySelector('[role=status]');
+  const heading = panel.querySelector('h2'), headTabs = panel.querySelector('[data-head-tabs]'), headMeta = panel.querySelector('[data-head-meta]'), nativeSidebarBtn = panel.querySelector('.ws-native-sidebar-toggle'), tools = panel.querySelector('[data-tools]'), body = panel.querySelector('[data-body]'), error = panel.querySelector('[role=status]');
   nativeSidebarBtn?.addEventListener('click', () => {
     const drawerBtn = document.getElementById('drawerButton');
     if (drawerBtn) { drawerBtn.click(); return; }
@@ -446,6 +446,9 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
   const pagesPreviewList = document.getElementById('stationPagesPreview');
   const docsButton = document.getElementById('docsButton');
   const docsCountBadge = document.getElementById('docsCountBadge');
+  const docsPreviewToggle = document.getElementById('docsPreviewToggle');
+  const docsPreviewList = document.getElementById('stationDocsPreview');
+  const bindBotButton = document.getElementById('bindBotButton');
   const driveButton = document.getElementById('driveButton');
   const driveCountBadge = document.getElementById('driveCountBadge');
   const stationInboxBadge = document.getElementById('stationInboxBadge');
@@ -456,6 +459,7 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
   const botsCollapsedStorageKey = 'codeck-bots-collapsed';
   const inboxPreviewOpenStorageKey = 'codeck-inbox-preview-open';
   const outboxPreviewOpenStorageKey = 'codeck-outbox-preview-open';
+  const docsPreviewOpenStorageKey = 'codeck-docs-preview-open';
   const collapsedBotsStorageKey = 'codeck-collapsed-bots';
   const collapsedNavItemsStorageKey = 'codeck-collapsed-nav-items';
   const NAV_ITEMS = [
@@ -585,6 +589,7 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
     }
     renderInboxPreview();
     renderOutboxPreview();
+    renderDocsPreview();
     renderCollapsedDock();
   }
   function focusCollapsedRootOr(selector) {
@@ -840,6 +845,64 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
     }
     pagesPreviewList.replaceChildren(...nodes);
   }
+  function renderDocsPreview() {
+    if (!docsPreviewList || !docsPreviewToggle) return;
+    const activeOwner = Boolean(authenticated && !legacy && !collapsedNavItems.has('docs'));
+    const allItems = (Array.isArray(docsBlackboards) ? docsBlackboards : []).map(bb => ({
+      id: String(bb?.id || ''),
+      title: trimCleanTitle(bb?.name || bb?.id || '项目黑板', 42),
+      fullTitle: [bb?.name || bb?.id, bb?.rootPath || bb?.root].filter(Boolean).join(' · '),
+      meta: Number(bb?.docCount) > 0 ? String(bb.docCount) : '',
+    }));
+    const searching = Boolean(sidebarSearchQuery);
+    const items = searching ? allItems.filter(matchesSidebarSearch) : allItems;
+    const open = activeOwner && (isPreviewOpen(docsPreviewOpenStorageKey) || (searching && items.length > 0));
+    docsPreviewToggle.setAttribute('aria-expanded', String(open));
+    const toggleLabel = open ? '收起 Docs 预览' : '展开 Docs 预览';
+    docsPreviewToggle.setAttribute('aria-label', toggleLabel);
+    docsPreviewToggle.title = toggleLabel;
+    docsPreviewList.hidden = !open;
+    if (!open) {
+      docsPreviewList.replaceChildren();
+      return;
+    }
+    const nodes = [];
+    if (!items.length) {
+      nodes.push(el('p', searching ? '没有匹配的项目黑板' : '暂无已挂载黑板', 'station-preview-empty'));
+    } else {
+      for (const item of items) {
+        const row = el('button', null, 'station-preview-row');
+        row.type = 'button';
+        row.dataset.docBbId = item.id;
+        row.title = item.fullTitle || item.title;
+        if (route?.view === 'docs' && route.bbId === item.id) {
+          row.setAttribute('aria-current', 'page');
+        }
+        const dot = el('span', '', 'station-preview-dot is-accent');
+        dot.setAttribute('aria-hidden', 'true');
+        row.append(dot, el('span', item.title, 'station-preview-title'));
+        if (item.meta) row.append(el('span', item.meta, 'station-preview-meta'));
+        row.onclick = () => {
+          if (route?.view === 'docs' && route.bbId === item.id) {
+            closeDrawer?.();
+            return;
+          }
+          navigate({ view: 'docs', bbId: item.id }, row);
+        };
+        nodes.push(row);
+      }
+    }
+    docsPreviewList.replaceChildren(...nodes);
+  }
+  if (docsPreviewToggle) {
+    docsPreviewToggle.onclick = (event) => {
+      event.stopPropagation();
+      const next = !isPreviewOpen(docsPreviewOpenStorageKey);
+      setPreviewOpen(docsPreviewOpenStorageKey, next);
+      renderDocsPreview();
+      if (next) void refreshDocsCount();
+    };
+  }
   if (inboxPreviewToggle) {
     inboxPreviewToggle.onclick = (event) => {
       event.stopPropagation();
@@ -888,6 +951,9 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
     const showList = visibleBotCount > 0 && !isBotsCollapsed();
     botsList.hidden = !showList;
     botsToggle.setAttribute('aria-expanded', String(showList));
+    if (bindBotButton) {
+      bindBotButton.hidden = !(showList || visibleBotCount === 0);
+    }
   }
   function isWorkstationGroupEnabled() {
     try { return localStorage.getItem(showWorkstationStorageKey) === '1'; } catch { return false; }
@@ -926,6 +992,12 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
   function showError(message) {
     error.hidden = !message;
     error.textContent = message || '';
+  }
+
+  function setTopbarTools(nodes = []) {
+    const backBtn = button(depth < 2 ? '返回会话' : '返回', back, 'ws-topbar-btn ws-topbar-close');
+    backBtn.title = '返回会话（Esc）';
+    tools.replaceChildren(...nodes, backBtn);
   }
 
   function withAction(control, action) {
@@ -995,6 +1067,7 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
       docsCountBadge.hidden = total <= 0;
       docsCountBadge.textContent = total > 99 ? '99+' : (total > 0 ? String(total) : '');
     }
+    renderDocsPreview();
     if (collapsedNavItems.has('docs')) renderCollapsedDock();
   }
 
@@ -1150,10 +1223,14 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
     heading.focus({ preventScroll: true });
   }
 
+  const TOP_LEVEL_VIEWS = new Set(['inbox', 'inbox-item', 'pages', 'page-item', 'docs', 'drive', 'automations']);
+
   function applyNavigate(next, trigger, replace = false) {
     if (!available()) return;
-    if ((replace && route) || (!route && history.state?.stationKey === pageKey)) {
-      depth = Math.max(1, Number(history.state?.stationDepth) || depth || 1);
+    const flatPeerSwitch = Boolean(route && TOP_LEVEL_VIEWS.has(route.view) && TOP_LEVEL_VIEWS.has(next?.view));
+    const shouldReplace = replace || flatPeerSwitch;
+    if ((shouldReplace && route) || (!route && history.state?.stationKey === pageKey)) {
+      depth = flatPeerSwitch ? 1 : Math.max(1, Number(history.state?.stationDepth) || depth || 1);
       history.replaceState({ ...history.state, stationKey: pageKey, stationRoute: next, stationDepth: depth }, '');
     } else {
       depth++;
@@ -1252,8 +1329,13 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
         : null;
       if (matched) matched.setAttribute('aria-current', 'page');
       else pagesButton?.setAttribute('aria-current', 'location');
-    } else if (route.view === 'docs') docsButton?.setAttribute('aria-current', 'page');
-    else if (route.view === 'drive') driveButton?.setAttribute('aria-current', 'page');
+    } else if (route.view === 'docs') {
+      const matched = route.bbId
+        ? docsPreviewList?.querySelector(`[data-doc-bb-id="${CSS.escape(route.bbId)}"]`)
+        : null;
+      if (matched) matched.setAttribute('aria-current', 'page');
+      else docsButton?.setAttribute('aria-current', 'page');
+    } else if (route.view === 'drive') driveButton?.setAttribute('aria-current', 'page');
     else if (route.view === 'automations') automationButton.setAttribute('aria-current', 'page');
     else {
       botsToggle.setAttribute('aria-current', 'location');
@@ -1773,11 +1855,6 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
     const view = el('section', null, 'ws-pages');
     const pagesPane = el('div', null, 'ws-pages-pane');
 
-    const toolbar = el('div', null, 'ws-inbox-toolbar');
-    const summaryLine = el('p', '正在加载页面…', 'station-meta');
-    const toolbarActions = el('div', null, 'station-actions');
-    toolbar.append(summaryLine, toolbarActions);
-
     const controls = el('div', null, 'ws-pages-controls');
     const searchInput = el('input');
     searchInput.type = 'search';
@@ -1791,7 +1868,7 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
     batchBar.hidden = true;
     const cleanupPanel = el('div', null, 'ws-pages-cleanup-panel');
     cleanupPanel.hidden = true;
-    pagesPane.append(toolbar, controls, batchBar, cleanupPanel, listHost);
+    pagesPane.append(controls, batchBar, cleanupPanel, listHost);
 
     view.append(pagesPane);
     hostNode.replaceChildren(view);
@@ -1865,13 +1942,15 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
       if (timeLabel) meta.append(el('span', `更新于 ${timeLabel}`, 'station-meta'));
       main.append(titleLink, meta);
 
-      const actions = el('div', null, 'station-actions ws-page-actions');
-      const openLink = el('a', '打开', 'station-primary ws-page-open');
+      const actions = el('div', null, 'station-actions ws-page-actions ws-row-actions');
+      const openLink = el('a', '↗', 'ws-row-btn ws-page-open');
       openLink.href = '/pages/' + encodeURIComponent(page.id);
       openLink.target = '_blank';
       openLink.rel = 'noopener';
+      openLink.title = '在新标签页打开';
+      openLink.setAttribute('aria-label', `在新标签页打开 ${page.title}`);
 
-      const shareBtn = el('button', '分享', 'station-page-share ws-page-share-btn');
+      const shareBtn = el('button', '分享', 'ws-row-btn station-page-share ws-page-share-btn');
       shareBtn.type = 'button';
       shareBtn.title = '生成 7 天安全分享链接并复制';
       shareBtn.setAttribute('aria-label', `分享页面 ${page.title}`);
@@ -1903,7 +1982,7 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
         }
       };
 
-      const deleteBtn = el('button', '删除', 'ws-page-delete-btn');
+      const deleteBtn = el('button', '删除', 'ws-row-btn ws-page-delete-btn');
       deleteBtn.type = 'button';
       deleteBtn.title = '永久删除此页面';
       deleteBtn.setAttribute('aria-label', `删除页面 ${page.title}`);
@@ -1914,6 +1993,18 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
 
       actions.append(openLink, shareBtn, deleteBtn);
       card.append(main, actions);
+      card.addEventListener('click', (event) => {
+        if (event.target?.closest?.('a, button, input, label')) return;
+        if (selectMode) {
+          const cb = card.querySelector('.ws-page-checkbox');
+          if (cb) {
+            cb.checked = !cb.checked;
+            cb.onchange();
+          }
+          return;
+        }
+        navigate({ view: 'page-item', id: page.id, title: page.title }, card);
+      });
       return card;
     }
 
@@ -1999,18 +2090,19 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
     }
 
     function paintToolbar() {
+      if (currentRevision !== revision) return;
       const batchToggle = button(selectMode ? '退出批量' : '批量删除', () => {
         selectMode = !selectMode;
         if (!selectMode) selectedIds.clear();
         paintToolbar();
         paintList();
-      });
+      }, 'ws-topbar-btn' + (selectMode ? ' is-active' : ''));
       const cleanupToggle = button(showCleanup ? '收起清理' : '清理旧页', () => {
         showCleanup = !showCleanup;
         paintToolbar();
         paintCleanupPanel();
-      });
-      toolbarActions.replaceChildren(batchToggle, cleanupToggle, action('刷新', loadPages));
+      }, 'ws-topbar-btn' + (showCleanup ? ' is-active' : ''));
+      setTopbarTools([batchToggle, cleanupToggle, action('刷新', loadPages, 'ws-topbar-btn')]);
     }
 
     function paintList() {
@@ -2040,9 +2132,13 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
 
       const filtered = getFilteredPages();
 
-      summaryLine.textContent = allPages.length
-        ? (filtered.length === allPages.length ? `共 ${allPages.length} 个已发布页面` : `显示 ${filtered.length} / ${allPages.length} 个页面`)
-        : '暂无已发布页面';
+      if (currentRevision === revision && headMeta) {
+        const summary = allPages.length
+          ? (filtered.length === allPages.length ? `共 ${allPages.length} 篇` : `${filtered.length} / ${allPages.length} 篇`)
+          : '暂无已发布页面';
+        headMeta.textContent = summary;
+        headMeta.hidden = false;
+      }
 
       paintBatchBar();
       paintCleanupPanel();
@@ -2448,16 +2544,11 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
     return { openPage, dispose };
   }
 
-  async function renderDocsView(hostNode, currentRevision) {
+  async function renderDocsView(hostNode, currentRevision, initialBbId = '') {
     const view = el('section', null, 'ws-pages ws-docs');
     const bbPane = el('div', null, 'ws-pages-pane');
 
     // Project Blackboard pane (zero-copy local doc mounting + llms.txt + adversarial review + sidecar notes)
-    const bbToolbar = el('div', null, 'ws-inbox-toolbar');
-    const bbSummary = el('p', '正在加载项目黑板…', 'station-meta');
-    const bbActions = el('div', null, 'station-actions');
-    bbToolbar.append(bbSummary, bbActions);
-
     const bbMountHost = el('div', null, 'ws-clip-editor-host');
     bbMountHost.hidden = true;
     const bbPickerBar = el('div', null, 'ws-inbox-filters ws-pages-filters');
@@ -2467,7 +2558,7 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
     const bbDispatchHost = el('div', null, 'ws-clip-editor-host');
     bbDispatchHost.hidden = true;
     const bbWorkspace = el('div', null, 'ws-bb-workspace');
-    bbPane.append(bbToolbar, bbMountHost, bbPickerBar, bbHeaderHost, bbReviewHost, bbDispatchHost, bbWorkspace);
+    bbPane.append(bbMountHost, bbPickerBar, bbHeaderHost, bbReviewHost, bbDispatchHost, bbWorkspace);
 
     view.append(bbPane);
     hostNode.replaceChildren(view);
@@ -2476,7 +2567,7 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
     let showBbMount = false;
     let showBbReview = false;
     let bbDispatchTarget = null; // null | { docPath?: string, noteId?: string, label?: string }
-    let selectedBbId = '';
+    let selectedBbId = initialBbId || '';
     let activeBbTree = null;
     let activeBbDocPath = '';
     let activeBbFile = null;
@@ -2727,16 +2818,18 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
     }
 
     function paintBbToolbar() {
-      const addBtn = el('button', '＋ 挂载黑板', 'station-primary');
+      if (currentRevision !== revision) return;
+      const addBtn = el('button', '＋ 挂载黑板', 'ws-topbar-btn ws-topbar-primary' + (showBbMount ? ' is-active' : ''));
       addBtn.type = 'button';
       addBtn.onclick = () => {
         showBbMount = !showBbMount;
+        paintBbToolbar();
         paintBbMountForm();
       };
-      bbActions.replaceChildren(addBtn, action('刷新', async () => {
+      setTopbarTools([addBtn, action('刷新', async () => {
         await loadBlackboards();
         if (selectedBbId) await loadBlackboardTree(selectedBbId, { keepDoc: true });
-      }));
+      }, 'ws-topbar-btn')]);
     }
 
     let bbFileSeq = 0;
@@ -2800,7 +2893,12 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
 
     function paintBbWorkspace() {
       bbWorkspace.replaceChildren();
-      if (!selectedBbId) return;
+      if (!selectedBbId) {
+        if (!showBbMount) {
+          bbWorkspace.append(el('p', '尚未挂载项目黑板。点击右上角「＋ 挂载黑板」即可零拷贝直读本地项目的 AGENTS.md / docs / spec 并生成 llms.txt。', 'station-empty'));
+        }
+        return;
+      }
       if (bbTreeLoading && !activeBbTree) {
         bbWorkspace.append(el('p', '正在扫描项目黑板文档…', 'station-empty'));
         return;
@@ -2919,7 +3017,7 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
         docTitleBox.append(docMeta);
 
         const docBtns = el('div', null, 'station-actions');
-        const fullLink = el('a', '文档站阅读 ↗', 'station-primary ws-page-open');
+        const fullLink = el('a', '文档站阅读 ↗', 'ws-page-open');
         fullLink.href = `/blackboards/${encodeURIComponent(selectedBbId)}/doc/${activeBbFile.path.split('/').map(encodeURIComponent).join('/')}`;
         fullLink.target = '_blank';
         fullLink.rel = 'noopener';
@@ -3040,11 +3138,15 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
     }
 
     function paintBlackboards() {
-      bbSummary.textContent = allBlackboards.length
-        ? `已挂载 ${allBlackboards.length} 个项目公共黑板（零拷贝直读本地文档 + llms.txt）`
-        : '尚未挂载项目黑板（点「＋ 挂载黑板」即可将本地项目的 AGENTS.md / docs / spec 变成随身伴生文档站）';
+      if (currentRevision === revision && headMeta) {
+        headMeta.textContent = allBlackboards.length
+          ? `${allBlackboards.length} 个项目黑板`
+          : '尚未挂载项目黑板';
+        headMeta.hidden = false;
+      }
 
       bbPickerBar.replaceChildren();
+      bbPickerBar.hidden = allBlackboards.length <= 1;
       for (const bb of allBlackboards) {
         const btn = el('button', `${bb.name}${bb.noteCount ? ` (${bb.noteCount})` : ''}`, 'ws-filter-btn' + (selectedBbId === bb.id ? ' active' : ''));
         btn.type = 'button';
@@ -3052,6 +3154,13 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
         btn.onclick = () => {
           if (selectedBbId === bb.id) return;
           selectedBbId = bb.id;
+          if (route?.view === 'docs') {
+            route = { view: 'docs', bbId: bb.id };
+            if (history.state?.stationKey === pageKey) {
+              history.replaceState({ ...history.state, stationRoute: route }, '');
+            }
+            syncNavigation();
+          }
           activeBbTree = null;
           activeBbDocPath = '';
           activeBbFile = null;
@@ -3069,7 +3178,7 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
       bbHeaderHost.replaceChildren();
       const currentBb = allBlackboards.find(b => b.id === selectedBbId);
       if (currentBb) {
-        const bar = el('div', null, 'station-card ws-bb-active-bar');
+        const bar = el('div', null, 'ws-bb-active-bar');
         const info = el('div', null, 'ws-page-main');
         const titleRow = el('div', null, 'ws-page-meta');
         titleRow.append(el('strong', currentBb.name, 'ws-clip-title'));
@@ -3077,10 +3186,13 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
         if (activeBbTree?.stats) {
           titleRow.append(el('span', `${activeBbTree.stats.totalFiles} 份文档 · ${activeBbTree.stats.constitutionCount} 份宪法`, 'station-meta'));
         }
-        info.append(titleRow, el('span', currentBb.rootPath + (currentBb.description ? ` · ${currentBb.description}` : ''), 'station-meta'));
+        const rootLabel = currentBb.rootPath || currentBb.root || '';
+        const descLine = [rootLabel, currentBb.description].filter(Boolean).join(' · ');
+        if (descLine) info.append(titleRow, el('span', descLine, 'station-meta'));
+        else info.append(titleRow);
 
         const acts = el('div', null, 'station-actions');
-        const siteLink = el('a', '打开文档站 ↗', 'station-primary ws-page-open');
+        const siteLink = el('a', '打开文档站 ↗', 'ws-page-open');
         siteLink.href = `/blackboards/${encodeURIComponent(currentBb.id)}/`;
         siteLink.target = '_blank';
         siteLink.rel = 'noopener';
@@ -3146,12 +3258,19 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
       const data = await request('/api/blackboards');
       if (currentRevision !== revision || !view.isConnected) return;
       allBlackboards = data.blackboards || [];
-      updateDocsBadge(allBlackboards.length);
+      updateDocsBadge(allBlackboards.length, allBlackboards);
       if (!allBlackboards.some(b => b.id === selectedBbId)) {
         selectedBbId = allBlackboards[0]?.id || '';
         activeBbTree = null;
         activeBbDocPath = '';
         activeBbFile = null;
+      }
+      if (selectedBbId && route?.view === 'docs' && route.bbId !== selectedBbId) {
+        route = { view: 'docs', bbId: selectedBbId };
+        if (history.state?.stationKey === pageKey) {
+          history.replaceState({ ...history.state, stationRoute: route }, '');
+        }
+        syncNavigation();
       }
       paintBlackboards();
       if (selectedBbId && !activeBbTree && !bbTreeLoading) {
@@ -3170,14 +3289,14 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
 
   async function renderDriveView(hostNode, currentRevision) {
     const view = el('section', null, 'ws-pages ws-drive');
-    const modeTabs = el('div', null, 'ws-inbox-filters ws-pages-tabs');
 
     // Tab 1: Personal Drive files
     const filesPane = el('div', null, 'ws-drive-pane');
-    const driveToolbar = el('div', null, 'ws-inbox-toolbar');
-    const driveSummary = el('p', '正在加载 Drive…', 'station-meta');
-    const driveActions = el('div', null, 'station-actions');
-    driveToolbar.append(driveSummary, driveActions);
+    const driveSummary = el('p', '正在加载 Drive…', 'station-meta ws-sub-summary');
+    const driveFileInput = document.createElement('input');
+    driveFileInput.type = 'file';
+    driveFileInput.multiple = true;
+    driveFileInput.hidden = true;
 
     const driveControls = el('div', null, 'ws-drive-controls');
     const breadcrumbBar = el('nav', null, 'ws-drive-breadcrumbs');
@@ -3191,15 +3310,17 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
     const driveFormHost = el('div', null, 'ws-clip-editor-host');
     driveFormHost.hidden = true;
     const driveListHost = el('div', null, 'ws-drive-list');
-    filesPane.append(driveToolbar, driveControls, driveFormHost, driveListHost);
+    filesPane.append(driveFileInput, driveSummary, driveControls, driveFormHost, driveListHost);
 
     // Tab 2: System Clipboard (moved under Drive)
     const clipPane = el('div', null, 'ws-clip-pane');
     clipPane.hidden = true;
-    const clipToolbar = el('div', null, 'ws-inbox-toolbar');
-    const clipSummary = el('p', '正在加载剪贴板…', 'station-meta');
-    const clipActions = el('div', null, 'station-actions');
-    clipToolbar.append(clipSummary, clipActions);
+    const clipSummary = el('p', '正在加载剪贴板…', 'station-meta ws-sub-summary');
+    const clipQuickFileInput = document.createElement('input');
+    clipQuickFileInput.type = 'file';
+    clipQuickFileInput.accept = 'image/png,image/jpeg,image/webp,image/gif';
+    clipQuickFileInput.multiple = true;
+    clipQuickFileInput.hidden = true;
 
     const clipSearch = document.createElement('input');
     clipSearch.type = 'search';
@@ -3208,9 +3329,9 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
     const clipEditorHost = el('div', null, 'ws-clip-editor-host');
     clipEditorHost.hidden = true;
     const clipListHost = el('div', null, 'ws-clip-list');
-    clipPane.append(clipToolbar, clipSearch, clipEditorHost, clipListHost);
+    clipPane.append(clipQuickFileInput, clipSummary, clipSearch, clipEditorHost, clipListHost);
 
-    view.append(modeTabs, filesPane, clipPane);
+    view.append(filesPane, clipPane);
     hostNode.replaceChildren(view);
 
     let activeTab = 'files';
@@ -3775,41 +3896,39 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
       info.append(nameBtn, meta);
       main.append(info);
 
-      const actions = el('div', null, 'station-actions ws-drive-actions');
-      if (entry.kind === 'dir') {
-        actions.append(button('打开', () => {
-          void openDriveDir(entry.path);
-        }, 'station-primary'));
-      } else {
-        if ((entry.previewKind === 'image' && entry.size > 0 && entry.size <= 20 * 1024 * 1024) || entry.previewKind === 'text') {
-          const previewBtn = el('button', '预览', 'station-primary');
-          previewBtn.type = 'button';
-          previewBtn.onclick = () => nameBtn.click();
-          actions.append(previewBtn);
-        }
-        const dlBtn = el('button', '下载', entry.previewKind === 'none' ? 'station-primary' : '');
+      const actions = el('div', null, 'station-actions ws-drive-actions ws-row-actions');
+      if (entry.kind !== 'dir') {
+        const dlBtn = el('button', '下载', 'ws-row-btn');
         dlBtn.type = 'button';
-        dlBtn.onclick = () => {
+        dlBtn.onclick = (event) => {
+          event.stopPropagation();
           void downloadDriveFile(entry, dlBtn).catch((err) => alert(err.message || '下载失败'));
         };
         actions.append(dlBtn);
       }
 
-      const copyPathBtn = button('复制路径', async (btn) => {
-        const ok = await copyTextToDevice(entry.absPath || entry.path);
-        btn.textContent = ok ? '已复制路径' : '失败';
-        setTimeout(() => { if (btn.isConnected) btn.textContent = '复制路径'; }, 1600);
-      });
+      const copyPathBtn = el('button', '复制路径', 'ws-row-btn');
+      copyPathBtn.type = 'button';
       copyPathBtn.title = entry.absPath || entry.path;
+      copyPathBtn.onclick = async (event) => {
+        event.stopPropagation();
+        const ok = await copyTextToDevice(entry.absPath || entry.path);
+        copyPathBtn.textContent = ok ? '已复制' : '失败';
+        setTimeout(() => { if (copyPathBtn.isConnected) copyPathBtn.textContent = '复制路径'; }, 1600);
+      };
 
-      const renameBtn = button('重命名', () => {
+      const renameBtn = el('button', '重命名', 'ws-row-btn');
+      renameBtn.type = 'button';
+      renameBtn.onclick = (event) => {
+        event.stopPropagation();
         driveFormMode = { kind: 'rename', entry };
         paintDriveForm();
-      });
+      };
 
-      const delBtn = el('button', '删除', 'ws-page-delete-btn');
+      const delBtn = el('button', '删除', 'ws-row-btn ws-page-delete-btn');
       delBtn.type = 'button';
-      delBtn.onclick = async () => {
+      delBtn.onclick = async (event) => {
+        event.stopPropagation();
         const promptMsg = entry.kind === 'dir'
           ? `确认永久删除文件夹「${entry.name}」及其中的全部文件？此操作不可恢复。`
           : `确认永久删除文件「${entry.name}」？此操作不可恢复。`;
@@ -3830,39 +3949,42 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
 
       actions.append(copyPathBtn, renameBtn, delBtn);
       row.append(main, actions);
+      row.addEventListener('click', (event) => {
+        if (event.target?.closest?.('button, a, input')) return;
+        nameBtn.click();
+      });
       return row;
     }
 
+    driveFileInput.addEventListener('change', () => {
+      const picked = Array.from(driveFileInput.files || []);
+      driveFileInput.value = '';
+      if (picked.length) void uploadDriveFiles(picked).catch((err) => alert(err?.message || '上传失败'));
+    });
+
     function paintDriveToolbar() {
-      const fileInput = document.createElement('input');
-      fileInput.type = 'file';
-      fileInput.multiple = true;
-      fileInput.hidden = true;
-      fileInput.addEventListener('change', () => {
-        const picked = Array.from(fileInput.files || []);
-        fileInput.value = '';
-        if (picked.length) void uploadDriveFiles(picked).catch((err) => alert(err?.message || '上传失败'));
-      });
-      const uploadBtn = el('button', '＋ 上传文件', 'station-primary');
+      if (currentRevision !== revision || activeTab !== 'files') return;
+      const uploadBtn = el('button', '＋ 上传文件', 'ws-topbar-btn ws-topbar-primary');
       uploadBtn.type = 'button';
-      uploadBtn.onclick = () => fileInput.click();
+      uploadBtn.onclick = () => driveFileInput.click();
 
       const mkdirBtn = button('新建文件夹', () => {
         driveFormMode = driveFormMode?.kind === 'mkdir' ? null : { kind: 'mkdir' };
         paintDriveForm();
-      });
+      }, 'ws-topbar-btn');
 
-      const copyDirBtn = button('复制目录路径', async (btn) => {
+      const copyDirBtn = button('复制路径', async (btn) => {
         const currentAbs = driveState.rootPath
           ? (driveState.dir ? `${driveState.rootPath}/${driveState.dir}` : driveState.rootPath)
           : '';
         if (!currentAbs) return;
         const ok = await copyTextToDevice(currentAbs);
-        btn.textContent = ok ? '已复制路径' : '失败';
-        setTimeout(() => { if (btn.isConnected) btn.textContent = '复制目录路径'; }, 1600);
-      });
+        btn.textContent = ok ? '已复制' : '失败';
+        setTimeout(() => { if (btn.isConnected) btn.textContent = '复制路径'; }, 1600);
+      }, 'ws-topbar-btn');
+      copyDirBtn.title = '复制当前目录绝对路径';
 
-      driveActions.replaceChildren(uploadBtn, fileInput, mkdirBtn, copyDirBtn, action('刷新', () => loadDrive(driveState.dir)));
+      setTopbarTools([uploadBtn, mkdirBtn, copyDirBtn, action('刷新', () => loadDrive(driveState.dir), 'ws-topbar-btn')]);
     }
 
     function paintDrive() {
@@ -3892,8 +4014,10 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
       const q = driveQuery.trim().toLowerCase();
       const filtered = allEntries.filter(entry => !q || entry.name.toLowerCase().includes(q));
       const stats = driveState.stats || { totalFiles: 0, totalDirs: 0, totalBytes: 0 };
+      const totalFiles = Number(stats.totalFiles) || 0;
+      const totalDirs = Number(stats.totalDirs) || 0;
       if (driveUploadCount === 0) {
-        const countSummary = `共 ${stats.totalFiles} 个文件 · ${stats.totalDirs} 个目录 · ${formatByteSize(stats.totalBytes)}${stats.truncated ? '+' : ''}`;
+        const countSummary = `共 ${totalFiles} 个文件 · ${totalDirs} 个目录 · ${formatByteSize(stats.totalBytes)}${stats.truncated ? '+' : ''}`;
         driveSummary.textContent = allEntries.length
           ? `当前目录 ${filtered.length}${filtered.length !== allEntries.length ? `/${allEntries.length}` : ''} 项 · ${countSummary}`
           : `当前目录为空 · ${countSummary}（支持拖入任意文件或 Ctrl+V 粘贴图片）`;
@@ -4332,8 +4456,20 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
       return card;
     }
 
+    clipQuickFileInput.addEventListener('change', async () => {
+      const picked = Array.from(clipQuickFileInput.files || []);
+      clipQuickFileInput.value = '';
+      if (!picked.length) return;
+      try {
+        await uploadNewClipboardImages(picked);
+      } catch (err) {
+        alert(err.message || '上传图片失败');
+      }
+    });
+
     function paintClipToolbar() {
-      const createBtn = el('button', '＋ 新建剪贴板', 'station-primary');
+      if (currentRevision !== revision || activeTab !== 'clipboards') return;
+      const createBtn = el('button', '＋ 新建', 'ws-topbar-btn ws-topbar-primary');
       createBtn.type = 'button';
       createBtn.onclick = () => {
         clearDraftImage(editingClip);
@@ -4368,23 +4504,8 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
         }
         await request('/api/clipboards', 'POST', { content: payload.text });
         await loadClipboards();
-      });
-      const quickFileInput = document.createElement('input');
-      quickFileInput.type = 'file';
-      quickFileInput.accept = 'image/png,image/jpeg,image/webp,image/gif';
-      quickFileInput.multiple = true;
-      quickFileInput.hidden = true;
-      quickFileInput.addEventListener('change', async () => {
-        const picked = Array.from(quickFileInput.files || []);
-        quickFileInput.value = '';
-        if (!picked.length) return;
-        try {
-          await uploadNewClipboardImages(picked);
-        } catch (err) {
-          alert(err.message || '上传图片失败');
-        }
-      });
-      const uploadImgBtn = button('上传图片', () => quickFileInput.click());
+      }, 'ws-topbar-btn');
+      const uploadImgBtn = button('上传图片', () => clipQuickFileInput.click(), 'ws-topbar-btn');
       const clearUnpinnedBtn = action('清理非置顶', async () => {
         const unpinnedCount = allClipboards.filter(c => !c.pinned).length;
         if (!unpinnedCount) {
@@ -4394,8 +4515,8 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
         if (!window.confirm(`确认清空 ${unpinnedCount} 条未置顶剪贴板？置顶条目会保留。`)) return;
         await request('/api/clipboards/clear', 'POST', { keepPinned: true });
         await loadClipboards();
-      });
-      clipActions.replaceChildren(createBtn, pasteNewBtn, uploadImgBtn, quickFileInput, clearUnpinnedBtn, action('刷新', loadClipboards));
+      }, 'ws-topbar-btn');
+      setTopbarTools([createBtn, pasteNewBtn, uploadImgBtn, clearUnpinnedBtn, action('刷新', loadClipboards, 'ws-topbar-btn')]);
     }
 
     function paintClipboards() {
@@ -4436,23 +4557,31 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
       filesPane.hidden = activeTab !== 'files';
       clipPane.hidden = activeTab !== 'clipboards';
       paintTabs();
-      if (activeTab === 'files') paintDrive();
-      if (activeTab === 'clipboards') paintClipboards();
+      if (activeTab === 'files') {
+        paintDriveToolbar();
+        paintDrive();
+      }
+      if (activeTab === 'clipboards') {
+        paintClipToolbar();
+        paintClipboards();
+      }
     }
 
     function paintTabs() {
+      if (currentRevision !== revision || !headTabs) return;
       const fileCount = Number(driveState?.stats?.totalFiles) || 0;
-      const filesBtn = el('button', `文件（${fileCount}）`, 'ws-filter-btn' + (activeTab === 'files' ? ' active' : ''));
+      const filesBtn = el('button', `文件 (${fileCount})`, 'ws-topbar-tab' + (activeTab === 'files' ? ' active' : ''));
       filesBtn.type = 'button';
       filesBtn.setAttribute('aria-pressed', String(activeTab === 'files'));
       filesBtn.onclick = () => switchTab('files');
 
-      const clipBtn = el('button', `剪贴板（${allClipboards.length}）`, 'ws-filter-btn' + (activeTab === 'clipboards' ? ' active' : ''));
+      const clipBtn = el('button', `剪贴板 (${allClipboards.length})`, 'ws-topbar-tab' + (activeTab === 'clipboards' ? ' active' : ''));
       clipBtn.type = 'button';
       clipBtn.setAttribute('aria-pressed', String(activeTab === 'clipboards'));
       clipBtn.onclick = () => switchTab('clipboards');
 
-      modeTabs.replaceChildren(filesBtn, clipBtn);
+      headTabs.hidden = false;
+      headTabs.replaceChildren(filesBtn, clipBtn);
     }
 
     driveSearch.addEventListener('input', () => {
@@ -4562,6 +4691,7 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
     body.classList.toggle('ws-body-scroll', !isFixedFrameView);
     body.classList.toggle('ws-body-full-width', view === 'docs');
     if (nativeSidebarBtn) nativeSidebarBtn.hidden = false;
+    if (headTabs) { headTabs.hidden = true; headTabs.replaceChildren(); }
     if (headMeta) { headMeta.hidden = true; headMeta.textContent = ''; }
     const task = tasks.find(t => t.id === route.id), bot = bots.find(b => b.id === route.id);
     heading.textContent = ({
@@ -4577,9 +4707,7 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
       bot: bot?.name || 'Bot',
     })[view];
     heading.title = heading.textContent;
-    const backBtn = button(depth < 2 ? '返回会话' : '返回', back, 'ws-topbar-btn ws-topbar-close');
-    backBtn.title = '返回会话（Esc）';
-    tools.replaceChildren(backBtn);
+    setTopbarTools([]);
     showError(''); disposeCurrentView(); body.replaceChildren();
     if (view === 'inbox' || view === 'inbox-item') {
       const content = el('div', null, isFixedFrameView ? 'ws-native-body-fill' : '');
@@ -4594,13 +4722,13 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
         openAllInbox: () => navigate({ view: 'inbox' }, null, true),
         onClose: () => close(),
         onCountsChange: updateInboxBadges,
+        headerMeta: headMeta,
+        headerTools: tools,
+        backLabel: depth < 2 ? '返回会话' : '返回',
+        onBack: back,
         ...(isSingle ? {
           focusItemKey: route.itemKey || '',
           initialData: inboxPreviewData,
-          headerMeta: headMeta,
-          headerTools: tools,
-          backLabel: depth < 2 ? '返回会话' : '返回',
-          onBack: back,
           onSelectItem: (itemKey, title) => {
             if (current !== revision || route?.view !== 'inbox-item') return;
             const changed = route.itemKey !== itemKey || route.title !== title;
@@ -4642,7 +4770,7 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
       });
     } else if (view === 'docs') {
       const content = el('div'); body.append(content);
-      void renderDocsView(content, current).catch(e => {
+      void renderDocsView(content, current, route.bbId || '').catch(e => {
         if (current === revision) { showError(e.message); body.append(button('重试', () => paint())); }
       });
     } else if (view === 'drive') {
@@ -4675,11 +4803,10 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
 
   botsToggle.onclick = () => {
     const nextHidden = !botsList.hidden;
-    botsList.hidden = nextHidden;
-    botsToggle.setAttribute('aria-expanded', String(!nextHidden));
     setBotsCollapsed(nextHidden);
+    syncBotsDisclosure();
   };
-  document.getElementById('bindBotButton').onclick = event => navigate({ view: 'bind' }, event.currentTarget);
+  if (bindBotButton) bindBotButton.onclick = event => navigate({ view: 'bind' }, event.currentTarget);
 
   function sync() {
     const owner = available() ? token() : '';
@@ -4786,6 +4913,7 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
   window.addEventListener('storage', (event) => {
     if (event.key === inboxPreviewOpenStorageKey) { renderInboxPreview(); return; }
     if (event.key === outboxPreviewOpenStorageKey) { renderOutboxPreview(); return; }
+    if (event.key === docsPreviewOpenStorageKey) { renderDocsPreview(); return; }
     if (event.key !== null && event.key !== collapsedNavItemsStorageKey && event.key !== collapsedBotsStorageKey) return;
     collapsedNavItems.clear();
     for (const key of loadCollapsedNavItems()) collapsedNavItems.add(key);
@@ -4801,6 +4929,7 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
     sidebarSearchQuery = next;
     renderInboxPreview();
     renderOutboxPreview();
+    renderDocsPreview();
   }
 
   function quickSwitchItems() {
@@ -4828,13 +4957,14 @@ export function bindWorkstation({ host, token, enabled, active, sessions, openSe
     }
     for (const bb of docsBlackboards) {
       const name = bb?.name || bb?.id || '项目黑板';
+      const rootLabel = bb?.rootPath || bb?.root || '项目黑板';
       entries.push({
         kind: 'docs',
         badge: 'Docs',
         title: name,
-        subtitle: bb?.root || '项目黑板',
-        searchText: `docs 黑板 文档 ${name} ${bb?.root || ''}`,
-        open: () => navigate({ view: 'docs' }),
+        subtitle: rootLabel,
+        searchText: `docs 黑板 文档 ${name} ${rootLabel}`,
+        open: () => navigate({ view: 'docs', bbId: bb.id }),
       });
     }
     return entries;
