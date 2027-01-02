@@ -602,6 +602,7 @@ export function createWorkstationInbox({
       if (!report?.proposals?.length) return [];
       return report.proposals
         .filter(item => item.status === 'pending')
+        .sort((a, b) => Number(Boolean(b.botId && b.soulDiff)) - Number(Boolean(a.botId && a.soulDiff)))
         .map(item => ({
           date: report.date,
           generatedAt: report.generatedAt,

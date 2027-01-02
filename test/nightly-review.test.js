@@ -9,13 +9,15 @@ import {
   renderNightlyProposalMarkdown,
 } from '../src/nightly-review.js';
 
-test('extractSessionSignals detects corrections, repeated asks, and workflow candidates across sessions', () => {
+test('extractSessionSignals detects substantive corrections, repeated asks, and workflow candidates while filtering chatter noise', () => {
   const proposals = extractSessionSignals([
     {
       session: { name: 'codeck', agent: { kind: 'agy', id: 't1' } },
       turns: [
         { items: [{ type: 'userMessage', text: '不要自动修改我的 published-pages 文件' }] },
+        { items: [{ type: 'userMessage', text: '发布日报前请先核对实盘和模拟口径一致' }] },
         { items: [{ type: 'userMessage', text: '提交推送' }] },
+        { items: [{ type: 'userMessage', text: '怎么样了' }] },
       ],
     },
     {
@@ -23,15 +25,22 @@ test('extractSessionSignals detects corrections, repeated asks, and workflow can
       turns: [
         { status: 'failed', items: [{ type: 'userMessage', text: '跑一下回测' }] },
         { items: [{ type: 'userMessage', text: '不对，这里口径用错了，重新按收盘价算' }] },
+        { items: [{ type: 'userMessage', text: '发布日报前请先核对实盘和模拟口径一致' }] },
         { items: [{ type: 'userMessage', text: '提交推送' }] },
+        { items: [{ type: 'userMessage', text: '好像还是不行' }] },
+        { items: [{ type: 'userMessage', text: '基于优化后的代码对比下之前多周验证的效果 看下是否有回退' }] },
       ],
     },
-  ]);
+  ], { maxGenericProposals: 6 });
 
   assert.ok(proposals.some((p) => p.kind === 'correction' && p.evidence.includes('不要自动修改')));
   assert.ok(proposals.some((p) => p.kind === 'correction' && p.evidence.includes('口径用错了')));
-  assert.ok(proposals.some((p) => p.kind === 'repeated_ask' && p.evidence.includes('提交推送')));
-  assert.ok(proposals.some((p) => p.kind === 'skill_candidate' && p.evidence.includes('提交推送')));
+  assert.ok(proposals.some((p) => p.kind === 'repeated_ask' && p.evidence.includes('核对实盘和模拟口径')));
+  assert.ok(proposals.some((p) => p.kind === 'skill_candidate' && p.evidence.includes('日报')));
+  assert.ok(!proposals.some((p) => p.evidence.includes('提交推送')));
+  assert.ok(!proposals.some((p) => p.evidence.includes('怎么样了')));
+  assert.ok(!proposals.some((p) => p.evidence.includes('好像还是不行')));
+  assert.ok(!proposals.some((p) => p.evidence.includes('看下是否有回退')));
 
   const md = renderNightlyProposalMarkdown({
     date: '2026-12-08',
@@ -42,6 +51,47 @@ test('extractSessionSignals detects corrections, repeated asks, and workflow can
   assert.match(md, /夜间跨会话复盘提案（2026-12-08）/);
   assert.match(md, /绝不自动修改正式 Skill \/ Memory 文件/);
   assert.match(md, /### P1 · \[ \] Pending/);
+});
+
+test('extractSessionSignals strips attachment boilerplate, caps generic noise, and prioritizes Bot SOUL proposals', () => {
+  const bots = [{ id: 'bot-1', name: 'quant-lead', target: { session: 'quant-lead', threadId: 't-bot' } }];
+  const proposals = extractSessionSignals([
+    {
+      session: { name: 's1', agent: { kind: 'agy', id: 't-1' } },
+      turns: [
+        { items: [{ type: 'userMessage', text: '再重新跑下这几天日报' }] },
+        { items: [{ type: 'userMessage', text: '不要把调试日志直接打印到正式日报里' }] },
+        { items: [{ type: 'userMessage', text: '不要省略风险提示和退出条件说明' }] },
+        { items: [{ type: 'userMessage', text: '别再覆盖我手动编辑好的参数表了' }] },
+      ],
+    },
+    {
+      session: { name: 's2', agent: { kind: 'agy', id: 't-2' } },
+      turns: [
+        { items: [{ type: 'userMessage', text: '不要把测试数据混进正式工作文件目录' }] },
+        { items: [{ type: 'userMessage', text: '你是 Joe（期货日报助手），职责：按需只读解读日报' }] },
+      ],
+    },
+    {
+      session: { name: 'quant-lead', agent: { kind: 'agy', id: 't-bot' } },
+      turns: [
+        {
+          items: [{
+            type: 'userMessage',
+            text: '不要在没有样本外验证时宣布突破\n\n附件（已上传到服务器，请读取以下路径）：\n- /data/codeck-state/uploads/remote/demo.png',
+          }],
+        },
+      ],
+    },
+  ], { bots, date: '2027-01-02' });
+
+  assert.equal(proposals[0].botName, 'quant-lead', 'Bot SOUL proposal must be prioritized first');
+  assert.doesNotMatch(proposals[0].evidence, /附件（已上传到服务器/);
+  assert.doesNotMatch(proposals[0].soulDiff, /demo\.png/);
+  const genericCount = proposals.filter((p) => !p.botId).length;
+  assert.ok(genericCount <= 3, `generic proposals must be capped at <=3, got ${genericCount}`);
+  assert.ok(!proposals.some((p) => p.evidence.includes('再重新跑下这几天日报')));
+  assert.ok(!proposals.some((p) => p.evidence.includes('你是 Joe')));
 });
 
 test('extractSessionSignals ignores automated mission prompts, long pasted articles, and routine skill reruns', () => {

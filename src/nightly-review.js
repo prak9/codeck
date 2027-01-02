@@ -4,17 +4,32 @@ import crypto from 'node:crypto';
 import { buildEvolutionDiff } from './bot-soul.js';
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/u;
-const CORRECTION_RE = /(?:不对|错了|不是这个|不要|别用|别再|重新|依然|还是不行|仍有问题|漏了|搞反|撤回|回退|不弹出|乱掉|instead|don't|stop doing|still broken|wrong)/iu;
-const STRONG_CORRECTION_RE = /(?:不对|错了|不是这个|不要|别用|别再|依然|还是不行|仍有问题|漏了|搞反|撤回|回退|不弹出|乱掉|instead|don't|stop doing|still broken|wrong)/iu;
-const WORKFLOW_RE = /(?:提交推送|深度复盘|复盘|整理|排查|清理|日报|周报|发布|交接|handoff|eval|评测)/iu;
-const AUTOMATED_PROMPT_RE = /^(?:你正在担任自主研究\/工程组织中的【|【\d{2}\/\d{2}\s+\d{2}:\d{2}\s*·|请用自己的话简述我的目标和要解决的问题|确认，请按当前目标、授权和预算自主推进)|提案派工标识：proposal-|【传感器态势】|【历史墓志铭】|只输出如下\s*JSON/u;
+const CORRECTION_RE = /(?:不对|错了|不是这个|不要|别用|别再|禁止|严禁|切忌|以后.{0,8}(?:不要|必须|默认|统一)|每次.{0,8}(?:不要|必须|默认)|漏了|搞反|撤回|不弹出|乱掉|instead|don't|never\s+|stop doing|still broken|wrong)/iu;
+const STRONG_CORRECTION_RE = /(?:不对|错了|不是这个|不要|别用|别再|禁止|严禁|切忌|漏了|搞反|不弹出|乱掉|instead|don't|never\s+|stop doing|still broken|wrong)/iu;
+const WORKFLOW_RE = /(?:深度复盘|复盘|整理|排查|清理|日报|周报|发布|交接|handoff|eval|评测)/iu;
+const AUTOMATED_PROMPT_RE = /^(?:你正在担任自主研究\/工程组织中的【|你是\s*[^\n]{1,40}(?:助手|专家|主管|研究员)|【\d{2}\/\d{2}\s+\d{2}:\d{2}\s*·|请用自己的话简述我的目标和要解决的问题|确认，请按当前目标、授权和预算自主推进)|提案派工标识：proposal-|【传感器态势】|【历史墓志铭】|只输出如下\s*JSON|职责：/u;
+const ATTACHMENT_FOOTER_RE = /\n*附件（已上传到服务器[\s\S]*$/u;
+const TRIVIAL_PROMPT_RE = /^(?:(?:现在|目前|目前看|当前)?(?:怎么样了|啥情况|进度怎么样|有进展吗|好了吗|完了吗|完成没|怎么样)|(?:直接)?提交推送|提交|推送|继续|好|好的|可以|确认|收到|行|ok|yes|no|(?:再|再次)?\s*review\s*(?:一下|下)?|(?:好像|刚才|还是|依然|似乎)*(?:还是不行|不行|没生效|不生效|没变化|没看到)|再(?:试|跑|看|查)(?:一下|下)?|再?重新(?:跑|试|看|刷)(?:一下|下)?(?:这几天)?(?:日报|周报)?)$/iu;
 const SKILL_INVOCATION_RE = /^\$[a-z0-9_-]+\s+/iu;
 
+function stripAttachmentBoilerplate(text) {
+  return String(text || '').replace(ATTACHMENT_FOOTER_RE, '').trim();
+}
+
 function isAutomatedOrPastedPrompt(text) {
-  const clean = String(text || '').trim();
+  const clean = stripAttachmentBoilerplate(text);
   if (!clean) return true;
   if (AUTOMATED_PROMPT_RE.test(clean)) return true;
   if (clean.length > 360) return true;
+  return false;
+}
+
+function isTrivialPrompt(text) {
+  const clean = stripAttachmentBoilerplate(text).replace(/\s+/gu, ' ').trim();
+  if (!clean) return true;
+  const compact = clean.replace(/[，。！？、,.!?;:：；"'`~]+/gu, '').trim();
+  if (!compact) return true;
+  if (TRIVIAL_PROMPT_RE.test(compact)) return true;
   return false;
 }
 
@@ -73,9 +88,11 @@ function matchBotForSession(session, bots = []) {
   return bots.find((bot) => bot.target?.session === session.name) || null;
 }
 
-export function extractSessionSignals(sessionSnapshots = [], { maxProposals = 24, bots = [], date = '' } = {}) {
-  const proposals = [];
+export function extractSessionSignals(sessionSnapshots = [], { maxProposals = 8, maxGenericProposals = 3, bots = [], date = '' } = {}) {
+  const botProposals = [];
+  const genericProposals = [];
   const seenCorrections = new Set();
+  const genericCorrectionPerSession = new Map();
   const phraseHits = new Map();
   const workflowHits = new Map();
   const botBySessionName = new Map();
@@ -87,18 +104,19 @@ export function extractSessionSignals(sessionSnapshots = [], { maxProposals = 24
     if (matchedBot) botBySessionName.set(sessionName, matchedBot);
     let previousFailed = false;
     for (const turn of turns) {
-      const text = userTextFromTurn(turn);
+      const rawText = userTextFromTurn(turn);
+      const text = stripAttachmentBoilerplate(rawText);
       const failed = Boolean(turn?.error || ['failed', 'errored', 'interrupted'].includes(turn?.status));
-      if (text && !isAutomatedOrPastedPrompt(text)) {
+      if (text && !isAutomatedOrPastedPrompt(text) && !isTrivialPrompt(text)) {
         const norm = normalizePrompt(text);
-        if (norm.length >= 4 && norm.length <= 160) {
+        if (norm.length >= 10 && norm.length <= 160) {
           const hit = phraseHits.get(norm) || { count: 0, sample: clip(text, 140), sessions: new Set() };
           hit.count += 1;
           hit.sessions.add(sessionName);
           phraseHits.set(norm, hit);
         }
         const wf = text.match(WORKFLOW_RE)?.[0];
-        if (wf) {
+        if (wf && norm.length >= 10) {
           const key = wf.toLowerCase();
           const hit = workflowHits.get(key) || { count: 0, label: wf, samples: [], sessions: new Set() };
           hit.count += 1;
@@ -107,13 +125,15 @@ export function extractSessionSignals(sessionSnapshots = [], { maxProposals = 24
           workflowHits.set(key, hit);
         }
         const isSkillReRun = SKILL_INVOCATION_RE.test(text) && !STRONG_CORRECTION_RE.test(text);
-        const isCorrection = !isSkillReRun && (CORRECTION_RE.test(text) || (previousFailed && norm.length >= 8));
-        if (isCorrection && norm.length >= 4) {
+        const explicitCorrection = CORRECTION_RE.test(text) && norm.length >= 8;
+        const failedFollowup = previousFailed && norm.length >= 14;
+        const isCorrection = !isSkillReRun && (explicitCorrection || failedFollowup);
+        if (isCorrection) {
           const key = `${sessionName}:${norm.slice(0, 60)}`;
           if (!seenCorrections.has(key)) {
             seenCorrections.add(key);
             const ruleCandidate = clip(text, 200);
-            proposals.push({
+            const proposal = {
               kind: 'correction',
               target: matchedBot ? `bots/${matchedBot.id}/SOUL.md` : 'memory/taste.md 或对应 SKILL.md',
               ...(matchedBot ? { botId: matchedBot.id, botName: matchedBot.name, ruleCandidate } : {}),
@@ -124,7 +144,16 @@ export function extractSessionSignals(sessionSnapshots = [], { maxProposals = 24
                 ? `将此次纠偏沉淀到 Bot「${matchedBot.name}」的 SOUL.md 进化规则中（来源会话：${sessionName}）。`
                 : `将此次纠偏沉淀为明确避坑条目或拒绝理由（来源会话：${sessionName}）。`,
               status: 'pending',
-            });
+            };
+            if (matchedBot) {
+              botProposals.push(proposal);
+            } else {
+              const seenCount = genericCorrectionPerSession.get(sessionName) || 0;
+              if (seenCount < 2) {
+                genericCorrectionPerSession.set(sessionName, seenCount + 1);
+                genericProposals.push(proposal);
+              }
+            }
           }
         }
       }
@@ -134,10 +163,11 @@ export function extractSessionSignals(sessionSnapshots = [], { maxProposals = 24
 
   for (const hit of phraseHits.values()) {
     if (hit.count < 2) continue;
+    if (hit.count < 3 && hit.sessions.size < 2) continue;
     const hitSessions = [...hit.sessions];
     const uniqueBots = [...new Set(hitSessions.map((name) => botBySessionName.get(name)).filter(Boolean))];
     const matchedBot = uniqueBots.length === 1 && hitSessions.length === 1 ? uniqueBots[0] : null;
-    proposals.push({
+    const proposal = {
       kind: 'repeated_ask',
       target: matchedBot ? `bots/${matchedBot.id}/SOUL.md` : 'memory/me.md 或 memory/facts.md',
       ...(matchedBot ? { botId: matchedBot.id, botName: matchedBot.name, ruleCandidate: hit.sample } : {}),
@@ -148,12 +178,14 @@ export function extractSessionSignals(sessionSnapshots = [], { maxProposals = 24
         ? `将该高频要求固化到 Bot「${matchedBot.name}」的 SOUL.md，避免反复交代。`
         : '提取为常驻偏好或默认约束，避免跨会话重复交代。',
       status: 'pending',
-    });
+    };
+    if (matchedBot) botProposals.push(proposal);
+    else genericProposals.push(proposal);
   }
 
   for (const hit of workflowHits.values()) {
-    if (hit.count < 2) continue;
-    proposals.push({
+    if (hit.count < 2 || hit.sessions.size < 2) continue;
+    genericProposals.push({
       kind: 'skill_candidate',
       target: 'skills/<workflow>/SKILL.md',
       sessions: [...hit.sessions],
@@ -165,7 +197,9 @@ export function extractSessionSignals(sessionSnapshots = [], { maxProposals = 24
   }
 
   const effectiveDate = date || localDateKey();
-  return proposals.slice(0, maxProposals).map((item, index) => {
+  const cappedGeneric = genericProposals.slice(0, Math.max(0, maxGenericProposals));
+  const combined = [...botProposals, ...cappedGeneric].slice(0, maxProposals);
+  return combined.map((item, index) => {
     const id = `P${index + 1}`;
     const soulDiff = item.botId
       ? buildEvolutionDiff({

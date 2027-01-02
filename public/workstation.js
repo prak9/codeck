@@ -1,7 +1,7 @@
 import { reconcileChildOrder } from './keyed-children.js?v=1';
 import { renderAutomations, workstationRunLabel } from './workstation-automations.js?v=4';
-import { renderInbox } from './workstation-inbox.js?v=20';
-import { formatNightlyDisplay, inboxItemKey, parseProposalDisplay, safeInboxUrl, trimCleanTitle } from './inbox-format.js?v=4';
+import { renderInbox } from './workstation-inbox.js?v=21';
+import { formatNightlyDisplay, inboxItemKey, parseProposalDisplay, safeInboxUrl, trimCleanTitle } from './inbox-format.js?v=5';
 import { executionLabel, sessionExecutionState } from './execution-status.js?v=3';
 import { clipboardFiles, readClipboardPayload } from './clipboard-files.js?v=1';
 import {

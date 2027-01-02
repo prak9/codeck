@@ -13,7 +13,7 @@ import {
   parseMessageSummary,
   parseProposalDisplay,
   safeInboxUrl,
-} from './inbox-format.js?v=4';
+} from './inbox-format.js?v=5';
 import { createSpeechInput, mergeSpeechDraft } from './remote-speech.js?v=8';
 
 const relativeTime = new Intl.RelativeTimeFormat('zh-CN', { numeric: 'auto' });
@@ -985,6 +985,7 @@ export async function renderInbox(host, {
       el('span', info.hasSoulDiff ? 'SOUL 进化' : (reviewKindLabels[item.kind] || '夜间复盘'), 'ws-pill ' + (info.hasSoulDiff ? 'ws-pill-recommend' : '')),
       el('span', info.id, 'ws-pill'),
     );
+    if (info.targetLabel) badges.append(el('span', info.targetLabel, 'ws-pill'));
     for (const s of info.sessions) badges.append(el('span', s, 'ws-pill ws-pill-session'));
     top.append(badges, el('span', info.date, 'ws-card-time'));
 

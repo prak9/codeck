@@ -416,20 +416,57 @@ export function parseEvidenceLinks(rawEvidence, primaryUrl = '', sourceSession =
 /**
  * Formats a nightly review target/title for clean human scanning.
  */
+function compactNightlyTargetLabel(target = '') {
+  const shortTarget = String(target || '').replace(/^bots\/[a-f0-9-]+\//i, '').trim();
+  if (!shortTarget) return '';
+  if (/^SOUL\.md$/i.test(shortTarget)) return 'SOUL.md';
+  if (/memory\/taste\.md/i.test(shortTarget)) return 'taste.md';
+  if (/memory\/me\.md/i.test(shortTarget)) return 'me.md';
+  if (/skills\/.*SKILL\.md/i.test(shortTarget)) return 'SKILL.md';
+  return shortTarget;
+}
+
+function summarizeNightlyEvidence(evidence = '') {
+  const cleaned = String(evidence || '')
+    .replace(/\n*附件（已上传到服务器[\s\S]*$/u, '')
+    .replace(/\s+/gu, ' ')
+    .trim();
+  if (!cleaned) return '';
+  const repeatMatch = /^重复出现\s*(\d+)\s*次：[「"']?(.+?)[」"']?$/u.exec(cleaned);
+  if (repeatMatch) {
+    return trimCleanTitle(`重复 ${repeatMatch[1]} 次：${repeatMatch[2]}`, 44);
+  }
+  const workflowMatch = /^[「"']([^」"']+)[」"']类流程出现\s*(\d+)\s*次/u.exec(cleaned);
+  if (workflowMatch) {
+    return trimCleanTitle(`「${workflowMatch[1]}」类流程（${workflowMatch[2]} 次）`, 44);
+  }
+  return trimCleanTitle(cleaned, 46);
+}
+
 export function formatNightlyDisplay(item = {}) {
   const hasSoulDiff = Boolean(item.soulDiff && item.botId);
-  const shortTarget = String(item.target || '').replace(/^bots\/[a-f0-9-]+\//i, '');
-  const title = item.botName
-    ? `${item.botName} · ${shortTarget || 'SOUL.md'}`
-    : (shortTarget || item.target || '复盘建议');
+  const shortTarget = String(item.target || '').replace(/^bots\/[a-f0-9-]+\//i, '').trim();
+  const targetLabel = compactNightlyTargetLabel(item.target);
   const sessions = Array.isArray(item.sessions) ? item.sessions.filter(Boolean) : [];
+  const evidence = String(item.evidence || '').trim();
+  const snippet = summarizeNightlyEvidence(evidence);
+  let title;
+  if (snippet) {
+    const scope = item.botName || (sessions.length === 1 ? sessions[0] : '');
+    title = scope ? `${scope} · ${snippet}` : snippet;
+  } else {
+    title = item.botName
+      ? `${item.botName} · ${shortTarget || 'SOUL.md'}`
+      : (shortTarget || item.target || '复盘建议');
+  }
   return {
     title,
+    targetLabel,
     id: item.id || '',
     date: item.date || '',
     hasSoulDiff,
     sessions,
-    evidence: String(item.evidence || '').trim(),
+    evidence,
     suggestion: String(item.suggestion || '').trim(),
   };
 }

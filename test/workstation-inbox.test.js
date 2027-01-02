@@ -702,7 +702,31 @@ test('inbox-format transforms noisy titles, telemetry walls, inline lists, and r
     soulDiff: '+rule',
   });
   assert.equal(nightly.title, 'quant-lead · SOUL.md');
+  assert.equal(nightly.targetLabel, 'SOUL.md');
   assert.equal(nightly.hasSoulDiff, true);
+
+  const genericTaste = formatNightlyDisplay({
+    id: 'P5',
+    date: '2027-01-01',
+    kind: 'correction',
+    target: 'memory/taste.md 或对应 SKILL.md',
+    sessions: ['codeck'],
+    evidence: '？和确认按钮不要隐藏',
+  });
+  assert.equal(genericTaste.title, 'codeck · ？和确认按钮不要隐藏');
+  assert.equal(genericTaste.targetLabel, 'taste.md');
+  assert.doesNotMatch(genericTaste.title, /taste\.md/);
+
+  const repeatedAsk = formatNightlyDisplay({
+    id: 'P10',
+    date: '2027-01-01',
+    kind: 'repeated_ask',
+    target: 'memory/me.md 或 memory/facts.md',
+    sessions: ['codeck', 'research'],
+    evidence: '重复出现 3 次：「发布日报前先核对实盘和模拟口径一致」',
+  });
+  assert.match(repeatedAsk.title, /^重复 3 次：发布日报前先核对实盘和模拟口径一致/);
+  assert.equal(repeatedAsk.targetLabel, 'me.md');
 });
 
 test('inbox read list aggregates handled proposals, approvals, and nightly reviews and supports reopening', async (t) => {
