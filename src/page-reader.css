@@ -74,7 +74,27 @@ li { border-bottom: 1px solid var(--edge); padding: 8px 0; }
 #feedback-panel textarea { display: block; width: 100%; margin-bottom: 12px; resize: vertical; font-size: 16px; }
 #feedback-panel button { border: 1px solid var(--edge); }
 #feedback-list { margin: 0; }
-#feedback-list small { white-space: pre-wrap; margin-bottom: 8px; }
+#feedback-list li.is-resolved { opacity: .62; }
+#feedback-list small { white-space: pre-wrap; margin: 0; }
+.feedback-quote-item { margin: 0 0 6px; padding: 4px 8px; border-left: 2px solid #2563eb; font-size: 12.5px; color: var(--secondary); white-space: pre-wrap; overflow-wrap: anywhere; background: #f8fafc; border-radius: 0 4px 4px 0; }
+.feedback-quote-item.is-clickable { cursor: pointer; }
+.feedback-quote-item.is-clickable:hover { background: #eff6ff; }
+.feedback-note-text { margin: 0 0 6px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.feedback-reply { margin: 8px 0; padding: 8px 10px; border-radius: 6px; border: 1px solid #dbe4ee; background: #f8fafc; font-size: 13px; }
+.feedback-reply-running { border-color: #bfdbfe; background: #eff6ff; }
+.feedback-reply-completed { border-color: #bbf7d0; background: #f0fdf4; }
+.feedback-reply-error, .feedback-reply-timeout, .feedback-reply-session_gone { border-color: #fecaca; background: #fef2f2; }
+.feedback-reply-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 4px; font-size: 12px; color: var(--secondary); }
+.feedback-reply-head strong { color: #182034; font-weight: 600; }
+.feedback-reply-badge { padding: 1px 6px; border-radius: 999px; font-size: 11px; background: #dcfce7; color: #166534; font-weight: 600; }
+.feedback-reply-badge.is-muted { background: #e2e8f0; color: #475569; }
+.feedback-reply-time { margin-left: auto; font-size: 11px; }
+.feedback-reply-body { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; color: #182034; }
+.feedback-reply-more { margin-top: 6px; padding: 2px 8px; font-size: 12px; }
+.feedback-reply-error { margin: 4px 0 0; font-size: 12px; color: #b42318; }
+.feedback-item-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 6px; }
+.feedback-item-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.feedback-item-actions button { padding: 4px 8px; font-size: 12.5px; }
 iframe { flex: 1; width: 100%; min-height: 0; border: 0; background: white; }
 .feedback-open iframe { width: calc(100% - 376px); }
 @media (max-width: 700px) {

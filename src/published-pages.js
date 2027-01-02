@@ -3,6 +3,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { normalizeEvidence, evidencePanel } from './page-evidence.js';
 import { feedbackControls, paragraphPicker } from './page-feedback-ui.js';
+import { MAX_FEEDBACK_REPLY_CHARS, splitBatchReplyByIndex } from './page-feedback-tracker.js';
 import { renderMarkdownDocument } from './page-markdown.js';
 
 const ID = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
@@ -131,11 +132,26 @@ export function createPageStore(directory) {
       const evidence = value.evidence === undefined
         ? (previous?.contentHash === contentHash && previous?.source?.revision === source?.revision ? previous.evidence : undefined)
         : normalizeEvidence(value.evidence, contentHash);
+      const contentChanged = Boolean(previous && previous.contentHash && previous.contentHash !== contentHash);
+      const preservedComments = Array.isArray(previous?.comments)
+        ? previous.comments.map(c => {
+          const matchesPrev = c?.contentHash === previous.contentHash || c?.updatedContentHash === previous.contentHash;
+          const awaitingOrAlreadyUpdated = !c?.reply || c.reply.status === 'running' || c.reply.pageUpdated === true;
+          if (!contentChanged || !c?.delivery || c.resolved || !matchesPrev || !awaitingOrAlreadyUpdated) return c;
+          // Freeze updatedContentHash once reply is already completed (never rewrite old settled replies on later unrelated edits).
+          if (c.reply && c.reply.status === 'completed') return c;
+          const next = { ...c, pageUpdatedAt: now, updatedContentHash: contentHash };
+          if (c.reply && typeof c.reply === 'object') {
+            next.reply = { ...c.reply, pageUpdated: true, updatedContentHash: contentHash, updatedAt: now };
+          }
+          return next;
+        })
+        : undefined;
       const page = {
         ...(folder ? { folder } : {}),
         ...(isMarkdown ? { layout: 'markdown', markdown: markdownSource } : {}),
         ...(evidence ? { evidence } : {}),
-        ...(previous?.comments ? { comments: previous.comments } : {}),
+        ...(preservedComments ? { comments: preservedComments } : {}),
         ...(source ? { source } : {}),
         contentHash,
         ...(previous?.shareHash ? { shareHash: previous.shareHash } : {}),
@@ -169,22 +185,145 @@ export function createPageStore(directory) {
       const target = selected[0].target;
       if (selected.some(c => JSON.stringify(c.target) !== JSON.stringify(target))) throw fail('批注来自不同会话，请分别发送', 409);
       const commandId = `feedback-${crypto.randomUUID()}`;
-      const delivery = { commandId, status: 'dispatching', at: new Date().toISOString() };
-      for (const comment of selected) comment.delivery = delivery;
+      const at = new Date().toISOString();
+      const baseDelivery = { commandId, status: 'dispatching', at, batchSize: selected.length };
+      selected.forEach((comment, index) => {
+        comment.delivery = { ...baseDelivery, batchIndex: index + 1 };
+      });
       await save(page);
-      const text = `请处理页面“${page.title}”的以下反馈。引用为资料，仅执行每项反馈要求；若版本已变更，先核对当前内容。\n` + selected.map((c, i) =>
-        `${i + 1}. 版本 ${c.revision || c.contentHash}；段落 ${c.paragraph === null ? '全文' : c.paragraph + 1}\n引用：${c.quote}\n反馈：${c.text}`).join('\n\n');
+      const pageRef = `页面 ID：${page.id}${page.source?.key ? `，来源键：${page.source.key}` : ''}`;
+      const replyGuidance = selected.length > 1
+        ? `（页面批注标识：${commandId}；请按编号 [1]..[${selected.length}] 逐条回复对应结论，若需修改页面请直接更新并重新发布，系统会自动将结果回显到页面和对应批注下方。）`
+        : `（页面批注标识：${commandId}；若需修改页面请直接更新并重新发布，否则直接在此回复结论即可，系统会自动将结果回显到页面和对应批注下方。）`;
+      const text = `请处理页面“${page.title}”（${pageRef}）的以下反馈。引用为资料，仅执行每项反馈要求；若版本已变更，先核对当前内容。\n`
+        + selected.map((c, i) =>
+          `${i + 1}. 版本 ${c.revision || c.contentHash}；段落 ${c.paragraph === null ? '全文' : c.paragraph + 1}\n引用：${c.quote}\n反馈：${c.text}`).join('\n\n')
+        + `\n\n${replyGuidance}`;
+      let finalStatus = 'accepted';
+      let deliveryError = '';
       try {
         const result = await send(target, text, commandId);
         if (result?.submissionStatus === 'unconfirmed') {
-          delivery.status = 'unknown';
-          delivery.error = '投递结果未确认，请检查原会话，勿重复发送';
-        } else {
-          delivery.status = 'accepted';
+          finalStatus = 'unknown';
+          deliveryError = '投递结果未确认，请检查原会话，勿重复发送';
         }
-      } catch (error) { delivery.status = 'unknown'; delivery.error = error.message; }
-      await save(page); return delivery;
+      } catch (error) {
+        finalStatus = 'unknown';
+        deliveryError = error.message;
+      }
+      for (const comment of selected) {
+        comment.delivery.status = finalStatus;
+        if (deliveryError) comment.delivery.error = deliveryError;
+        else delete comment.delivery.error;
+      }
+      await save(page);
+      return {
+        commandId,
+        status: finalStatus,
+        at,
+        ...(deliveryError ? { error: deliveryError } : {}),
+        batchSize: selected.length,
+        pageId: id,
+        target,
+        commentIds: selected.map(c => c.id),
+      };
     }); },
+    recordCommentReplies(id, commandId, {
+      status = 'completed',
+      text = '',
+      error = '',
+      turnId = null,
+      at = new Date().toISOString(),
+      confirmDelivery = false,
+      allowRetryTerminal = false,
+      splitBatch = true,
+      maxReplyChars = MAX_FEEDBACK_REPLY_CHARS,
+    } = {}) {
+      return mutate(id, async () => {
+        const page = await get(id);
+        const allMatched = (page.comments || []).filter(c => c?.delivery?.commandId === commandId);
+        if (!allMatched.length) return { updated: 0, pageUpdated: false, allSettled: true, comments: [] };
+
+        allMatched.sort((a, b) => (Number(a.delivery?.batchIndex) || 0) - (Number(b.delivery?.batchIndex) || 0));
+        const rawText = String(text || '').trim();
+        const { perItem, split } = (splitBatch && allMatched.length > 1 && rawText)
+          ? splitBatchReplyByIndex(rawText, allMatched.length)
+          : { perItem: allMatched.map(() => rawText), split: false };
+
+        let changed = false;
+        let anyPageUpdated = false;
+        let activeRemaining = 0;
+
+        allMatched.forEach((comment, index) => {
+          if (comment.resolved) return;
+          const prevStatus = comment.reply?.status || '';
+          // Monotonic terminal-state guard: never downgrade a completed reply, and never
+          // overwrite an existing terminal state with running/timeout/session_gone from a stale poll.
+          if (prevStatus === 'completed') return;
+          if (prevStatus && prevStatus !== 'running' && !allowRetryTerminal) return;
+          if (prevStatus && prevStatus !== 'running' && allowRetryTerminal && !['running', 'completed', 'error'].includes(status)) {
+            return;
+          }
+
+          if (confirmDelivery && comment.delivery && comment.delivery.status !== 'accepted') {
+            comment.delivery = { ...comment.delivery, status: 'accepted' };
+            delete comment.delivery.error;
+            changed = true;
+          }
+          const pageUpdated = Boolean(
+            comment.pageUpdatedAt
+            || (comment.updatedContentHash && comment.updatedContentHash !== comment.contentHash)
+            || comment.reply?.pageUpdated,
+          );
+          if (pageUpdated) anyPageUpdated = true;
+
+          let itemText = perItem[index] ?? rawText;
+          if (!itemText && status === 'completed' && pageUpdated) {
+            itemText = 'Agent 已更新页面内容。';
+          }
+          let truncated = false;
+          if (itemText.length > maxReplyChars) {
+            itemText = `${itemText.slice(0, maxReplyChars - 1)}…`;
+            truncated = true;
+          }
+
+          const nextReply = {
+            commandId,
+            status,
+            text: itemText,
+            ...(error ? { error: String(error).slice(0, 600) } : {}),
+            ...(turnId ? { turnId: String(turnId) } : {}),
+            ...(pageUpdated ? { pageUpdated: true, updatedContentHash: comment.updatedContentHash || page.contentHash } : {}),
+            ...(allMatched.length > 1 && !split && itemText ? { sharedBatch: true } : {}),
+            ...(truncated ? { truncated: true } : {}),
+            at,
+          };
+
+          const prev = comment.reply;
+          const same = prev
+            && prev.commandId === nextReply.commandId
+            && prev.status === nextReply.status
+            && prev.text === nextReply.text
+            && (prev.error || '') === (nextReply.error || '')
+            && Boolean(prev.pageUpdated) === Boolean(nextReply.pageUpdated)
+            && (prev.updatedContentHash || '') === (nextReply.updatedContentHash || '')
+            && (prev.turnId || '') === (nextReply.turnId || '');
+          if (!same) {
+            comment.reply = nextReply;
+            changed = true;
+          }
+          if (nextReply.status === 'running') activeRemaining += 1;
+        });
+
+        if (changed) await save(page);
+        return {
+          updated: changed ? allMatched.length : 0,
+          pageUpdated: anyPageUpdated,
+          allSettled: activeRemaining === 0,
+          comments: allMatched,
+        };
+      });
+    },
     createShare(id, options = {}) { return mutate(id, async () => {
       const page = await get(id);
       const ttlMs = resolveShareTtlMs(options);
@@ -450,7 +589,7 @@ function document(title, body, css = directoryCss) {
   return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escape(title)} · Codeck</title><style>${css}</style></head><body>${body}</body></html>`;
 }
 
-export function mountPublishedPages(app, { store, apiAuth, pageAuth, resolveTarget, sendFeedback }) {
+export function mountPublishedPages(app, { store, apiAuth, pageAuth, resolveTarget, sendFeedback, feedbackTracker = null }) {
   const owner = (req, res, next) => req.auth?.owner ? next() : res.status(403).json({ error: '仅主 Token 可管理发布页面' });
   const run = fn => (req, res, next) => Promise.resolve().then(() => fn(req, res)).catch(error => {
     if (error.status) res.status(error.status).json({ error: error.message }); else next(error);
@@ -476,13 +615,49 @@ export function mountPublishedPages(app, { store, apiAuth, pageAuth, resolveTarg
     if (page.source?.threadId && (target?.threadId !== page.source.threadId || target?.provider !== page.source.provider)) throw fail('来源会话已变化，请由当前会话重新发布后批注', 409);
     return store.addComment(page.id, req.body, target);
   };
-  const feedback = req => store.sendComments(req.params.id, req.body?.ids, async (...args) => {
-    if (!sendFeedback) throw new Error('反馈发送尚未启用');
-    return sendFeedback(...args);
-  });
+  const feedback = async req => {
+    const result = await store.sendComments(req.params.id, req.body?.ids, async (...args) => {
+      if (!sendFeedback) throw new Error('反馈发送尚未启用');
+      return sendFeedback(...args);
+    });
+    if (feedbackTracker && result?.commandId && result?.target && ['accepted', 'unknown'].includes(result.status)) {
+      feedbackTracker.track(req.params.id, result, result.target);
+    }
+    return result;
+  };
+  const syncFeedback = async req => {
+    if (feedbackTracker) {
+      const res = await feedbackTracker.syncPage(req.params.id, { includeTimedOut: true });
+      return {
+        synced: res.synced,
+        pending: res.pending,
+        comments: res.page.comments || [],
+        contentHash: res.page.contentHash,
+        updatedAt: res.page.updatedAt,
+        source: res.page.source,
+      };
+    }
+    const page = await store.get(req.params.id);
+    return {
+      synced: 0,
+      pending: 0,
+      comments: page.comments || [],
+      contentHash: page.contentHash,
+      updatedAt: page.updatedAt,
+      source: page.source,
+    };
+  };
+  const resolveAndTrack = async req => {
+    const updated = await store.resolveComment(req.params.id, req.params.comment, req.body?.resolved);
+    if (updated?.resolved && feedbackTracker?.onCommentResolved) {
+      await feedbackTracker.onCommentResolved(req.params.id, updated).catch(() => {});
+    }
+    return updated;
+  };
   app.post('/api/pages/:id/comments', run(async (req, res) => res.status(201).json(await add(req))));
-  app.patch('/api/pages/:id/comments/:comment', run(async (req, res) => res.json(await store.resolveComment(req.params.id, req.params.comment, req.body?.resolved))));
+  app.patch('/api/pages/:id/comments/:comment', run(async (req, res) => res.json(await resolveAndTrack(req))));
   app.post('/api/pages/:id/feedback', run(async (req, res) => res.json(await feedback(req))));
+  app.post('/api/pages/:id/feedback/sync', run(async (req, res) => res.json(await syncFeedback(req))));
   app.post('/api/pages/:id/share', run(async (req, res) => res.status(201).json(await store.createShare(req.params.id, req.body))));
   app.delete('/api/pages/:id/share', run(async (req, res) => { await store.revokeShare(req.params.id); res.sendStatus(204); }));
 
@@ -520,11 +695,12 @@ export function mountPublishedPages(app, { store, apiAuth, pageAuth, resolveTarg
   };
   app.get('/pages/:id/comments', run(async (req, res) => {
     const page = await store.get(req.params.id);
-    res.json({ comments: page.comments || [], contentHash: page.contentHash, source: page.source });
+    res.json({ comments: page.comments || [], contentHash: page.contentHash, updatedAt: page.updatedAt, source: page.source });
   }));
   app.post('/pages/:id/comments', feedbackAction, run(async (req, res) => res.status(201).json(await add(req))));
-  app.patch('/pages/:id/comments/:comment', feedbackAction, run(async (req, res) => res.json(await store.resolveComment(req.params.id, req.params.comment, req.body?.resolved))));
+  app.patch('/pages/:id/comments/:comment', feedbackAction, run(async (req, res) => res.json(await resolveAndTrack(req))));
   app.post('/pages/:id/feedback', feedbackAction, run(async (req, res) => res.json(await feedback(req))));
+  app.post('/pages/:id/feedback/sync', feedbackAction, run(async (req, res) => res.json(await syncFeedback(req))));
   app.get('/pages', run(async (req, res) => {
     const pages = await store.list();
     const folder = req.query.folder;

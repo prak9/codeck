@@ -369,6 +369,7 @@ test('CODECK_WEB_AUTH=1: pageAuth redirects only GET HTML navigations and return
     ['POST', '/blackboards/demo/review'],
     ['POST', '/collectors/smoke/submit'],
     ['POST', '/pages/demo/feedback'],
+    ['POST', '/pages/demo/feedback/sync'],
   ]) {
     const res = await httpsRequest(port, endpoint, {
       method,

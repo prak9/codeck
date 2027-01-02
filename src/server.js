@@ -44,6 +44,7 @@ import { createTelegramSessionAdapter } from './telegram-session-adapter.js';
 import { understandTelegram } from './telegram-routing.js';
 import { createTelegramTask } from './telegram-task.js';
 import { createPageStore, mountPublishedPages } from './published-pages.js';
+import { createPageFeedbackTracker } from './page-feedback-tracker.js';
 import { createClipboardStore, mountClipboardRoutes } from './clipboards.js';
 import { createDriveStore, mountDriveRoutes } from './drive.js';
 import { createBlackboardStore, mountBlackboardRoutes } from './blackboards.js';
@@ -346,8 +347,16 @@ mountBlackboardRoutes(app, {
     { type: 'sendSessionMessage', ...target, text, commandId },
   ),
 });
+const pageFeedbackTracker = createPageFeedbackTracker({
+  store: pageStore,
+  listSessions: () => sessionSnapshots.get(),
+  openThread: (provider, threadId, options) => agentRegistry.openThread(provider, threadId, options),
+  isSessionBusy: (session) => sessionExecutionState({ ...session, status: resolveSessionStatus(session) }) !== 'idle'
+    || Boolean(session?.hasRunningProcess || session?.agent?.question),
+});
 mountPublishedPages(app, {
   store: pageStore,
+  feedbackTracker: pageFeedbackTracker,
   resolveTarget: async name => sessionTarget(await sessionSnapshots.get(), name, { allowAgy: true }),
   sendFeedback: async (target, text, commandId) => {
     const live = sessionTarget(await listSessions(), target.tmuxSession, { allowAgy: true });
@@ -789,6 +798,9 @@ const threadFeed = createSnapshotFeed(
       // A failure to record evidence for Tasks must not suppress the live conversation.
       try { workstationAutomations.observeThread(session, result.thread); }
       catch (error) { console.error('Workstation receipt:', error.message); }
+      pageFeedbackTracker.observeThread(session, result.thread).catch((error) => {
+        console.error('Page feedback reply:', error.message);
+      });
     }
     const snapshot = windowedThread(withPaneExcerpt(result, tmuxSession));
     if (provider === 'agy' && snapshot?.thread) {
@@ -1167,6 +1179,7 @@ function stopBackgroundSchedulers() {
   threadFeed.close();
   workstationAutomations.close();
   alwaysOnRuntime.close();
+  pageFeedbackTracker.stop();
 }
 
 function finalizeResources() {
@@ -1326,6 +1339,7 @@ server.listen(port, host, () => {
   startConfiguredTelegram();
   alwaysOnRuntime.recoverOnStartup();
   workstationInbox.recoverInterruptedProposals();
+  pageFeedbackTracker.recover().catch(error => console.error('Page feedback recover:', error.message));
   const runDbPrune = () => {
     try {
       const pruned = alwaysOnStore.pruneHistory({ maxAgeDays: 14, keepLatest: 1000 });

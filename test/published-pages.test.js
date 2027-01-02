@@ -526,3 +526,521 @@ test('mobile Pages keep single-row standalone header, inject non-destructive mob
   assert.match(reportCss, /@media \(width <= 640px\)/);
   assert.match(readerCss, /\.reader-more-panel\.is-open\s*\{\s*display:\s*flex;\s*\}/);
 });
+
+test('page feedback auto-captures Agent replies under each annotation, tracks page republish, supports sync/recover, and isolates share visitors', async t => {
+  const {
+    createPageFeedbackTracker,
+    extractFeedbackReplyFromThread,
+    splitBatchReplyByIndex,
+  } = await import('../src/page-feedback-tracker.js');
+
+  // 1. Unit tests for batch reply splitting & thread reply extraction
+  assert.deepEqual(splitBatchReplyByIndex('1. first bullet\n2. second bullet', 1), {
+    perItem: ['1. first bullet\n2. second bullet'],
+    split: false,
+  });
+  const split2 = splitBatchReplyByIndex('[1] 结论一：已核对数据。\n```txt\n2. 代码块里不应拆分\n```\n[2] 结论二：已更新图表。', 2);
+  assert.equal(split2.split, true);
+  assert.match(split2.perItem[0], /结论一：已核对数据/);
+  assert.match(split2.perItem[0], /代码块里不应拆分/);
+  assert.equal(split2.perItem[1], '结论二：已更新图表。');
+  const unified = splitBatchReplyByIndex('已统一修改两处并重新发布页面。', 2);
+  assert.equal(unified.split, false);
+  assert.deepEqual(unified.perItem, ['已统一修改两处并重新发布页面。', '已统一修改两处并重新发布页面。']);
+
+  // Thread extraction prefers final_answer and handles deliveryConfirmations
+  const extractedFinal = extractFeedbackReplyFromThread({
+    id: 'th-1',
+    deliveryConfirmations: [{ commandId: 'feedback-abc', itemId: 'u-1' }],
+    turns: [{
+      id: 'turn-1',
+      status: 'completed',
+      items: [
+        { id: 'u-1', type: 'userMessage', content: [{ type: 'text', text: 'raw prompt' }] },
+        { id: 'a-1', type: 'agentMessage', phase: 'commentary', text: 'checking...' },
+        { id: 'a-2', type: 'agentMessage', phase: 'final_answer', text: '最终结论：OK' },
+      ],
+    }],
+  }, 'feedback-abc');
+  assert.equal(extractedFinal.found, true);
+  assert.equal(extractedFinal.text, '最终结论：OK');
+  assert.equal(extractedFinal.isTerminalStatus, true);
+
+  // 2. End-to-end tracker + HTTP routes + page republish + multi-comment reply split
+  const target = { tmuxSession: 'research', provider: 'agy', threadId: 'th-agy-1' };
+  let liveSessions = [{ name: 'research', agent: { kind: 'agy', id: 'th-agy-1' }, hasRunningProcess: true }];
+  let threadState = { id: 'th-agy-1', turns: [] };
+  let sentPrompts = [];
+  let nowMs = Date.parse('2027-01-02T08:00:00Z');
+
+  let tracker;
+  const f = await fixture(t, {
+    resolveTarget: async () => target,
+    sendFeedback: async (_tgt, text, commandId) => {
+      sentPrompts.push({ text, commandId });
+      return { submissionStatus: 'submitted', inputReceived: true };
+    },
+    feedbackTracker: {
+      track: (...args) => tracker.track(...args),
+      syncPage: (...args) => tracker.syncPage(...args),
+    },
+  });
+  tracker = createPageFeedbackTracker({
+    store: f.store,
+    listSessions: async () => liveSessions,
+    openThread: async () => ({ thread: threadState }),
+    isSessionBusy: (s) => Boolean(s?.hasRunningProcess),
+    now: () => nowMs,
+    pollIntervalMs: 60_000,
+    postSendGraceMs: 0,
+  });
+  t.after(() => tracker.stop());
+
+  const page = await (await f.call('/api/pages/publish', 'POST', {
+    title: '研究页',
+    html: '<p>段落一</p><p>段落二</p>',
+    source: { key: 'proj:report', session: 'research' },
+  })).json();
+
+  const headers = { Cookie: 'fixture-login=yes', 'Content-Type': 'application/json', 'X-Codeck-Page-Action': 'feedback' };
+  const c1 = await (await fetch(`${f.base}/pages/${page.id}/comments`, {
+    method: 'POST', headers, body: JSON.stringify({ contentHash: page.contentHash, quote: '段落一', text: '核实指标 A', paragraph: 0 }),
+  })).json();
+  const c2 = await (await fetch(`${f.base}/pages/${page.id}/comments`, {
+    method: 'POST', headers, body: JSON.stringify({ contentHash: page.contentHash, quote: '段落二', text: '把图表改清晰', paragraph: 1 }),
+  })).json();
+
+  const delivery = await (await fetch(`${f.base}/pages/${page.id}/feedback`, {
+    method: 'POST', headers, body: JSON.stringify({ ids: [c1.id, c2.id] }),
+  })).json();
+  assert.equal(delivery.status, 'accepted');
+  assert.equal(sentPrompts.length, 1);
+  assert.match(sentPrompts[0].text, new RegExp(delivery.commandId));
+  assert.match(sentPrompts[0].text, new RegExp(page.id));
+  assert.match(sentPrompts[0].text, /\[1\]\.\.\[2\]/);
+  assert.equal(tracker.activeCount(), 1);
+
+  // While Agent is still running, tracker records running preview without finalizing
+  threadState = {
+    id: 'th-agy-1',
+    turns: [{
+      id: 't-10',
+      status: 'inProgress',
+      items: [
+        { id: 'u-10', type: 'userMessage', content: [{ type: 'text', text: sentPrompts[0].text }] },
+        { id: 'a-10', type: 'agentMessage', text: '正在核实指标 A…' },
+      ],
+    }],
+  };
+  await tracker.tick();
+  let mid = await f.store.get(page.id);
+  assert.equal(mid.comments[0].reply.status, 'running');
+  assert.equal(mid.comments[0].reply.text, '正在核实指标 A…');
+  assert.equal(tracker.activeCount(), 1);
+
+  // Agent republishes the page twice (v2 -> v3) while finishing its response
+  const v2 = await (await f.call('/api/pages/publish', 'POST', {
+    title: '研究页', html: '<p>段落一（v2）</p><p>段落二（v2）</p>', source: { key: 'proj:report', session: 'research' },
+  })).json();
+  const v3 = await (await f.call('/api/pages/publish', 'POST', {
+    title: '研究页', html: '<p>段落一（v3）</p><p>段落二（v3）</p>', source: { key: 'proj:report', session: 'research' },
+  })).json();
+
+  // Agent finishes with structured [1]/[2] reply and goes idle
+  liveSessions = [{ name: 'research', agent: { kind: 'agy', id: 'th-agy-1' }, hasRunningProcess: false }];
+  threadState = {
+    id: 'th-agy-1',
+    turns: [{
+      id: 't-10',
+      status: 'completed',
+      items: [
+        { id: 'u-10', type: 'userMessage', content: [{ type: 'text', text: sentPrompts[0].text }] },
+        { id: 'a-10', type: 'agentMessage', text: '[1] 指标 A 已核实，确为 +835 元。\n\n[2] 图表已重绘并重新发布为最新页面。' },
+      ],
+    }],
+  };
+  await tracker.tick();
+  assert.equal(tracker.activeCount(), 0, 'settled delivery stops polling automatically');
+
+  const done = await f.store.get(page.id);
+  assert.equal(done.contentHash, v3.contentHash);
+  assert.notEqual(v2.contentHash, v3.contentHash);
+  assert.equal(done.comments[0].reply.status, 'completed');
+  assert.equal(done.comments[0].reply.text, '指标 A 已核实，确为 +835 元。');
+  assert.equal(done.comments[0].reply.pageUpdated, true);
+  assert.equal(done.comments[0].reply.updatedContentHash, v3.contentHash);
+  assert.equal(done.comments[1].reply.status, 'completed');
+  assert.equal(done.comments[1].reply.text, '图表已重绘并重新发布为最新页面。');
+  assert.equal(done.comments[1].reply.pageUpdated, true);
+
+  // Sync route security: CSRF header enforced, share links blocked (404), API owner sync works
+  assert.equal((await fetch(`${f.base}/pages/${page.id}/feedback/sync`, {
+    method: 'POST', headers: { Cookie: 'fixture-login=yes' },
+  })).status, 403);
+  const share = await f.store.createShare(page.id);
+  const shareTok = new URL(share.url, f.base).searchParams.get('share');
+  assert.equal((await fetch(`${f.base}/pages/${page.id}/feedback/sync?share=${shareTok}`, {
+    method: 'POST', headers: { 'X-Codeck-Page-Action': 'feedback' },
+  })).status, 404);
+  const syncRes = await (await f.call(`/api/pages/${page.id}/feedback/sync`, 'POST', {})).json();
+  assert.equal(syncRes.comments.length, 2);
+  assert.equal(syncRes.contentHash, v3.contentHash);
+
+  // 3. Restart recovery & unknown delivery promotion when message actually arrived
+  const c3 = await f.store.addComment(page.id, { contentHash: v3.contentHash, quote: '段落一（v3）', text: '再补一句说明', paragraph: 0 }, target);
+  const d3 = await f.store.sendComments(page.id, [c3.id], async (_tgt, text, commandId) => {
+    sentPrompts.push({ text, commandId });
+    return { submissionStatus: 'unconfirmed' };
+  });
+  assert.equal(d3.status, 'unknown');
+
+  const restartedTracker = createPageFeedbackTracker({
+    store: createPageStore(f.dir),
+    listSessions: async () => liveSessions,
+    openThread: async () => ({
+      thread: {
+        id: 'th-agy-1',
+        turns: [{
+          id: 't-11',
+          status: 'completed',
+          items: [
+            { id: 'u-11', type: 'userMessage', content: [{ type: 'text', text: sentPrompts[1].text }] },
+            { id: 'a-11', type: 'agentMessage', text: '已补充说明。' },
+          ],
+        }],
+      },
+    }),
+    isSessionBusy: () => false,
+    now: () => nowMs + 60_000,
+    pollIntervalMs: 60_000,
+    postSendGraceMs: 0,
+  });
+  t.after(() => restartedTracker.stop());
+  assert.equal(await restartedTracker.recover(), 1);
+  await restartedTracker.tick();
+  const afterRecover = await f.store.get(page.id);
+  const c3Done = afterRecover.comments.find(c => c.id === c3.id);
+  assert.equal(c3Done.delivery.status, 'accepted', 'confirmed transcript upgrades unknown delivery without replaying');
+  assert.equal(c3Done.reply.status, 'completed');
+  assert.equal(c3Done.reply.text, '已补充说明。');
+
+  // 4. Transient session misses tolerate 2 hiccups, then 3rd consecutive miss marks session_gone
+  const c4 = await f.store.addComment(page.id, { contentHash: v3.contentHash, quote: '', text: '检查会话消失', paragraph: null }, target);
+  const d4 = await f.store.sendComments(page.id, [c4.id], async () => ({ submissionStatus: 'submitted' }));
+  const goneTracker = createPageFeedbackTracker({
+    store: f.store,
+    listSessions: async () => [],
+    openThread: async () => ({ thread: null }),
+    now: () => nowMs + 120_000,
+    pollIntervalMs: 60_000,
+    postSendGraceMs: 0,
+  });
+  t.after(() => goneTracker.stop());
+  goneTracker.track(page.id, d4, target);
+  await goneTracker.tick();
+  assert.equal(goneTracker.activeCount(), 1, '1st transient session miss must not prematurely mark session_gone');
+  await goneTracker.tick();
+  assert.equal(goneTracker.activeCount(), 1, '2nd transient session miss must stay tracked');
+  await goneTracker.tick();
+  assert.equal(goneTracker.activeCount(), 0, '3rd consecutive session miss settles as session_gone');
+  const c4Done = (await f.store.get(page.id)).comments.find(c => c.id === c4.id);
+  assert.equal(c4Done.reply.status, 'session_gone');
+
+  // 5. Verify both UI surfaces wire auto-reply, sync button, auto-reload, race guards, and safe textContent rendering
+  const [wsJs, fbUiJs] = await Promise.all([
+    fs.readFile(new URL('../public/workstation.js', import.meta.url), 'utf8'),
+    fs.readFile(new URL('../src/page-feedback-ui.js', import.meta.url), 'utf8'),
+  ]);
+  assert.match(wsJs, /ws-annotate-reply/);
+  assert.match(wsJs, /\/feedback\/sync/);
+  assert.match(wsJs, /codeck:focus-paragraph/);
+  assert.match(wsJs, /scheduleFeedbackPoll/);
+  assert.match(wsJs, /myFrameSeq !== frameSeq/);
+  assert.match(wsJs, /busyActionSeq/);
+  assert.match(fbUiJs, /feedback-reply/);
+  assert.match(fbUiJs, /\/feedback\/sync/);
+  assert.match(fbUiJs, /codeck:focus-paragraph/);
+  assert.match(fbUiJs, /reloadPageFrame/);
+  assert.match(fbUiJs, /pendingReloadVerify/);
+});
+
+test('page feedback red-team regressions: monotonic terminal guard, Claude/Qoder inProgress tool guard, strict batch splitting, session rename, and no retroactive pageUpdated', async t => {
+  const {
+    createPageFeedbackTracker,
+    extractFeedbackReplyFromThread,
+    splitBatchReplyByIndex,
+  } = await import('../src/page-feedback-tracker.js');
+
+  // P1#3: Numbered preamble steps must NOT hijack explicit [1]..[N] answers
+  const preambleCase = [
+    '我按以下步骤处理：',
+    '1. 先读取了文件',
+    '2. 修改了参数',
+    '3. 重新发布了页面',
+    '',
+    '[1] 指标 A 核实无误。',
+    '[2] 图表已更新。',
+  ].join('\n');
+  const splitPreamble = splitBatchReplyByIndex(preambleCase, 2);
+  assert.equal(splitPreamble.split, true);
+  assert.equal(splitPreamble.perItem[0], '指标 A 核实无误。');
+  assert.equal(splitPreamble.perItem[1], '图表已更新。');
+
+  // Indented sublist 2. and ~~~ fences must not split falsely; overflow 3. fails safe to split:false
+  const sublistCase = '1. 批注一：\n  1. 子步骤一\n  2. 子步骤二\n2. 批注二真回复';
+  const splitSub = splitBatchReplyByIndex(sublistCase, 2);
+  assert.equal(splitSub.split, true);
+  assert.match(splitSub.perItem[0], /子步骤二/);
+  assert.equal(splitSub.perItem[1], '批注二真回复');
+
+  const tildeFence = '[1] 结论一\n~~~\n[2] 代码块内不拆\n~~~\n[2] 真正结论二';
+  const splitTilde = splitBatchReplyByIndex(tildeFence, 2);
+  assert.equal(splitTilde.split, true);
+  assert.match(splitTilde.perItem[0], /代码块内不拆/);
+  assert.equal(splitTilde.perItem[1], '真正结论二');
+
+  assert.equal(splitBatchReplyByIndex('1. 步骤一\n2. 步骤二\n3. 步骤三', 2).split, false);
+  const cnNoSpace = splitBatchReplyByIndex('批注 1：已修复\n批注 2：已核实', 2);
+  assert.equal(cnNoSpace.split, true);
+  assert.deepEqual(cnNoSpace.perItem, ['已修复', '已核实']);
+  const nestedFence = '[1] 结论一\n````md\n```\n[2] 内层不拆\n```\n````\n[2] 真结论二';
+  const splitNested = splitBatchReplyByIndex(nestedFence, 2);
+  assert.equal(splitNested.split, true);
+  assert.match(splitNested.perItem[0], /内层不拆/);
+  assert.equal(splitNested.perItem[1], '真结论二');
+
+  // Reasoning items between multi-part agentMessages must not drop earlier answer parts
+  const reasoningTurn = extractFeedbackReplyFromThread({
+    id: 'th-r',
+    turns: [{
+      id: 'tr-1',
+      status: 'completed',
+      items: [
+        { id: 'u1', type: 'userMessage', content: [{ type: 'text', text: 'feedback-r1' }] },
+        { id: 'a1', type: 'agentMessage', text: '[1] 第一条' },
+        { id: 'r1', type: 'reasoning', text: 'thinking...' },
+        { id: 'a2', type: 'agentMessage', text: '[2] 第二条' },
+      ],
+    }],
+  }, 'feedback-r1');
+  assert.equal(reasoningTurn.text, '[1] 第一条\n\n[2] 第二条');
+
+  // P1#2: Claude/Qoder turn with status='completed' but inProgress mcpToolCall is NOT terminal,
+  // and trailing agentMessage after tool calls overrides pre-tool commentary.
+  const claudeInFlight = extractFeedbackReplyFromThread({
+    id: 'th-claude',
+    turns: [{
+      id: 't-1',
+      status: 'completed',
+      items: [
+        { id: 'u-1', type: 'userMessage', content: [{ type: 'text', text: 'feedback-xyz' }] },
+        { id: 'a-1', type: 'agentMessage', text: '1. 我先查一下\n2. 稍等' },
+        { id: 'tool-1', type: 'mcpToolCall', status: 'inProgress' },
+      ],
+    }],
+  }, 'feedback-xyz');
+  assert.equal(claudeInFlight.found, true);
+  assert.equal(claudeInFlight.hasInProgressItem, true);
+  assert.equal(claudeInFlight.isTerminalStatus, false);
+
+  const claudeDone = extractFeedbackReplyFromThread({
+    id: 'th-claude',
+    turns: [{
+      id: 't-1',
+      status: 'completed',
+      items: [
+        { id: 'u-1', type: 'userMessage', content: [{ type: 'text', text: 'feedback-xyz' }] },
+        { id: 'a-1', type: 'agentMessage', text: '1. 我先查一下\n2. 稍等' },
+        { id: 'tool-1', type: 'mcpToolCall', status: 'completed' },
+        { id: 'a-2', type: 'agentMessage', text: '最终核实结论：无误。' },
+      ],
+    }],
+  }, 'feedback-xyz');
+  assert.equal(claudeDone.isTerminalStatus, true);
+  assert.equal(claudeDone.text, '最终核实结论：无误。');
+
+  // P1#1, P2#1, P2#2, P2#5, P2#6 integration tests
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'codeck-fb-reg-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const store = createPageStore(dir);
+  const target = { tmuxSession: 'orig-sess', provider: 'claude', threadId: 'th-c-1' };
+  const p1 = await store.publish({ title: 'T', html: '<p>v1</p>', source: { key: 'reg:1', session: 'orig-sess' } });
+  const c1 = await store.addComment(p1.id, { contentHash: p1.contentHash, quote: 'v1', text: '问个问题', paragraph: 0 }, target);
+  const d1 = await store.sendComments(p1.id, [c1.id], async () => ({ submissionStatus: 'submitted' }));
+
+  const openCalls = [];
+  let nowMs = Date.parse(d1.at) + 500;
+  const renamedSession = { name: 'renamed-sess', agent: { kind: 'claude', id: 'th-c-1' }, hasRunningProcess: false };
+  const tracker = createPageFeedbackTracker({
+    store,
+    listSessions: async () => [renamedSession],
+    openThread: async (_p, _id, opts) => {
+      openCalls.push(opts);
+      return {
+        thread: {
+          id: 'th-c-1',
+          turns: [{
+            id: 'turn-c1',
+            status: 'completed',
+            items: [
+              { id: 'u1', type: 'userMessage', content: [{ type: 'text', text: d1.commandId }] },
+              { id: 'a1', type: 'agentMessage', text: '无需修改页面，回答如上。' },
+            ],
+          }],
+        },
+      };
+    },
+    isSessionBusy: () => false,
+    now: () => nowMs,
+    postSendGraceMs: 2000,
+    pollIntervalMs: 60_000,
+  });
+  t.after(() => tracker.stop());
+
+  // Grace window prevents premature settle within <2000ms of send
+  tracker.track(p1.id, d1, target);
+  await tracker.tick();
+  assert.equal((await store.get(p1.id)).comments[0].reply.status, 'running', 'within post-send grace window stays running');
+
+  // After grace window, renamed session still matches by provider+threadId and settles completed!
+  nowMs += 3000;
+  await tracker.tick();
+  const afterSettle = await store.get(p1.id);
+  assert.equal(afterSettle.comments[0].reply.status, 'completed');
+  assert.equal(afterSettle.comments[0].reply.text, '无需修改页面，回答如上。');
+  assert.equal(afterSettle.comments[0].reply.pageUpdated, undefined);
+  assert.equal(openCalls.at(-1).turnLimit, 20);
+
+  // P1#1: Stale running/timeout write can NEVER downgrade settled completed reply
+  await store.recordCommentReplies(p1.id, d1.commandId, { status: 'running', text: 'stale partial' });
+  await store.recordCommentReplies(p1.id, d1.commandId, { status: 'timeout', text: '', error: 'stale timeout' });
+  const afterStale = await store.get(p1.id);
+  assert.equal(afterStale.comments[0].reply.status, 'completed');
+  assert.equal(afterStale.comments[0].reply.text, '无需修改页面，回答如上。');
+
+  // P2#5: Later unrelated page publish must NOT retroactively mark no-edit completed reply as pageUpdated
+  const p2 = await store.publish({ title: 'T', html: '<p>v2</p>', source: { key: 'reg:1', session: 'orig-sess' } });
+  const afterLaterPub = await store.get(p1.id);
+  assert.equal(afterLaterPub.comments[0].reply.pageUpdated, undefined);
+
+  // P2#6: Resolving an active comment stops polling and skips reply overwrite
+  const c2 = await store.addComment(p1.id, { contentHash: p2.contentHash, quote: 'v2', text: '马上解决', paragraph: 0 }, target);
+  const d2 = await store.sendComments(p1.id, [c2.id], async () => ({ submissionStatus: 'submitted' }));
+  tracker.track(p1.id, d2, target);
+  assert.equal(tracker.activeCount(), 1);
+  const resolvedC2 = await store.resolveComment(p1.id, c2.id, true);
+  await tracker.onCommentResolved(p1.id, resolvedC2);
+  assert.equal(tracker.activeCount(), 0);
+  await store.recordCommentReplies(p1.id, d2.commandId, { status: 'completed', text: 'late reply' });
+  assert.equal((await store.get(p1.id)).comments.find(c => c.id === c2.id).reply, undefined);
+
+  // P2#1: Explicit syncPage passes waitForReady: true and turnLimit: 40 (and retries session_gone)
+  const c3 = await store.addComment(p1.id, { contentHash: p2.contentHash, quote: 'v2', text: '恢复同步', paragraph: 0 }, target);
+  const d3 = await store.sendComments(p1.id, [c3.id], async () => ({ submissionStatus: 'submitted' }));
+  await store.recordCommentReplies(p1.id, d3.commandId, { status: 'session_gone', error: 'gone' });
+  openCalls.length = 0;
+  await tracker.syncPage(p1.id, { includeTimedOut: true });
+  assert.equal(openCalls[0].waitForReady, true);
+  assert.equal(openCalls[0].turnLimit, 40);
+});
+
+test('sandboxed srcdoc pages intercept subsection #hash anchors and /pages/:id links instead of triggering refused-to-connect iframe navigation', async () => {
+  const vm = await import('node:vm');
+  const { buildSandboxedPageSrcdoc } = await import('../public/workstation.js');
+  const { renderMarkdownDocument } = await import('../src/page-markdown.js');
+
+  const rawHtml = '<!doctype html><html><head><title>BKNG 10-Q</title></head><body><a href="#sec-01">Item 1</a><section id="sec-01">Body</section></body></html>';
+  const srcdoc = buildSandboxedPageSrcdoc(rawHtml, { leftAlign: true, enablePicker: true });
+  const navMatch = srcdoc.match(/<script data-codeck-embed-nav="1">([\s\S]*?)<\/script>/);
+  assert.ok(navMatch, 'buildSandboxedPageSrcdoc must inject embed nav script');
+
+  // Execute the exact injected navigation script inside a minimal DOM mock
+  let clickHandler = null;
+  const posted = [];
+  const scrolled = [];
+  const detailsParent = { tagName: 'DETAILS', open: false, parentElement: null };
+  const sec01 = {
+    id: 'sec-01',
+    parentElement: detailsParent,
+    scrollIntoView: (opts) => scrolled.push({ id: 'sec-01', opts }),
+  };
+  const secZh = {
+    id: '第一节',
+    parentElement: null,
+    scrollIntoView: (opts) => scrolled.push({ id: '第一节', opts }),
+  };
+  let topScrolled = false;
+  const ctx = {
+    document: {
+      addEventListener: (ev, fn) => { if (ev === 'click') clickHandler = fn; },
+      getElementById: (id) => (id === 'sec-01' ? sec01 : id === '第一节' ? secZh : null),
+      getElementsByName: () => [],
+    },
+    window: {
+      scrollTo: () => { topScrolled = true; },
+      parent: { postMessage: (msg, origin) => posted.push({ msg, origin }) },
+    },
+  };
+  vm.runInNewContext(navMatch[1], ctx);
+  assert.equal(typeof clickHandler, 'function');
+
+  // 1. Clicking #sec-01 prevents default iframe navigation, opens collapsed <details>, and smooth-scrolls
+  let prevented = false;
+  clickHandler({
+    defaultPrevented: false,
+    button: 0,
+    preventDefault: () => { prevented = true; },
+    target: { closest: () => ({ getAttribute: () => '#sec-01' }) },
+  });
+  assert.equal(prevented, true);
+  assert.equal(detailsParent.open, true);
+  assert.equal(scrolled.length, 1);
+  assert.equal(scrolled[0].id, 'sec-01');
+
+  // 2. Percent-encoded Chinese hash anchor resolves cleanly
+  prevented = false;
+  clickHandler({
+    defaultPrevented: false,
+    button: 0,
+    preventDefault: () => { prevented = true; },
+    target: { closest: () => ({ getAttribute: () => '#%E7%AC%AC%E4%B8%80%E8%8A%82' }) },
+  });
+  assert.equal(prevented, true);
+  assert.equal(scrolled.at(-1).id, '第一节');
+
+  // 3. Clicking # scrolls to top cleanly
+  prevented = false;
+  clickHandler({
+    defaultPrevented: false,
+    button: 0,
+    preventDefault: () => { prevented = true; },
+    target: { closest: () => ({ getAttribute: () => '#' }) },
+  });
+  assert.equal(prevented, true);
+  assert.equal(topScrolled, true);
+
+  // 4. Clicking /pages/sub-report posts codeck:open-page to parent instead of hitting X-Frame-Options: DENY
+  prevented = false;
+  clickHandler({
+    defaultPrevented: false,
+    button: 0,
+    preventDefault: () => { prevented = true; },
+    target: { closest: () => ({ getAttribute: () => '/pages/sub-report#sec-2' }) },
+  });
+  assert.equal(prevented, true);
+  assert.deepEqual(JSON.parse(JSON.stringify(posted)), [{ msg: { type: 'codeck:open-page', pageId: 'sub-report' }, origin: '*' }]);
+
+  // 5. Already defaultPrevented clicks are not double-scrolled
+  const beforeLen = scrolled.length;
+  clickHandler({
+    defaultPrevented: true,
+    button: 0,
+    preventDefault: () => {},
+    target: { closest: () => ({ getAttribute: () => '#sec-01' }) },
+  });
+  assert.equal(scrolled.length, beforeLen);
+
+  // 6. Markdown layout also includes built-in smooth anchor scroll for TOC links
+  const mdHtml = renderMarkdownDocument({ title: 'MD', markdown: '## 一\n\n## 二\n\n## 三\n' });
+  assert.match(mdHtml, /closest\('a\[href\^="#"\]'\)/);
+});

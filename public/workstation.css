@@ -1454,8 +1454,49 @@ a.mode-switch-item:hover { color: var(--ink); background: var(--selected); }
   margin: 0; padding: 4px 8px; border-left: 2px solid var(--accent);
   font-size: 12px; color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere;
 }
-.ws-annotate-text { margin: 0 !important; font-size: 13px !important; line-height: 1.5; }
-.ws-annotate-item-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.ws-annotate-quote.is-clickable { cursor: pointer; border-radius: 0 5px 5px 0; }
+.ws-annotate-quote.is-clickable:hover { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.ws-annotate-text { margin: 0 !important; font-size: 13px !important; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.ws-annotate-reply {
+  display: grid; gap: 5px; margin-top: 4px; padding: 8px 10px;
+  border-radius: 7px; border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--base) 70%, var(--raised));
+  font-size: 12.5px;
+}
+.ws-annotate-reply.is-running {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+  background: color-mix(in srgb, var(--accent) 8%, var(--base));
+}
+.ws-annotate-reply.is-completed {
+  border-color: color-mix(in srgb, #10b981 42%, var(--line));
+  background: color-mix(in srgb, #10b981 7%, var(--base));
+}
+.ws-annotate-reply.is-error,
+.ws-annotate-reply.is-timeout,
+.ws-annotate-reply.is-session_gone {
+  border-color: color-mix(in srgb, #ef4444 45%, var(--line));
+  background: color-mix(in srgb, #ef4444 7%, var(--base));
+}
+.ws-annotate-reply-head {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+  font-size: 11.5px; color: var(--muted);
+}
+.ws-annotate-reply-head strong { color: var(--ink); font-weight: 600; }
+.ws-annotate-reply-badge {
+  padding: 1px 6px; border-radius: 999px; font-size: 10.5px; font-weight: 600;
+  background: color-mix(in srgb, #10b981 18%, transparent); color: #10b981;
+}
+.ws-annotate-reply-badge.is-muted {
+  background: color-mix(in srgb, var(--muted) 16%, transparent); color: var(--muted);
+}
+.ws-annotate-reply-time { margin-left: auto; font-size: 11px; }
+.ws-annotate-reply-body {
+  white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; color: var(--ink);
+}
+.ws-annotate-reply-more { justify-self: start; padding: 2px 8px !important; font-size: 11.5px !important; }
+.ws-annotate-reply-error { margin: 0 !important; font-size: 12px !important; color: #f87171; }
+.ws-annotate-item-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.ws-annotate-item-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .ws-inbox-native {
   flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 0; overflow: hidden;
 }
