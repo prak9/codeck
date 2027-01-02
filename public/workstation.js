@@ -637,7 +637,7 @@ export function bindWorkstation({
     openDrawer?.();
   });
   let tasks = [], bots = [], inboxPreviewData = null, outboxPreviewPages = null, docsBlackboards = [], driveFileCount = 0, driveClipboardCount = 0, sidebarSearchQuery = '', authenticated = '', timer, generation = 0, lastBotLiveSignature = '', lastBotSessionsKey = '', lastCollapsedSignature = '';
-  let route = null, opener = null, revision = 0, inflight, loaded = false, pendingRead = 0, cleanupCurrentView = null, activeInboxHandle = null, activePageHandle = null;
+  let route = null, opener = null, revision = 0, inflight, loaded = false, pendingRead = 0, cleanupCurrentView = null, activeInboxHandle = null, activePageHandle = null, activePagesHandle = null;
   const pageDetailCache = new Map();
   const MAX_PAGE_CACHE = 30;
   function cachePageDetail(page) {
@@ -686,6 +686,7 @@ export function bindWorkstation({
   function disposeCurrentView() {
     activeInboxHandle = null;
     activePageHandle = null;
+    activePagesHandle = null;
     const fn = cleanupCurrentView;
     cleanupCurrentView = null;
     if (typeof fn === 'function') {
@@ -1006,6 +1007,38 @@ export function bindWorkstation({
       if (triggerBtn) triggerBtn.disabled = false;
     }
   }
+  async function runSidebarQuickDeletePage(item, triggerBtn) {
+    if (!item?.id) return;
+    if (!window.confirm(`确认永久删除页面「${item.title}」？此操作不可恢复。`)) return;
+    if (triggerBtn) triggerBtn.disabled = true;
+    try {
+      await request('/api/pages/' + encodeURIComponent(item.id), 'DELETE');
+      pageDetailCache.delete(item.id);
+      const currentList = Array.isArray(outboxPreviewPages) ? outboxPreviewPages : [];
+      const oldIdx = currentList.findIndex(p => p.id === item.id);
+      const remaining = currentList.filter(p => p.id !== item.id);
+      updatePagesBadge(remaining.length, remaining);
+      activePagesHandle?.removePage?.(item.id);
+      const wasActivePage = route?.view === 'page-item' && route.id === item.id;
+      const nextTab = workspaceTabs?.close(`page:${item.id}`, currentWorkspaceTabId()) || null;
+      if (wasActivePage) {
+        if (nextTab && onActivateTab) {
+          onActivateTab(nextTab);
+        } else if (remaining.length) {
+          const next = remaining[Math.min(Math.max(oldIdx, 0), remaining.length - 1)];
+          openPageItemDirect(next.id, next.title || next.id);
+        } else {
+          await close();
+        }
+      } else {
+        syncWorkspaceTabs();
+      }
+      showSidebarToast(`已删除「${item.title}」`);
+    } catch (err) {
+      showSidebarToast(err?.message || '删除页面失败', { isError: true });
+      if (triggerBtn) triggerBtn.disabled = false;
+    }
+  }
   function matchesSidebarSearch(item) {
     if (!sidebarSearchQuery) return true;
     const hay = `${item.title || ''} ${item.fullTitle || ''} ${item.folder || ''} ${item.meta || ''}`.toLowerCase();
@@ -1163,6 +1196,7 @@ export function bindWorkstation({
       nodes.push(el('p', searching ? '没有匹配的页面' : (outboxPreviewPages ? '暂无已发布页面' : '正在读取…'), 'station-preview-empty'));
     } else {
       const buildOutboxRow = (item) => {
+        const wrap = el('div', null, 'station-preview-item has-quick');
         const row = el('button', null, 'station-preview-row');
         row.type = 'button';
         row.dataset.pageItemId = item.id;
@@ -1181,7 +1215,19 @@ export function bindWorkstation({
           }
           openPageItemDirect(item.id, item.title, row);
         };
-        return row;
+        const quick = el('div', null, 'station-preview-quick');
+        const delBtn = el('button', '×', 'station-preview-quick-btn is-danger');
+        delBtn.type = 'button';
+        delBtn.title = '删除页面';
+        delBtn.setAttribute('aria-label', `删除页面 ${item.title}`);
+        delBtn.dataset.quickDeletePage = item.id;
+        delBtn.onclick = (event) => {
+          event.stopPropagation();
+          void runSidebarQuickDeletePage(item, delBtn);
+        };
+        quick.append(delBtn);
+        wrap.append(row, quick);
+        return wrap;
       };
       const groups = searching ? [{ label: '', items }] : groupOutboxPreviewItems(items);
       for (const group of groups) {
@@ -2389,9 +2435,12 @@ export function bindWorkstation({
       if (triggerBtn) { triggerBtn.disabled = true; triggerBtn.textContent = '…'; }
       try {
         await request('/api/pages/' + encodeURIComponent(page.id), 'DELETE');
+        pageDetailCache.delete(page.id);
         selectedIds.delete(page.id);
         allPages = allPages.filter(item => item.id !== page.id);
         updatePagesBadge(allPages.length, allPages);
+        workspaceTabs?.close(`page:${page.id}`, currentWorkspaceTabId());
+        syncWorkspaceTabs();
         paintList();
       } catch (err) {
         if (triggerBtn) {
@@ -2755,6 +2804,14 @@ export function bindWorkstation({
 
     paintToolbar();
     await loadPages();
+    return {
+      removePage(pageId) {
+        if (currentRevision !== revision || !view.isConnected) return;
+        selectedIds.delete(pageId);
+        allPages = allPages.filter(item => item.id !== pageId);
+        paintList();
+      },
+    };
   }
 
   async function renderSinglePageView(hostNode, initialPageId, currentRevision) {
@@ -5440,7 +5497,9 @@ export function bindWorkstation({
       });
     } else if (view === 'pages') {
       const content = el('div'); body.append(content);
-      void renderPagesView(content, current).catch(e => {
+      void renderPagesView(content, current).then(handle => {
+        if (handle && current === revision) activePagesHandle = handle;
+      }).catch(e => {
         if (current === revision) { showError(e.message); body.append(button('重试', () => paint())); }
       });
     } else if (view === 'page-item') {

@@ -266,9 +266,13 @@ a.mode-switch-item:hover { color: var(--ink); background: var(--selected); }
 }
 .station-nav .station-preview-quick-btn.is-accept:hover { background: color-mix(in srgb, #4ade80 18%, transparent); color: #4ade80; }
 .station-nav .station-preview-quick-btn.is-dismiss:hover { background: var(--selected); color: var(--ink); }
+.station-nav .station-preview-quick-btn.is-danger:hover { background: color-mix(in srgb, var(--danger, #ff6961) 18%, transparent); color: var(--danger, #ff6961); }
 :root[data-theme="light"] .station-nav .station-preview-quick-btn.is-accept:hover,
 :root[data-theme-mode="light"] .station-nav .station-preview-quick-btn.is-accept:hover,
 :root[data-terminal-theme="mac"] .station-nav .station-preview-quick-btn.is-accept:hover { color: #167333; background: color-mix(in srgb, #167333 14%, transparent); }
+:root[data-theme="light"] .station-nav .station-preview-quick-btn.is-danger:hover,
+:root[data-theme-mode="light"] .station-nav .station-preview-quick-btn.is-danger:hover,
+:root[data-terminal-theme="mac"] .station-nav .station-preview-quick-btn.is-danger:hover { color: #b42318; background: color-mix(in srgb, #b42318 14%, transparent); }
 .station-preview-group-label {
   padding: 7px 6px 2px; font-size: 10px; font-weight: 650; letter-spacing: .04em;
   color: var(--subtle); user-select: none;
@@ -312,6 +316,13 @@ a.mode-switch-item:hover { color: var(--ink); background: var(--selected); }
   .station-nav .station-preview-row { min-height: 34px; }
   .station-preview-group > summary.station-preview-group-summary { min-height: 32px; }
   .station-nav .station-bots-add { min-height: 34px; font-size: 12.5px; }
+  .station-preview-item.has-quick .station-preview-quick {
+    position: static; transform: none; flex: none; padding-inline-end: 2px;
+    opacity: .78; pointer-events: auto;
+  }
+  .station-preview-item.has-quick:hover .station-preview-meta,
+  .station-preview-item.has-quick:focus-within .station-preview-meta { opacity: 1; }
+  .station-nav .station-preview-quick-btn { width: 28px; height: 28px; min-height: 28px; font-size: 14px; }
 }
 /* Unified Topbar Workspace Tabs (desktop & split-screen, max configurable) + Title Dropdown (mobile) */
 .recent-tabs {

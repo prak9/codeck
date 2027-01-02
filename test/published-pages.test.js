@@ -266,11 +266,20 @@ test('moving a report to Pages root preserves its direct link and explicit share
   assert.doesNotMatch(html, /未归档|weekly_report/);
 });
 
-test('Workstation Pages sidebar exposes a direct 7-day secure share action for each page', async () => {
-  const source = await fs.readFile(new URL('../public/workstation.js', import.meta.url), 'utf8');
+test('Workstation Pages sidebar exposes direct 7-day secure share and sidebar quick-delete actions', async () => {
+  const [source, wsCss] = await Promise.all([
+    fs.readFile(new URL('../public/workstation.js', import.meta.url), 'utf8'),
+    fs.readFile(new URL('../public/workstation.css', import.meta.url), 'utf8'),
+  ]);
   assert.match(source, /station-page-share/);
   assert.match(source, /\/api\/pages\/'\s*\+\s*encodeURIComponent\(page\.id\)\s*\+\s*'\/share/);
   assert.match(source, /ttl:\s*'7d'/);
+  assert.match(source, /async function runSidebarQuickDeletePage\(/);
+  assert.match(source, /delBtn\.dataset\.quickDeletePage = item\.id/);
+  assert.match(source, /workspaceTabs\?\.close\(`page:\$\{item\.id\}`/);
+  assert.match(source, /activePagesHandle\?\.removePage\?\.\(item\.id\)/);
+  assert.match(wsCss, /\.station-nav \.station-preview-quick-btn\.is-danger:hover/);
+  assert.match(wsCss, /@media \(hover: none\), \(pointer: coarse\)[\s\S]*?\.station-preview-item\.has-quick \.station-preview-quick/s);
 });
 
 test('markdown layout renders callouts, metrics, wrapped tables, sticky TOC, inlined images, and preserves clean source', async t => {
