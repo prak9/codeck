@@ -657,6 +657,16 @@ export function bindWorkstation({
   getSessionMeta = null,
 }) {
   const nav = document.getElementById('workstationNav');
+  const bottomNav = document.getElementById('workstationBottomNav');
+  const navRoots = [nav, bottomNav].filter(Boolean);
+  const queryNavItem = (selector) => {
+    for (const root of navRoots) {
+      const found = root.querySelector(selector);
+      if (found) return found;
+    }
+    return null;
+  };
+  const queryNavAll = (selector) => navRoots.flatMap(root => [...root.querySelectorAll(selector)]);
   const botsSection = document.getElementById('botsSection');
   const botsCountBadge = document.getElementById('botsCountBadge');
   const botsToggle = document.getElementById('botsToggle'), botsList = document.getElementById('stationBots');
@@ -990,8 +1000,8 @@ export function bindWorkstation({
   const collapsedBotsStorageKey = 'codeck-collapsed-bots';
   const collapsedNavItemsStorageKey = 'codeck-collapsed-nav-items';
   const NAV_ITEMS = [
-    { key: 'inbox', label: 'Inbox', button: () => inboxButton, icon: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 13V6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v7m-16 0h5l1.5 2h3L15 13h5m-16 0v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5"/></svg>' },
     { key: 'bots', label: 'Bots', button: () => botsToggle, icon: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="7" width="16" height="12" rx="3"/><path d="M9 12h.01M15 12h.01M12 7V4M9 16h6"/></svg>' },
+    { key: 'inbox', label: 'Inbox', button: () => inboxButton, icon: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 13V6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v7m-16 0h5l1.5 2h3L15 13h5m-16 0v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5"/></svg>' },
     { key: 'pages', label: 'Outbox', button: () => pagesButton, icon: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 13v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5m-16 0h5l1.5 2h3L15 13h5M12 11V4m0 0-3 3m3-3 3 3"/></svg>' },
     { key: 'drive', label: 'Drive', button: () => driveButton, icon: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M3 13h18M7 16h.01M10.5 16h.01"/></svg>' },
   ];
@@ -1015,9 +1025,13 @@ export function bindWorkstation({
   }
   function syncEmptyNavState() {
     const activeOwner = Boolean(authenticated && !legacy);
-    const hasVisibleNavRow = NAV_ITEMS.some(item => !collapsedNavItems.has(item.key));
+    const hasTopNavRow = NAV_ITEMS.some(item => nav.querySelector(`[data-nav-item="${item.key}"]`) && !collapsedNavItems.has(item.key));
     const hasGroup = Boolean(workstationGroup && !workstationGroup.hidden);
-    nav.classList.toggle('is-empty', activeOwner && !hasVisibleNavRow && !hasGroup);
+    nav.classList.toggle('is-empty', activeOwner && !hasTopNavRow && !hasGroup);
+    if (bottomNav) {
+      const hasBottomRow = NAV_ITEMS.some(item => bottomNav.querySelector(`[data-nav-item="${item.key}"]`) && !collapsedNavItems.has(item.key));
+      bottomNav.classList.toggle('is-empty', activeOwner && !hasBottomRow);
+    }
   }
   function buildCollapsedState() {
     const activeOwner = Boolean(authenticated && !legacy);
@@ -1109,7 +1123,7 @@ export function bindWorkstation({
   function syncCollapsedNav() {
     const activeOwner = Boolean(authenticated && !legacy);
     for (const item of NAV_ITEMS) {
-      const container = nav.querySelector(`[data-nav-item="${item.key}"]`);
+      const container = queryNavItem(`[data-nav-item="${item.key}"]`);
       const hidden = !activeOwner || collapsedNavItems.has(item.key);
       if (container) container.hidden = hidden;
       const btn = item.button();
@@ -1130,7 +1144,7 @@ export function bindWorkstation({
       drawer?.querySelector('.session-collapsed-summary')?.focus({ preventScroll: true });
     });
   }
-  for (const collapseBtn of nav.querySelectorAll('[data-collapse-nav]')) {
+  for (const collapseBtn of queryNavAll('[data-collapse-nav]')) {
     collapseBtn.addEventListener('click', (event) => {
       event.stopPropagation();
       const key = collapseBtn.dataset.collapseNav;
@@ -2060,8 +2074,8 @@ export function bindWorkstation({
   }
 
   function syncNavigation() {
-    for (const entry of nav.querySelectorAll('[aria-current]')) entry.removeAttribute('aria-current');
-    for (const grp of nav.querySelectorAll('.station-preview-group.contains-active')) grp.classList.remove('contains-active');
+    for (const entry of queryNavAll('[aria-current]')) entry.removeAttribute('aria-current');
+    for (const grp of queryNavAll('.station-preview-group.contains-active')) grp.classList.remove('contains-active');
     if (!route) {
       const currentTarget = typeof active === 'function' ? active()?.target : null;
       if (currentTarget) {
@@ -6519,6 +6533,7 @@ export function bindWorkstation({
     updateDriveBadge(0, 0);
     renderBots(); clearInterval(timer);
     nav.hidden = !owner || legacy;
+    if (bottomNav) bottomNav.hidden = !owner || legacy;
     applyWorkstationGroupVisibility(owner);
     syncCollapsedNav();
     document.getElementById('legacyStationEntry').hidden = !owner || !legacy;
