@@ -1138,3 +1138,52 @@ test('project proposals validate, persist, and honor stored fallbackProviders on
   assert.equal(clearedRes.status, 409);
   assert.deepEqual(clearAttempts, ['codex'], 'explicit null fallbackProviders must suppress stored fallbacks');
 });
+
+test('resolveCheckpointNote normalizes unconfirmed delivery to unknown and inputReceived to submitted', async (t) => {
+  const f = await createInboxFixture(t, {
+    sessions: [
+      {
+        name: 'builder',
+        createdAt: 5000,
+        activityAt: 6000,
+        executionState: 'idle',
+        agent: { kind: 'agy', id: 'th-builder', cwd: '/tmp' },
+        checkpoint: {
+          taskId: 'task-b1',
+          text: '等待确认',
+          updatedAt: '2026-12-26T06:00:00Z',
+          progress: { current: '等待用户回复', needsUser: '是否继续执行？' },
+        },
+      },
+    ],
+    pendingItems: [],
+  });
+
+  const snap1 = await (await f.req('/inbox')).json();
+  const note1 = snap1.todos.interactions[0];
+  f.setSend(async () => ({ submissionStatus: 'unconfirmed' }));
+  const unconfirmedRes = await f.req('/inbox/note/resolve', 'POST', {
+    key: note1.key,
+    target: note1.target,
+    decision: 'reply',
+    note: '继续',
+  });
+  assert.equal(unconfirmedRes.status, 200);
+  const unconfirmedData = await unconfirmedRes.json();
+  assert.equal(unconfirmedData.deliveryStatus, 'unknown');
+
+  // Re-open waiting checkpoint and verify inputReceived: true resolves to submitted
+  f.liveSessions[0].checkpoint.progress.needsUser = '确认发送？';
+  const snap2 = await (await f.req('/inbox')).json();
+  const note2 = snap2.todos.interactions[0];
+  f.setSend(async () => ({ inputReceived: true }));
+  const receivedRes = await f.req('/inbox/note/resolve', 'POST', {
+    key: note2.key,
+    target: note2.target,
+    decision: 'reply',
+    note: '确认',
+  });
+  assert.equal(receivedRes.status, 200);
+  const receivedData = await receivedRes.json();
+  assert.equal(receivedData.deliveryStatus, 'submitted');
+});

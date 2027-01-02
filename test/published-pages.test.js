@@ -1053,16 +1053,43 @@ test('sandboxed srcdoc pages intercept subsection #hash anchors and /pages/:id l
   assert.equal(prevented, true);
   assert.equal(topScrolled, true);
 
-  // 4. Clicking /pages/sub-report posts codeck:open-page to parent instead of hitting X-Frame-Options: DENY
+  // 4. Clicking /pages/sub-report#sec-2, /blackboards/..., and trusted external URLs posts bridge messages to parent
   prevented = false;
   clickHandler({
     defaultPrevented: false,
     button: 0,
+    isTrusted: true,
     preventDefault: () => { prevented = true; },
     target: { closest: () => ({ getAttribute: () => '/pages/sub-report#sec-2' }) },
   });
   assert.equal(prevented, true);
-  assert.deepEqual(JSON.parse(JSON.stringify(posted)), [{ msg: { type: 'codeck:open-page', pageId: 'sub-report' }, origin: '*' }]);
+  clickHandler({
+    defaultPrevented: false,
+    button: 0,
+    isTrusted: true,
+    preventDefault: () => {},
+    target: { closest: () => ({ getAttribute: () => '/blackboards/bb-demo/doc/docs/a.md#top' }) },
+  });
+  clickHandler({
+    defaultPrevented: false,
+    button: 0,
+    isTrusted: true,
+    preventDefault: () => {},
+    target: { closest: () => ({ getAttribute: () => 'https://example.org/ref' }) },
+  });
+  // Synthetic (isTrusted: false) external click must be ignored
+  clickHandler({
+    defaultPrevented: false,
+    button: 0,
+    isTrusted: false,
+    preventDefault: () => {},
+    target: { closest: () => ({ getAttribute: () => 'https://evil.test/pop' }) },
+  });
+  assert.deepEqual(JSON.parse(JSON.stringify(posted)), [
+    { msg: { type: 'codeck:open-page', pageId: 'sub-report', hash: '#sec-2' }, origin: '*' },
+    { msg: { type: 'codeck:open-blackboard', bbId: 'bb-demo', docPath: 'docs/a.md', hash: '#top' }, origin: '*' },
+    { msg: { type: 'codeck:open-external', url: 'https://example.org/ref' }, origin: '*' },
+  ]);
 
   // 5. Already defaultPrevented clicks are not double-scrolled
   const beforeLen = scrolled.length;
@@ -1074,7 +1101,234 @@ test('sandboxed srcdoc pages intercept subsection #hash anchors and /pages/:id l
   });
   assert.equal(scrolled.length, beforeLen);
 
-  // 6. Markdown layout also includes built-in smooth anchor scroll for TOC links
-  const mdHtml = renderMarkdownDocument({ title: 'MD', markdown: '## 一\n\n## 二\n\n## 三\n' });
+  // 6. Markdown layout generates Unicode heading slugs for h1-h6 while preserving data-sec="sec-N" on h2
+  const mdHtml = renderMarkdownDocument({ title: 'MD', markdown: '# 总览\n\n## 绑定工作台 Bot\n\n### 子章节 1\n\n## 第二节\n\n## 第三节\n' });
   assert.match(mdHtml, /closest\('a\[href\^="#"\]'\)/);
+  assert.match(mdHtml, /<h1 id="总览">/);
+  assert.match(mdHtml, /<h2 id="绑定工作台-bot" data-sec="sec-1">/);
+  assert.match(mdHtml, /<h3 id="子章节-1">/);
+});
+
+test('annotation follow-ups support multi-turn Q&A with auto-reply capture, republish tracking, CSRF/share isolation, and standalone nav bridge', async (t) => {
+  const vm = await import('node:vm');
+  const { createPageFeedbackTracker } = await import('../src/page-feedback-tracker.js');
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'codeck-page-followup-'));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const store = createPageStore(directory);
+
+  const liveSession = { provider: 'agy', threadId: 'th-fu-1', tmuxSession: 'invest-fu' };
+  const sentPrompts = [];
+  const turns = [];
+  const tracker = createPageFeedbackTracker({
+    store,
+    openThread: async () => ({ thread: { turns } }),
+    listSessions: async () => [{ name: liveSession.tmuxSession, agent: { kind: liveSession.provider, id: liveSession.threadId } }],
+    pollIntervalMs: 30,
+    postSendGraceMs: 0,
+  });
+  t.after(() => tracker.stop());
+
+  const app = express();
+  app.use(express.json());
+  mountPublishedPages(app, {
+    store,
+    feedbackTracker: tracker,
+    resolveTarget: async () => liveSession,
+    sendFeedback: async (target, prompt, commandId) => {
+      sentPrompts.push({ target, prompt, commandId });
+      return { submissionStatus: 'submitted', commandId };
+    },
+    apiAuth(req, _res, next) { req.auth = { owner: req.headers.authorization === 'Bearer fixture' }; next(); },
+    pageAuth(req, res, next) {
+      if (req.headers.cookie?.includes('login=fixture')) return next();
+      res.status(401).json({ error: 'unauthorized' });
+    },
+  });
+
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise(resolve => server.once('listening', resolve));
+  t.after(() => new Promise(resolve => { server.closeAllConnections?.(); server.close(resolve); }));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const auth = { Authorization: 'Bearer fixture', 'Content-Type': 'application/json' };
+
+  // 1. Publish page, create comment, send root comment, and capture root reply
+  const page = await (await fetch(`${base}/api/pages/publish`, {
+    method: 'POST',
+    headers: auth,
+    body: JSON.stringify({
+      title: 'BKNG 财报拆解',
+      html: '<!doctype html><html><body><p>有息负债说明</p><a href="/pages/other#s1">关联</a></body></html>',
+      source: { key: 'bkng:fu', session: 'invest-fu' },
+    }),
+  })).json();
+  const c1 = await (await fetch(`${base}/api/pages/${page.id}/comments`, {
+    method: 'POST',
+    headers: auth,
+    body: JSON.stringify({ contentHash: page.contentHash, quote: '有息负债说明', text: '有息负债占多少？', paragraph: 0 }),
+  })).json();
+
+  // Follow-up before sending root comment fails with 409
+  const earlyFu = await fetch(`${base}/api/pages/${page.id}/comments/${c1.id}/followup`, {
+    method: 'POST',
+    headers: auth,
+    body: JSON.stringify({ text: '太早追问' }),
+  });
+  assert.equal(earlyFu.status, 409);
+
+  const rootDisp = await (await fetch(`${base}/api/pages/${page.id}/feedback`, {
+    method: 'POST',
+    headers: auth,
+    body: JSON.stringify({ ids: [c1.id] }),
+  })).json();
+  turns.push({
+    id: 'turn-root',
+    status: 'completed',
+    items: [
+      { type: 'userMessage', content: [{ type: 'text', text: sentPrompts[0].prompt }] },
+      { type: 'agentMessage', phase: 'final_answer', text: '有息负债总额约 $18.6B，占总负债约 52%。' },
+    ],
+  });
+  await tracker.syncPage(page.id);
+
+  // Resolve comment first — sending a follow-up must auto-reopen it!
+  await fetch(`${base}/api/pages/${page.id}/comments/${c1.id}`, {
+    method: 'PATCH',
+    headers: auth,
+    body: JSON.stringify({ resolved: true }),
+  });
+
+  // 2. Cookie follow-up route enforces CSRF header + Sec-Fetch-Site !== cross-site
+  const noCsrf = await fetch(`${base}/pages/${page.id}/comments/${c1.id}/followup`, {
+    method: 'POST',
+    headers: { Cookie: 'login=fixture', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text: '其中多少是2027年到期的？' }),
+  });
+  assert.equal(noCsrf.status, 403);
+
+  const crossSite = await fetch(`${base}/pages/${page.id}/comments/${c1.id}/followup`, {
+    method: 'POST',
+    headers: { Cookie: 'login=fixture', 'Content-Type': 'application/json', 'X-Codeck-Page-Action': 'feedback', 'Sec-Fetch-Site': 'cross-site' },
+    body: JSON.stringify({ text: '其中多少是2027年到期的？' }),
+  });
+  assert.equal(crossSite.status, 403);
+
+  // 3. Valid cookie follow-up dispatches with prior Q&A context, reopens comment, and tracker captures reply
+  const fu1Res = await fetch(`${base}/pages/${page.id}/comments/${c1.id}/followup`, {
+    method: 'POST',
+    headers: { Cookie: 'login=fixture', 'Content-Type': 'application/json', 'X-Codeck-Page-Action': 'feedback', 'Sec-Fetch-Site': 'same-origin' },
+    body: JSON.stringify({ text: '其中多少是 2027 年到期的？' }),
+  });
+  assert.equal(fu1Res.status, 201);
+  const fu1Data = await fu1Res.json();
+  assert.equal(fu1Data.status, 'accepted');
+  assert.match(fu1Data.commandId, /^feedback-fu-/);
+  assert.match(sentPrompts[1].prompt, /有息负债占多少/);
+  assert.match(sentPrompts[1].prompt, /\$18\.6B/);
+  assert.match(sentPrompts[1].prompt, /其中多少是 2027 年到期的/);
+
+  // Concurrent follow-up while awaiting reply is rejected with 409
+  const dupFu = await fetch(`${base}/api/pages/${page.id}/comments/${c1.id}/followup`, {
+    method: 'POST',
+    headers: auth,
+    body: JSON.stringify({ text: '不等回复就追问' }),
+  });
+  assert.equal(dupFu.status, 409);
+
+  // Simulate Agent republishing page while answering follow-up -> stamps awaiting follow-up, NOT already-completed root
+  await fetch(`${base}/api/pages/publish`, {
+    method: 'POST',
+    headers: auth,
+    body: JSON.stringify({
+      title: 'BKNG 财报拆解',
+      html: '<!doctype html><html><body><p>有息负债说明（已补充到期分布）</p></body></html>',
+      source: { key: 'bkng:fu', session: 'invest-fu' },
+    }),
+  });
+  turns.push({
+    id: 'turn-fu-1',
+    status: 'completed',
+    items: [
+      { type: 'userMessage', content: [{ type: 'text', text: sentPrompts[1].prompt }] },
+      { type: 'agentMessage', phase: 'final_answer', text: '| 到期年份 | 金额 |\n| --- | --- |\n| 2027 | $2.1B |' },
+    ],
+  });
+  await tracker.syncPage(page.id);
+
+  const afterFu1 = await (await fetch(`${base}/api/pages/${page.id}`, { headers: auth })).json();
+  assert.equal(afterFu1.comments[0].resolved, false);
+  assert.equal(afterFu1.comments[0].reply.pageUpdated, undefined, 'already-completed root reply must remain frozen on later republish');
+  assert.equal(afterFu1.comments[0].followUps.length, 1);
+  assert.equal(afterFu1.comments[0].followUps[0].reply.status, 'completed');
+  assert.equal(afterFu1.comments[0].followUps[0].reply.pageUpdated, true);
+  assert.match(afterFu1.comments[0].followUps[0].reply.text, /\$2\.1B/);
+
+  // 4. Second follow-up carries prior follow-up context; share link stays 100% isolated from comments/follow-ups & nav script
+  const fu2Res = await fetch(`${base}/api/pages/${page.id}/comments/${c1.id}/followup`, {
+    method: 'POST',
+    headers: auth,
+    body: JSON.stringify({ text: '再看下平均票面利率？' }),
+  });
+  assert.equal(fu2Res.status, 201);
+  assert.match(sentPrompts[2].prompt, /追问 1：其中多少是 2027 年到期的/);
+  assert.match(sentPrompts[2].prompt, /\$2\.1B/);
+
+  // Resolving comment immediately stops tracking active follow-up
+  await fetch(`${base}/api/pages/${page.id}/comments/${c1.id}`, {
+    method: 'PATCH',
+    headers: auth,
+    body: JSON.stringify({ resolved: true }),
+  });
+  assert.equal(tracker.activeCount(), 0);
+
+  // Share token cannot read/write comments or receive owner nav bridge injection
+  const share = await (await fetch(`${base}/api/pages/${page.id}/share`, { method: 'POST', headers: auth, body: JSON.stringify({ ttl: '7d' }) })).json();
+  const shareToken = new URL(share.url, base).searchParams.get('share');
+  const shareContent = await (await fetch(`${base}/pages/${page.id}/content?share=${encodeURIComponent(shareToken)}`)).text();
+  assert.doesNotMatch(shareContent, /data-codeck-page-nav="1"/);
+  assert.doesNotMatch(shareContent, /其中多少是 2027 年到期的/);
+
+  // 5. Owner standalone /pages/:id/content injects standaloneNavBridge that intercepts /pages/, /blackboards/, external links & codeck:scroll-hash
+  const ownerContent = await (await fetch(`${base}/pages/${page.id}/content`, { headers: { Cookie: 'login=fixture' } })).text();
+  const navMatch = ownerContent.match(/<script data-codeck-page-nav="1">([\s\S]*?)<\/script>/);
+  assert.ok(navMatch, 'owner standalone content must inject standaloneNavBridge');
+  let clickFn = null;
+  let msgFn = null;
+  const posted = [];
+  const scrolled = [];
+  const parentWin = { postMessage: (msg, origin) => posted.push({ msg, origin }) };
+  vm.runInNewContext(navMatch[1], {
+    document: {
+      addEventListener: (ev, fn) => { if (ev === 'click') clickFn = fn; },
+      getElementById: (id) => (id === 's1' ? { parentElement: null, scrollIntoView: () => scrolled.push('s1') } : null),
+      getElementsByName: () => [],
+      querySelector: () => null,
+    },
+    window: {
+      parent: parentWin,
+      scrollTo() {},
+      addEventListener: (ev, fn) => { if (ev === 'message') msgFn = fn; },
+    },
+  });
+  clickFn({ defaultPrevented: false, button: 0, isTrusted: true, preventDefault() {}, target: { closest: () => ({ getAttribute: () => '/pages/other#s1' }) } });
+  clickFn({ defaultPrevented: false, button: 0, isTrusted: true, preventDefault() {}, target: { closest: () => ({ getAttribute: () => '/blackboards/bb-1/doc/README.md#intro' }) } });
+  clickFn({ defaultPrevented: false, button: 0, isTrusted: true, preventDefault() {}, target: { closest: () => ({ getAttribute: () => 'https://sec.gov/10q' }) } });
+  msgFn({ source: parentWin, data: { type: 'codeck:scroll-hash', hash: '#s1' } });
+  assert.deepEqual(JSON.parse(JSON.stringify(posted)), [
+    { msg: { type: 'codeck:open-page', pageId: 'other', hash: '#s1' }, origin: '*' },
+    { msg: { type: 'codeck:open-blackboard', bbId: 'bb-1', docPath: 'README.md', hash: '#intro' }, origin: '*' },
+    { msg: { type: 'codeck:open-external', url: 'https://sec.gov/10q' }, origin: '*' },
+  ]);
+  assert.deepEqual(scrolled, ['s1']);
+
+  // 6. Parent hosts never call window.open/location.href directly from iframe postMessage (parent-owned confirmation bar)
+  const [fbUiSrc, wsSrc] = await Promise.all([
+    fs.readFile(new URL('../src/page-feedback-ui.js', import.meta.url), 'utf8'),
+    fs.readFile(new URL('../public/workstation.js', import.meta.url), 'utf8'),
+  ]);
+  assert.match(fbUiSrc, /function showNavConfirmBar/);
+  assert.match(fbUiSrc, /function safeRelativeDocPath/);
+  assert.doesNotMatch(fbUiSrc, /codeck:open-external[\s\S]{0,400}window\.open/);
+  assert.doesNotMatch(wsSrc, /codeck:open-external[\s\S]{0,200}window\.open/);
+  assert.match(wsSrc, /function promptExternalLink/);
+  assert.match(wsSrc, /function safeRelativeDocPath/);
 });

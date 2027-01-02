@@ -77,11 +77,12 @@ API 在 POST 或 PUT 的原请求体中加 `"layout": "report"`，`html` 传正�
 
 `POST /api/pages/publish` 接受原 title/html，并要求 `source: {key, session?, revision?}`。key 为稳定、跨项目唯一的来源标识（最多2000字），session/revision 为可选文本（各最多256字）。服务根据 key 生成固定页面 ID，同一来源的并发与重启后发布更新同一个页面；显式 PUT 不能把该 ID 改绑到另一个来源。响应、列表与读取包含 source 和 HTML 的 SHA-256 contentHash。来源信息不展示给免登录访客。
 
-## 页面批注与结果自动回显
+## 页面批注、追问与结果自动回显
 
 已登录用户在 Outbox 内嵌阅读器或独立 `/pages/:id` 页面中打开“批注”抽屉后，可点击正文段落（或选中文本）保存批注，并点击“发送待处理批注”将其批量派发至页面绑定的来源会话（`POST /api/pages/:id/feedback` 或 `POST /pages/:id/feedback`）：
 
-- **自动追踪与回填**：派发时消息携带唯一 `commandId`（`feedback-<uuid>`）与页面 ID/来源键；服务端 [`src/page-feedback-tracker.js`](../src/page-feedback-tracker.js) 仅在存在待回复批注时按需只读轮询来源会话（空闲零开销，服务重启后自动恢复 20 分钟内的待处理批注），当 Agent 完成该轮次回复后，自动将结论持久化到对应批注的 `reply` 字段并展示在批注问题下方。
-- **批量逐条拆分**：一次发送多条批注时，若 Agent 按 `[1]..[N]` / `1. .. N.` 逐条作答，系统自动把每条回复精确落到对应批注下方；若 Agent 给出整体回复，则完整回显并标记“批量回复”。
-- **页面自动热更新**：若 Agent 在处理批注期间重新发布了新版页面（`contentHash` 变更），对应批注自动标记“页面已更新”，且当前打开的阅读器会自动无闪烁刷新到新版页面内容，同时支持点击批注引用定位回正文对应段落。
-- **按需手动刷新**：提供 `POST /api/pages/:id/feedback/sync`（主 Token）与 `POST /pages/:id/feedback/sync`（同站登录 Cookie + `X-Codeck-Page-Action: feedback`）供“刷新回复”按钮即时同步，绝不重复发送消息；免登录分享链接完全隔离，不暴露任何批注与回复。
+- **自动追踪与回填**：派发时消息携带唯一 `commandId`（`feedback-<uuid>`）与页面 ID/来源键；服务端 [`src/page-feedback-tracker.js`](../src/page-feedback-tracker.js) 仅在存在待回复批注或追问时按需只读轮询来源会话（空闲零开销，服务重启后自动恢复 20 分钟内的待处理条目），当 Agent 完成该轮次回复后，自动将结论持久化到对应批注或追问的 `reply` 字段，并以安全 Markdown（支持表格、列表、加粗与代码块）渲染在问题下方。
+- **多轮原地追问**：对已派发或已回复的批注，点击“追问”可在原批注卡片下直接输入后续问题（`POST /api/pages/:id/comments/:comment/followup` 或同站 Cookie + `X-Codeck-Page-Action: feedback` 的 `POST /pages/:id/comments/:comment/followup`）。系统自动携带原引用段落与最近几轮问答上下文发往来源会话（若原批注已解决会自动重新打开），每轮追问使用独立 `commandId`（`feedback-fu-<uuid>`）追踪并自动回填到对应追问下方。
+- **批量逐条拆分**：一次发送多条批注时，若 Agent 按 `[1]..[N]` / `### 1.` / `1. .. N.` 逐条作答，系统自动把每条回复精确落到对应批注下方；若 Agent 给出整体回复，则完整回显并标记“批量回复”。
+- **页面自动热更新与跨链接安全桥接**：若 Agent 在处理批注或追问期间重新发布了新版页面（`contentHash` 变更），对应条目自动标记“页面已更新”，且当前打开的阅读器会自动无闪烁刷新到新版页面内容；沙盒 iframe 内支持 `#` 章节锚点（含 Unicode 标题 slug 与 `data-sec` 兼容）、`/pages/:id` 跨页、`/blackboards/:id/...` 项目黑板及用户可信点击的外链安全打开（保持严格 `sandbox="allow-scripts"` 不放宽）。
+- **按需手动刷新**：提供 `POST /api/pages/:id/feedback/sync`（主 Token）与 `POST /pages/:id/feedback/sync`（同站登录 Cookie + `X-Codeck-Page-Action: feedback`）供“刷新回复”按钮即时同步，绝不重复发送消息；免登录分享链接完全隔离，不暴露任何批注、追问与回复。

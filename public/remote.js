@@ -2,7 +2,7 @@ import { bindWorkfiles, uploadWorkContext } from './workfiles.js?v=5';
 import { renderSessionProgress } from './session-progress.js?v=2';
 import { bindHistorySearch } from './history-search.js?v=4';
 import { bindAlwaysOnPanel } from './always-on-panel.js?v=8';
-import { bindWorkstation, filterQuickSwitchWorkstationItems, sameWorkstationTarget, workstationTarget } from './workstation.js?v=66';
+import { bindWorkstation, filterQuickSwitchWorkstationItems, sameWorkstationTarget, workstationTarget } from './workstation.js?v=67';
 import {
   DEFAULT_WORKSPACE_TABS_LIMIT,
   createWorkspaceTabStore,

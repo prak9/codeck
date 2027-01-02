@@ -1491,8 +1491,49 @@ a.mode-switch-item:hover { color: var(--ink); background: var(--selected); }
 }
 .ws-annotate-reply-time { margin-left: auto; font-size: 11px; }
 .ws-annotate-reply-body {
-  white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; color: var(--ink);
+  overflow-wrap: anywhere; line-height: 1.55; color: var(--ink); font-size: 12.5px;
 }
+.ws-annotate-reply-body.is-clamped {
+  max-height: 185px; overflow: hidden;
+  -webkit-mask-image: linear-gradient(180deg, #000 72%, transparent);
+  mask-image: linear-gradient(180deg, #000 72%, transparent);
+}
+.ws-annotate-reply-body .ws-md-p { margin: 0 0 6px !important; font-size: 12.5px !important; line-height: 1.55; }
+.ws-annotate-reply-body .ws-md-p:last-child { margin-bottom: 0 !important; }
+.ws-annotate-reply-body .ws-md-h { font-weight: 650; margin: 7px 0 4px; color: var(--ink); font-size: 12.5px; }
+.ws-annotate-reply-body code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px;
+  padding: 1px 4px; border-radius: 4px; background: var(--raised); border: 1px solid var(--line);
+}
+.ws-annotate-reply-body pre {
+  margin: 6px 0; padding: 7px 9px; border-radius: 6px; border: 1px solid var(--line);
+  background: var(--raised); overflow-x: auto; font-size: 11.5px; line-height: 1.45;
+}
+.ws-annotate-reply-body pre code { padding: 0; border: 0; background: transparent; }
+.ws-annotate-reply-body .ws-md-list { margin: 4px 0 6px; padding-inline-start: 18px; display: grid; gap: 2px; }
+.ws-annotate-reply-body .ws-md-list li { font-size: 12.5px; line-height: 1.5; }
+.ws-annotate-reply-body a {
+  display: inline !important; min-height: 0 !important; padding: 0 !important; border: 0 !important;
+  background: transparent !important; color: var(--accent); text-decoration: underline; text-underline-offset: 2px;
+}
+.ws-md-table-wrap { overflow-x: auto; margin: 6px 0; border: 1px solid var(--line); border-radius: 6px; background: var(--base); }
+.ws-md-table-wrap table { border-collapse: collapse; width: 100%; font-size: 11.5px; }
+.ws-md-table-wrap th, .ws-md-table-wrap td { padding: 5px 7px; border-bottom: 1px solid var(--line); text-align: left; }
+.ws-md-table-wrap th { background: var(--raised); color: var(--muted); font-weight: 600; white-space: nowrap; }
+.ws-annotate-followup-thread {
+  margin: 6px 0 2px; padding-inline-start: 10px; border-inline-start: 2px solid var(--line-strong);
+  display: grid; gap: 8px;
+}
+.ws-annotate-followup-item { display: grid; gap: 4px; }
+.ws-annotate-followup-head { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--muted); }
+.ws-annotate-followup-tag {
+  padding: 1px 6px; border-radius: 999px; font-size: 10.5px; font-weight: 600;
+  border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent); color: var(--accent);
+}
+.ws-annotate-followup-q { margin: 0 !important; font-size: 12.5px !important; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.ws-annotate-followup-composer { display: grid; gap: 6px; margin-top: 6px; }
+.ws-annotate-followup-composer textarea { min-height: 56px; font-size: 13.5px; }
 .ws-annotate-reply-more { justify-self: start; padding: 2px 8px !important; font-size: 11.5px !important; }
 .ws-annotate-reply-error { margin: 0 !important; font-size: 12px !important; color: #f87171; }
 .ws-annotate-item-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
@@ -1769,6 +1810,7 @@ a.mode-switch-item:hover { color: var(--ink); background: var(--selected); }
   .ws-inbox-native-bar-inner { padding: 10px 16px max(12px, env(safe-area-inset-bottom)); }
   .ws-inbox-native-notice-inner { padding: 7px 16px; }
   .station-panel.is-native-workspace > .station-inner > [data-body].ws-body-scroll { padding: 16px 15px 28px; }
-  .ws-page-annotate-drawer { position: absolute; inset: 0; width: 100%; z-index: 4; border-left: 0; }
+  .ws-native-page-shell { flex-direction: column; }
+  .ws-page-annotate-drawer { position: static; width: 100%; height: 46dvh; max-height: 55dvh; flex: none; z-index: 4; border-left: 0; border-top: 1px solid var(--line); }
   .ws-sidebar-toast { left: 12px; right: 12px; bottom: max(16px, env(safe-area-inset-bottom)); max-width: none; }
 }

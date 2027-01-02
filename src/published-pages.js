@@ -3,7 +3,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { normalizeEvidence, evidencePanel } from './page-evidence.js';
 import { feedbackControls, paragraphPicker } from './page-feedback-ui.js';
-import { MAX_FEEDBACK_REPLY_CHARS, splitBatchReplyByIndex } from './page-feedback-tracker.js';
+import { MAX_FEEDBACK_REPLY_CHARS, isCommentAwaitingReply, isEntryAwaitingReply, splitBatchReplyByIndex } from './page-feedback-tracker.js';
 import { renderMarkdownDocument } from './page-markdown.js';
 
 const ID = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
@@ -133,16 +133,29 @@ export function createPageStore(directory) {
         ? (previous?.contentHash === contentHash && previous?.source?.revision === source?.revision ? previous.evidence : undefined)
         : normalizeEvidence(value.evidence, contentHash);
       const contentChanged = Boolean(previous && previous.contentHash && previous.contentHash !== contentHash);
+      const stampPageUpdateOnEntry = (entry) => {
+        const matchesPrev = entry?.contentHash === previous.contentHash || entry?.updatedContentHash === previous.contentHash;
+        const awaitingOrAlreadyUpdated = !entry?.reply || entry.reply.status === 'running' || entry.reply.pageUpdated === true;
+        if (!entry?.delivery || !matchesPrev || !awaitingOrAlreadyUpdated) return entry;
+        if (entry.reply && entry.reply.status === 'completed') return entry;
+        const next = { ...entry, pageUpdatedAt: now, updatedContentHash: contentHash };
+        if (entry.reply && typeof entry.reply === 'object') {
+          next.reply = { ...entry.reply, pageUpdated: true, updatedContentHash: contentHash, updatedAt: now };
+        }
+        return next;
+      };
       const preservedComments = Array.isArray(previous?.comments)
         ? previous.comments.map(c => {
-          const matchesPrev = c?.contentHash === previous.contentHash || c?.updatedContentHash === previous.contentHash;
-          const awaitingOrAlreadyUpdated = !c?.reply || c.reply.status === 'running' || c.reply.pageUpdated === true;
-          if (!contentChanged || !c?.delivery || c.resolved || !matchesPrev || !awaitingOrAlreadyUpdated) return c;
-          // Freeze updatedContentHash once reply is already completed (never rewrite old settled replies on later unrelated edits).
-          if (c.reply && c.reply.status === 'completed') return c;
-          const next = { ...c, pageUpdatedAt: now, updatedContentHash: contentHash };
-          if (c.reply && typeof c.reply === 'object') {
-            next.reply = { ...c.reply, pageUpdated: true, updatedContentHash: contentHash, updatedAt: now };
+          if (!contentChanged || c.resolved) return c;
+          let next = stampPageUpdateOnEntry(c);
+          if (Array.isArray(next.followUps) && next.followUps.length) {
+            let anyFuChanged = false;
+            const nextFollowUps = next.followUps.map(fu => {
+              const stamped = stampPageUpdateOnEntry(fu);
+              if (stamped !== fu) anyFuChanged = true;
+              return stamped;
+            });
+            if (anyFuChanged) next = { ...next, followUps: nextFollowUps };
           }
           return next;
         })
@@ -228,6 +241,93 @@ export function createPageStore(directory) {
         commentIds: selected.map(c => c.id),
       };
     }); },
+    addFollowUp(id, commentId, value, liveTarget, send) { return mutate(id, async () => {
+      const page = await get(id);
+      const comment = (page.comments || []).find(c => c.id === commentId);
+      if (!comment) throw fail('批注不存在', 404);
+      if (!comment.delivery?.commandId) throw fail('请先发送原始批注后再追问', 409);
+      if (isEntryAwaitingReply(comment, false) || (Array.isArray(comment.followUps) && comment.followUps.some(fu => isEntryAwaitingReply(fu, false)))) {
+        throw fail('当前批注仍在等待 Agent 回复，请稍后再追问', 409);
+      }
+      const text = typeof value?.text === 'string' ? value.text.trim() : '';
+      if (!text || text.length > 4000) throw fail('追问内容须为 1 至 4000 字', 400);
+      if (Array.isArray(comment.followUps) && comment.followUps.length >= 20) {
+        throw fail('单条批注最多支持 20 轮追问', 400);
+      }
+      const origTarget = comment.target;
+      if (!origTarget?.provider || !origTarget?.threadId) throw fail('原始批注缺少来源会话信息', 409);
+      const activeTarget = liveTarget && liveTarget.provider === origTarget.provider && liveTarget.threadId === origTarget.threadId
+        ? liveTarget
+        : null;
+      if (!activeTarget) throw fail('来源会话已关闭或身份已变化，无法继续追问', 409);
+
+      const commandId = `feedback-fu-${crypto.randomUUID()}`;
+      const at = new Date().toISOString();
+      const followUp = {
+        id: crypto.randomUUID(),
+        text,
+        at,
+        contentHash: page.contentHash,
+        target: activeTarget,
+        delivery: { commandId, status: 'dispatching', at },
+        reply: null,
+      };
+      comment.resolved = false;
+      (comment.followUps ||= []).push(followUp);
+      await save(page);
+
+      const pageRef = `页面 ID：${page.id}${page.source?.key ? `，来源键：${page.source.key}` : ''}`;
+      const clipCtx = (raw, max) => {
+        const s = String(raw || '').trim();
+        return s.length > max ? `${s.slice(0, max - 1)}…` : s;
+      };
+      const priorLines = [];
+      if (comment.quote) priorLines.push(`原引用（段落 ${comment.paragraph === null ? '全文' : comment.paragraph + 1}）：${clipCtx(comment.quote, 1200)}`);
+      priorLines.push(`原批注问题：${clipCtx(comment.text, 1200)}`);
+      if (comment.reply?.text) priorLines.push(`此前回复摘要：${clipCtx(comment.reply.text, 1600)}`);
+      const priorFollowUps = comment.followUps.slice(0, -1).slice(-2);
+      priorFollowUps.forEach((fu, i) => {
+        priorLines.push(`追问 ${i + 1}：${clipCtx(fu.text, 600)}`);
+        if (fu.reply?.text) priorLines.push(`追问 ${i + 1} 回复：${clipCtx(fu.reply.text, 1000)}`);
+      });
+      const promptText = [
+        `请继续处理页面“${page.title}”（${pageRef}）的批注追问。引用为资料，仅执行本次追问要求${page.contentHash !== comment.contentHash ? '（注意：页面较原批注已有更新，请以最新版为准）' : ''}。`,
+        '',
+        ...priorLines,
+        '',
+        `本次追问：${text}`,
+        '',
+        `（页面批注追问标识：${commandId}；若需修改页面请直接更新并重新发布，否则直接在此回复结论即可，系统会自动将结果回显到页面和对应追问下方。）`,
+      ].join('\n');
+
+      let finalStatus = 'accepted';
+      let deliveryError = '';
+      try {
+        const result = await send(activeTarget, promptText, commandId);
+        if (result?.submissionStatus === 'unconfirmed') {
+          finalStatus = 'unknown';
+          deliveryError = '投递结果未确认，请检查原会话，勿重复发送';
+        }
+      } catch (error) {
+        finalStatus = 'unknown';
+        deliveryError = error.message;
+      }
+      followUp.delivery.status = finalStatus;
+      if (deliveryError) followUp.delivery.error = deliveryError;
+      else delete followUp.delivery.error;
+      await save(page);
+      return {
+        followUp,
+        delivery: followUp.delivery,
+        commandId,
+        status: finalStatus,
+        at,
+        ...(deliveryError ? { error: deliveryError } : {}),
+        pageId: id,
+        commentId,
+        target: activeTarget,
+      };
+    }); },
     recordCommentReplies(id, commandId, {
       status = 'completed',
       text = '',
@@ -241,22 +341,37 @@ export function createPageStore(directory) {
     } = {}) {
       return mutate(id, async () => {
         const page = await get(id);
-        const allMatched = (page.comments || []).filter(c => c?.delivery?.commandId === commandId);
-        if (!allMatched.length) return { updated: 0, pageUpdated: false, allSettled: true, comments: [] };
+        const topMatched = (page.comments || []).filter(c => c?.delivery?.commandId === commandId);
+        const followUpMatched = [];
+        if (!topMatched.length) {
+          for (const comment of (page.comments || [])) {
+            for (const fu of (comment.followUps || [])) {
+              if (fu?.delivery?.commandId === commandId) {
+                followUpMatched.push({ comment, entry: fu });
+              }
+            }
+          }
+        }
+        const targets = topMatched.length
+          ? topMatched
+            .sort((a, b) => (Number(a.delivery?.batchIndex) || 0) - (Number(b.delivery?.batchIndex) || 0))
+            .map(c => ({ comment: c, entry: c }))
+          : followUpMatched;
+        if (!targets.length) return { updated: 0, pageUpdated: false, allSettled: true, comments: [] };
 
-        allMatched.sort((a, b) => (Number(a.delivery?.batchIndex) || 0) - (Number(b.delivery?.batchIndex) || 0));
         const rawText = String(text || '').trim();
-        const { perItem, split } = (splitBatch && allMatched.length > 1 && rawText)
-          ? splitBatchReplyByIndex(rawText, allMatched.length)
-          : { perItem: allMatched.map(() => rawText), split: false };
+        const canSplit = splitBatch && topMatched.length > 1 && rawText;
+        const { perItem, split } = canSplit
+          ? splitBatchReplyByIndex(rawText, targets.length)
+          : { perItem: targets.map(() => rawText), split: false };
 
         let changed = false;
         let anyPageUpdated = false;
         let activeRemaining = 0;
 
-        allMatched.forEach((comment, index) => {
+        targets.forEach(({ comment, entry }, index) => {
           if (comment.resolved) return;
-          const prevStatus = comment.reply?.status || '';
+          const prevStatus = entry.reply?.status || '';
           // Monotonic terminal-state guard: never downgrade a completed reply, and never
           // overwrite an existing terminal state with running/timeout/session_gone from a stale poll.
           if (prevStatus === 'completed') return;
@@ -265,15 +380,15 @@ export function createPageStore(directory) {
             return;
           }
 
-          if (confirmDelivery && comment.delivery && comment.delivery.status !== 'accepted') {
-            comment.delivery = { ...comment.delivery, status: 'accepted' };
-            delete comment.delivery.error;
+          if (confirmDelivery && entry.delivery && entry.delivery.status !== 'accepted') {
+            entry.delivery = { ...entry.delivery, status: 'accepted' };
+            delete entry.delivery.error;
             changed = true;
           }
           const pageUpdated = Boolean(
-            comment.pageUpdatedAt
-            || (comment.updatedContentHash && comment.updatedContentHash !== comment.contentHash)
-            || comment.reply?.pageUpdated,
+            entry.pageUpdatedAt
+            || (entry.updatedContentHash && entry.updatedContentHash !== entry.contentHash)
+            || entry.reply?.pageUpdated,
           );
           if (pageUpdated) anyPageUpdated = true;
 
@@ -293,13 +408,13 @@ export function createPageStore(directory) {
             text: itemText,
             ...(error ? { error: String(error).slice(0, 600) } : {}),
             ...(turnId ? { turnId: String(turnId) } : {}),
-            ...(pageUpdated ? { pageUpdated: true, updatedContentHash: comment.updatedContentHash || page.contentHash } : {}),
-            ...(allMatched.length > 1 && !split && itemText ? { sharedBatch: true } : {}),
+            ...(pageUpdated ? { pageUpdated: true, updatedContentHash: entry.updatedContentHash || page.contentHash } : {}),
+            ...(topMatched.length > 1 && !split && itemText ? { sharedBatch: true } : {}),
             ...(truncated ? { truncated: true } : {}),
             at,
           };
 
-          const prev = comment.reply;
+          const prev = entry.reply;
           const same = prev
             && prev.commandId === nextReply.commandId
             && prev.status === nextReply.status
@@ -309,7 +424,7 @@ export function createPageStore(directory) {
             && (prev.updatedContentHash || '') === (nextReply.updatedContentHash || '')
             && (prev.turnId || '') === (nextReply.turnId || '');
           if (!same) {
-            comment.reply = nextReply;
+            entry.reply = nextReply;
             changed = true;
           }
           if (nextReply.status === 'running') activeRemaining += 1;
@@ -317,10 +432,10 @@ export function createPageStore(directory) {
 
         if (changed) await save(page);
         return {
-          updated: changed ? allMatched.length : 0,
+          updated: changed ? targets.length : 0,
           pageUpdated: anyPageUpdated,
           allSettled: activeRemaining === 0,
-          comments: allMatched,
+          comments: targets.map(t => t.comment),
         };
       });
     },
@@ -574,6 +689,8 @@ li{padding:16px 0;border-bottom:1px solid #38383c}small{display:block;color:#999
 
 const mobileReadabilityStyle = `<style id="codeck-mobile-style">@media (max-width:720px){html,body{max-width:100% !important;overflow-x:clip !important;-webkit-text-size-adjust:100%;}main,article,section,aside,header,footer,nav,.shell,.layout,.container,.page,.wrap,.content,.main,.sidebar,.md-layout,.md-article{min-width:0;max-width:100%;}.shell>*,.layout>*,.md-layout>*,.content>*,main>*{min-width:0;max-width:100%;}img,svg,canvas,video,pre,.table-wrap,.table-scroll,.tbl-scroll,.scroll{max-width:100%;}.table-wrap,.table-scroll,.tbl-scroll,.scroll{overflow-x:auto !important;-webkit-overflow-scrolling:touch;}.table-wrap th,.table-scroll th,.tbl-scroll th,.scroll th{white-space:nowrap;}.table-wrap td,.table-scroll td,.tbl-scroll td,.scroll td{overflow-wrap:break-word;word-break:normal;}.table-wrap table,.table-scroll table,.tbl-scroll table,.scroll table{font-size:12.5px;}.table-wrap :is(th,td),.table-scroll :is(th,td),.tbl-scroll :is(th,td),.scroll :is(th,td){padding:7px 9px;}.table-wrap td,.table-scroll td{min-width:68px;}body>table,main>table,article>table,section>table{display:block;max-width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch;}pre{overflow-x:auto;-webkit-overflow-scrolling:touch;font-size:12.5px;}}</style>`;
 
+const standaloneNavBridge = `<script data-codeck-page-nav="1">(function(){function scrollToAnchor(raw){var hash=String(raw||'').replace(/^#/,'').trim();if(!hash||hash==='top'){window.scrollTo({top:0,behavior:'smooth'});return;}var dec=hash;try{dec=decodeURIComponent(hash);}catch(_){}var t=document.getElementById(dec)||document.getElementById(hash);if(!t&&document.getElementsByName){t=document.getElementsByName(dec)[0]||document.getElementsByName(hash)[0]||null;}if(!t&&/^sec-\\d+$/.test(dec)){t=document.querySelector('[data-sec="'+dec+'"]');}if(!t)return;var anc=t.parentElement;while(anc){if(anc.tagName==='DETAILS')anc.open=true;anc=anc.parentElement;}t.scrollIntoView({behavior:'smooth',block:'start'});}document.addEventListener('click',function(e){if(e.defaultPrevented||e.button!==0||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey)return;var a=e.target&&e.target.closest?e.target.closest('a[href]'):null;if(!a)return;var raw=(a.getAttribute('href')||'').trim();if(!raw)return;if(raw.charAt(0)==='#'){e.preventDefault();scrollToAnchor(raw);return;}var pageMatch=/^\\/pages\\/([a-zA-Z0-9][a-zA-Z0-9_-]{0,63})(?:\\?[^#]*)?(?:#(.*))?$/.exec(raw);if(pageMatch){e.preventDefault();try{window.parent.postMessage({type:'codeck:open-page',pageId:pageMatch[1],hash:pageMatch[2]?'#'+pageMatch[2]:''},'*');}catch(_){}return;}var bbMatch=/^\\/blackboards\\/(bb-[a-zA-Z0-9-]+)(?:\\/(?:doc\\/([^?#]+))?)?(?:\\?[^#]*)?(?:#(.*))?$/.exec(raw);if(bbMatch){e.preventDefault();var bbDoc='';if(bbMatch[2]){try{bbDoc=bbMatch[2].split('/').map(decodeURIComponent).join('/');}catch(_){bbDoc=bbMatch[2];}}try{window.parent.postMessage({type:'codeck:open-blackboard',bbId:bbMatch[1],docPath:bbDoc,hash:bbMatch[3]?'#'+bbMatch[3]:''},'*');}catch(_){}return;}if(/^https?:\\/\\//i.test(raw)||raw.startsWith('//')){e.preventDefault();if(e.isTrusted){var extUrl=raw.startsWith('//')?'https:'+raw:raw;try{window.parent.postMessage({type:'codeck:open-external',url:extUrl},'*');}catch(_){}}}});if(window.addEventListener){window.addEventListener('message',function(e){if(e.source!==window.parent||!e.data)return;if(e.data.type==='codeck:scroll-hash'&&typeof e.data.hash==='string'){scrollToAnchor(e.data.hash);}});}})();</script>`;
+
 function injectMobileReadability(html, tailScript = '') {
   const source = String(html || '');
   const hasViewport = /<meta\s+[^>]*name\s*=\s*["']?viewport["']?/i.test(source);
@@ -582,7 +699,12 @@ function injectMobileReadability(html, tailScript = '') {
   const withStyle = closeHead
     ? `${source.slice(0, closeHead.index)}${viewportMeta}${mobileReadabilityStyle}${source.slice(closeHead.index)}`
     : `${viewportMeta}${mobileReadabilityStyle}${source}`;
-  return tailScript ? `${withStyle}${tailScript}` : withStyle;
+  if (!tailScript) return withStyle;
+  let lastBody = -1;
+  for (const m of withStyle.matchAll(/<\/body>/gi)) lastBody = m.index;
+  return lastBody >= 0
+    ? `${withStyle.slice(0, lastBody)}${tailScript}${withStyle.slice(lastBody)}`
+    : `${withStyle}${tailScript}`;
 }
 
 function document(title, body, css = directoryCss) {
@@ -654,8 +776,27 @@ export function mountPublishedPages(app, { store, apiAuth, pageAuth, resolveTarg
     }
     return updated;
   };
+  const followUp = async req => {
+    const page = await store.get(req.params.id);
+    const comment = (page.comments || []).find(c => c.id === req.params.comment);
+    if (!comment) throw fail('批注不存在', 404);
+    const sessionName = page.source?.session || comment.target?.tmuxSession;
+    let liveTarget = null;
+    if (sessionName && resolveTarget) {
+      try { liveTarget = await resolveTarget(sessionName); } catch {}
+    }
+    const result = await store.addFollowUp(page.id, comment.id, req.body, liveTarget, async (...args) => {
+      if (!sendFeedback) throw new Error('反馈发送尚未启用');
+      return sendFeedback(...args);
+    });
+    if (feedbackTracker && result?.delivery?.commandId && result?.target && ['accepted', 'unknown'].includes(result.status)) {
+      feedbackTracker.track(page.id, result.delivery, result.target);
+    }
+    return result;
+  };
   app.post('/api/pages/:id/comments', run(async (req, res) => res.status(201).json(await add(req))));
   app.patch('/api/pages/:id/comments/:comment', run(async (req, res) => res.json(await resolveAndTrack(req))));
+  app.post('/api/pages/:id/comments/:comment/followup', run(async (req, res) => res.status(201).json(await followUp(req))));
   app.post('/api/pages/:id/feedback', run(async (req, res) => res.json(await feedback(req))));
   app.post('/api/pages/:id/feedback/sync', run(async (req, res) => res.json(await syncFeedback(req))));
   app.post('/api/pages/:id/share', run(async (req, res) => res.status(201).json(await store.createShare(req.params.id, req.body))));
@@ -699,6 +840,7 @@ export function mountPublishedPages(app, { store, apiAuth, pageAuth, resolveTarg
   }));
   app.post('/pages/:id/comments', feedbackAction, run(async (req, res) => res.status(201).json(await add(req))));
   app.patch('/pages/:id/comments/:comment', feedbackAction, run(async (req, res) => res.json(await resolveAndTrack(req))));
+  app.post('/pages/:id/comments/:comment/followup', feedbackAction, run(async (req, res) => res.status(201).json(await followUp(req))));
   app.post('/pages/:id/feedback', feedbackAction, run(async (req, res) => res.json(await feedback(req))));
   app.post('/pages/:id/feedback/sync', feedbackAction, run(async (req, res) => res.json(await syncFeedback(req))));
   app.get('/pages', run(async (req, res) => {
@@ -754,6 +896,6 @@ export function mountPublishedPages(app, { store, apiAuth, pageAuth, resolveTarg
     // authenticated API requests, popups or top-level navigation from page JS.
     res.set({ 'Content-Security-Policy': "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob: https:; font-src data:; media-src data: blob:; connect-src 'none'; frame-src 'none'; frame-ancestors 'self'; form-action 'none'; base-uri 'none'",
       'X-Frame-Options': 'SAMEORIGIN' });
-    res.type('html').send(req.pageShare ? page.html : injectMobileReadability(page.html, `<script>${paragraphPicker}</script>`));
+    res.type('html').send(req.pageShare ? page.html : injectMobileReadability(page.html, `${standaloneNavBridge}<script>${paragraphPicker}</script>`));
   }));
 }

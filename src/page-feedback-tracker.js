@@ -196,12 +196,18 @@ export function splitBatchReplyByIndex(replyText, count) {
   return { perItem, split: true };
 }
 
-export function isCommentAwaitingReply(comment) {
-  if (!comment || comment.resolved || !comment.delivery?.commandId) return false;
-  const dStatus = comment.delivery.status;
+export function isEntryAwaitingReply(entry, resolved = false) {
+  if (!entry || resolved || !entry.delivery?.commandId) return false;
+  const dStatus = entry.delivery.status;
   if (!['accepted', 'unknown', 'dispatching'].includes(dStatus)) return false;
-  const rStatus = comment.reply?.status;
+  const rStatus = entry.reply?.status;
   return !rStatus || rStatus === 'running';
+}
+
+export function isCommentAwaitingReply(comment) {
+  if (!comment || comment.resolved) return false;
+  if (isEntryAwaitingReply(comment, false)) return true;
+  return Array.isArray(comment.followUps) && comment.followUps.some((fu) => isEntryAwaitingReply(fu, false));
 }
 
 function targetKey(target) {
@@ -278,7 +284,7 @@ export function createPageFeedbackTracker({
     timer?.unref?.();
   }
 
-  function track(pageId, delivery, target) {
+  function track(pageId, delivery, target, { fallbackMatch = null } = {}) {
     if (stopped || !pageId || !delivery?.commandId || !target?.provider || !target?.threadId || !target?.tmuxSession) {
       return false;
     }
@@ -299,6 +305,7 @@ export function createPageFeedbackTracker({
         trackUntilMs,
         emptyTerminalPolls: 0,
         missedSessionPolls: 0,
+        ...(fallbackMatch ? { fallbackMatch } : {}),
       });
     } else {
       const existing = tracked.get(key);
@@ -579,34 +586,46 @@ export function createPageFeedbackTracker({
     const seen = new Map();
     const cutoff = now() - syncRecoveryWindowMs;
 
-    for (const c of comments) {
-      if (c.resolved || !c.delivery?.commandId || !c.target?.threadId) continue;
-      const rStatus = c.reply?.status;
+    const collectSyncEntry = (item, parentComment, isFollowUp = false) => {
+      if (!item?.delivery?.commandId) return;
+      const itemTarget = item.target || parentComment?.target;
+      if (!itemTarget?.threadId) return;
+      const rStatus = item.reply?.status;
       const retryable = !rStatus || rStatus === 'running'
         || (includeTimedOut && (rStatus === 'timeout' || rStatus === 'error' || rStatus === 'session_gone'));
-      if (!retryable) continue;
-      const deliveryAtMs = Date.parse(c.delivery.at || '') || 0;
-      if (deliveryAtMs && deliveryAtMs < cutoff) continue;
-      if (!seen.has(c.delivery.commandId)) {
-        const batchComments = comments
-          .filter((item) => item?.delivery?.commandId === c.delivery.commandId && typeof item.text === 'string' && item.text.trim())
-          .map((item) => item.text.trim());
-        seen.set(c.delivery.commandId, {
+      if (!retryable) return;
+      const deliveryAtMs = Date.parse(item.delivery.at || '') || 0;
+      if (deliveryAtMs && deliveryAtMs < cutoff) return;
+      if (!seen.has(item.delivery.commandId)) {
+        const batchComments = !isFollowUp
+          ? comments
+            .filter((c2) => c2?.delivery?.commandId === item.delivery.commandId && typeof c2.text === 'string' && c2.text.trim())
+            .map((c2) => c2.text.trim())
+          : [];
+        seen.set(item.delivery.commandId, {
           pageId,
-          commandId: c.delivery.commandId,
+          commandId: item.delivery.commandId,
           target: {
-            tmuxSession: c.target.tmuxSession,
-            provider: c.target.provider,
-            threadId: c.target.threadId,
+            tmuxSession: itemTarget.tmuxSession,
+            provider: itemTarget.provider,
+            threadId: itemTarget.threadId,
           },
           deliveryAtMs: deliveryAtMs || now(),
           trackUntilMs: now() + maxTrackMs,
           emptyTerminalPolls: 0,
           missedSessionPolls: 0,
-          fallbackMatch: !c.delivery.batchSize && page.title && batchComments.length
+          fallbackMatch: !isFollowUp && !item.delivery.batchSize && page.title && batchComments.length
             ? { pageTitle: page.title, commentTexts: batchComments }
             : null,
         });
+      }
+    };
+
+    for (const c of comments) {
+      if (c.resolved) continue;
+      collectSyncEntry(c, c, false);
+      for (const fu of (c.followUps || [])) {
+        collectSyncEntry(fu, c, true);
       }
     }
 
@@ -618,27 +637,44 @@ export function createPageFeedbackTracker({
     const fresh = await store.get(pageId);
     // Keep any still-running entries (within recovery window) actively tracked.
     let pending = 0;
-    for (const c of fresh.comments || []) {
-      if (!isCommentAwaitingReply(c)) continue;
-      const deliveryAtMs = Date.parse(c.delivery?.at || '') || 0;
-      if (deliveryAtMs && deliveryAtMs < cutoff) continue;
+    const retrackIfAwaiting = (item, parentComment) => {
+      if (!isEntryAwaitingReply(item, parentComment.resolved)) return;
+      const deliveryAtMs = Date.parse(item.delivery?.at || '') || 0;
+      if (deliveryAtMs && deliveryAtMs < cutoff) return;
       pending += 1;
-      track(pageId, c.delivery, c.target);
+      track(pageId, item.delivery, item.target || parentComment.target);
+    };
+    for (const c of fresh.comments || []) {
+      retrackIfAwaiting(c, c);
+      for (const fu of (c.followUps || [])) {
+        retrackIfAwaiting(fu, c);
+      }
     }
     return { synced: updated, pending, page: fresh };
   }
 
   async function onCommentResolved(pageId, comment) {
-    if (!pageId || !comment?.delivery?.commandId) return;
-    const commandId = comment.delivery.commandId;
-    const key = trackingKey(pageId, commandId);
-    if (!tracked.has(key)) return;
+    if (!pageId || !comment) return;
+    const commandIds = new Set();
+    if (comment.delivery?.commandId) commandIds.add(comment.delivery.commandId);
+    for (const fu of (comment.followUps || [])) {
+      if (fu?.delivery?.commandId) commandIds.add(fu.delivery.commandId);
+    }
+    const activeIds = [...commandIds].filter((cmdId) => tracked.has(trackingKey(pageId, cmdId)));
+    if (!activeIds.length) return;
     try {
       const page = await store.get(pageId);
-      const stillOpen = (page.comments || []).some((c) => c?.delivery?.commandId === commandId && !c.resolved);
-      if (!stillOpen) untrack(pageId, commandId);
+      for (const cmdId of activeIds) {
+        const stillOpen = (page.comments || []).some((c) => !c.resolved && (
+          c?.delivery?.commandId === cmdId
+          || (c?.followUps || []).some((fu) => fu?.delivery?.commandId === cmdId)
+        ));
+        if (!stillOpen) untrack(pageId, cmdId);
+      }
     } catch (err) {
-      if (err?.status === 404) untrack(pageId, commandId);
+      if (err?.status === 404) {
+        for (const cmdId of activeIds) untrack(pageId, cmdId);
+      }
     }
   }
 
@@ -651,10 +687,20 @@ export function createPageFeedbackTracker({
       let page;
       try { page = await store.get(summary.id); } catch { continue; }
       for (const c of page.comments || []) {
-        if (!isCommentAwaitingReply(c)) continue;
-        const deliveryAtMs = Date.parse(c.delivery.at || '') || 0;
-        if (deliveryAtMs && deliveryAtMs < cutoff) continue;
-        if (track(page.id, c.delivery, c.target)) recovered += 1;
+        if (c.resolved) continue;
+        if (isEntryAwaitingReply(c, false)) {
+          const deliveryAtMs = Date.parse(c.delivery.at || '') || 0;
+          if (!deliveryAtMs || deliveryAtMs >= cutoff) {
+            if (track(page.id, c.delivery, c.target)) recovered += 1;
+          }
+        }
+        for (const fu of (c.followUps || [])) {
+          if (!isEntryAwaitingReply(fu, false)) continue;
+          const deliveryAtMs = Date.parse(fu.delivery.at || '') || 0;
+          if (!deliveryAtMs || deliveryAtMs >= cutoff) {
+            if (track(page.id, fu.delivery, fu.target || c.target)) recovered += 1;
+          }
+        }
       }
     }
     return recovered;

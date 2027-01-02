@@ -342,10 +342,17 @@ mountBlackboardRoutes(app, {
   pageStore,
   listSessions: () => sessionSnapshots.get(),
   resolveTarget: async (name) => sessionTarget(await sessionSnapshots.get(), name, { allowAgy: true }),
-  sendToSession: (target, text, commandId) => sessionRpc(
-    { url: `https://127.0.0.1:${port}`, token: accessToken, ca: String(tls.cert) },
-    { type: 'sendSessionMessage', ...target, text, commandId },
-  ),
+  sendToSession: async (target, text, commandId) => {
+    const result = await sessionRpc(
+      { url: `https://127.0.0.1:${port}`, token: accessToken, ca: String(tls.cert) },
+      { type: 'sendSessionMessage', ...target, text, commandId },
+    );
+    if (result && result.submissionStatus !== 'submitted' && result.inputReceived !== true) {
+      return { ...result, submissionStatus: 'unconfirmed' };
+    }
+    return result;
+  },
+  openThread: (provider, threadId, options) => agentRegistry.openThread(provider, threadId, options),
 });
 const pageFeedbackTracker = createPageFeedbackTracker({
   store: pageStore,

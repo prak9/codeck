@@ -364,12 +364,14 @@ test('CODECK_WEB_AUTH=1: pageAuth redirects only GET HTML navigations and return
   const body = JSON.stringify({ text: 'draft note' });
   for (const [method, endpoint] of [
     ['POST', '/blackboards/demo/notes'],
+    ['POST', '/blackboards/demo/notes/sync'],
     ['DELETE', '/blackboards/demo/notes/n1'],
     ['POST', '/blackboards/demo/dispatch'],
     ['POST', '/blackboards/demo/review'],
     ['POST', '/collectors/smoke/submit'],
     ['POST', '/pages/demo/feedback'],
     ['POST', '/pages/demo/feedback/sync'],
+    ['POST', '/pages/demo/comments/c1/followup'],
   ]) {
     const res = await httpsRequest(port, endpoint, {
       method,

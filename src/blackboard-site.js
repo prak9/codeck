@@ -14,7 +14,7 @@ const safeJsonForScript = (value) => JSON.stringify(value)
 
 export function buildSiteFrameBridgeScript(currentRelPath) {
   const safePath = safeJsonForScript(String(currentRelPath || ''));
-  return `<script>(function(){
+  return `<script data-codeck-bb-bridge="1">(function(){
 var CUR=${safePath};
 function normPosix(baseDir, rel){
   var raw=String(rel||'').split('#')[0].split('?')[0].trim();
@@ -32,13 +32,55 @@ function normPosix(baseDir, rel){
   }
   return out.join('/');
 }
+function scrollToAnchor(rawHash){
+  var hash=String(rawHash||'').replace(/^#/,'').trim();
+  if(!hash||hash==='top'){window.scrollTo({top:0,behavior:'smooth'});return true;}
+  var dec=hash;try{dec=decodeURIComponent(hash);}catch(_){}
+  var t=document.getElementById(dec)||document.getElementById(hash);
+  if(!t&&document.getElementsByName){t=document.getElementsByName(dec)[0]||document.getElementsByName(hash)[0]||null;}
+  if(!t&&/^sec-\\d+$/.test(dec)){t=document.querySelector('[data-sec="'+dec+'"]');}
+  if(!t)return false;
+  var anc=t.parentElement;
+  while(anc){if(anc.tagName==='DETAILS')anc.open=true;anc=anc.parentElement;}
+  t.scrollIntoView({behavior:'smooth',block:'start'});
+  return true;
+}
 var baseDir=CUR.indexOf('/')>=0?CUR.slice(0,CUR.lastIndexOf('/')):'';
 document.addEventListener('click',function(e){
+  if(e.defaultPrevented||e.button!==0||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey)return;
   var a=e.target&&e.target.closest?e.target.closest('a[href]'):null;
   if(!a)return;
   var href=(a.getAttribute('href')||'').trim();
-  if(!href||href.startsWith('#'))return;
-  if(/^[a-zA-Z][a-zA-Z0-9+.-]*:/i.test(href)||href.startsWith('//'))return;
+  if(!href)return;
+  if(href.startsWith('#')||href.startsWith('about:srcdoc#')){
+    e.preventDefault();
+    scrollToAnchor(href.startsWith('#')?href:href.slice('about:srcdoc'.length));
+    return;
+  }
+  var pageMatch=/^\\/pages\\/([a-zA-Z0-9][a-zA-Z0-9_-]{0,63})(?:(#[^\\s]*)|(?:\\?[^#]*)?(?:#[^\\s]*)?)$/.exec(href);
+  if(pageMatch){
+    e.preventDefault();
+    var pHashIdx=href.indexOf('#');
+    try{window.parent.postMessage({type:'codeck:open-page',pageId:pageMatch[1],hash:pHashIdx>=0?href.slice(pHashIdx):''},'*');}catch(_){}
+    return;
+  }
+  var bbMatch=/^\\/blackboards\\/(bb-[a-zA-Z0-9-]+)(?:\\/(?:doc\\/([^?#]+))?)?(?:\\?[^#]*)?(?:#(.*))?$/.exec(href);
+  if(bbMatch){
+    e.preventDefault();
+    var bbDoc='';
+    if(bbMatch[2]){try{bbDoc=bbMatch[2].split('/').map(decodeURIComponent).join('/');}catch(_){bbDoc=bbMatch[2];}}
+    try{window.parent.postMessage({type:'codeck:open-blackboard',bbId:bbMatch[1],docPath:bbDoc,hash:bbMatch[3]?'#'+bbMatch[3]:''},'*');}catch(_){}
+    return;
+  }
+  if(/^https?:\\/\\//i.test(href)||href.startsWith('//')){
+    e.preventDefault();
+    if(e.isTrusted){
+      var extUrl=href.startsWith('//')?'https:'+href:href;
+      try{window.parent.postMessage({type:'codeck:open-external',url:extUrl},'*');}catch(_){}
+    }
+    return;
+  }
+  if(/^[a-zA-Z][a-zA-Z0-9+.-]*:/i.test(href))return;
   var target=normPosix(baseDir, href);
   if(!target)return;
   e.preventDefault();
@@ -47,10 +89,14 @@ document.addEventListener('click',function(e){
   try{window.parent.postMessage({type:'codeck-bb-nav',path:target,hash:hash},'*');}catch(_){}
 },true);
 window.addEventListener('message',function(e){
-  if(!e.data||e.data.type!=='codeck-bb-theme')return;
-  var r=document.documentElement;
-  if(e.data.theme==='dark')r.setAttribute('data-theme','dark');
-  else r.removeAttribute('data-theme');
+  if(e.source!==window.parent||!e.data)return;
+  if(e.data.type==='codeck-bb-theme'){
+    var r=document.documentElement;
+    if(e.data.theme==='dark')r.setAttribute('data-theme','dark');
+    else r.removeAttribute('data-theme');
+  } else if(e.data.type==='codeck-bb-scroll'&&typeof e.data.hash==='string'){
+    scrollToAnchor(e.data.hash);
+  }
 });
 })();</script>`;
 }
@@ -205,6 +251,14 @@ button, select, input, textarea { font: inherit; color: inherit; }
   display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
   padding: 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel);
 }
+.bb-nav-confirm {
+  position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); z-index: 60;
+  max-width: min(640px, calc(100vw - 24px)); display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  padding: 9px 12px; border: 1px solid var(--line); border-radius: 10px;
+  background: var(--panel); color: var(--ink); box-shadow: 0 10px 28px rgba(0,0,0,0.28); font-size: 13px;
+}
+.bb-nav-confirm span { flex: 1; min-width: 140px; overflow-wrap: anywhere; }
+.bb-reply-error { margin: 4px 0 0; font-size: 12px; color: var(--danger); }
 @media (max-width: 960px) {
   .btn.mobile-only { display: inline-flex; }
   .site-body, .site-body.drawer-open { grid-template-columns: minmax(0, 1fr); position: relative; }
@@ -291,6 +345,44 @@ let activeSection = '';
 let drawerOpen = false;
 let drawerTab = 'notes';
 let dispatchContext = null;
+let lastDispatchOutcome = null;
+let navConfirmBar = null;
+let navConfirmTimer = null;
+
+function safeRelativeDocPath(raw) {
+  const s = String(raw || '').trim().replace(/^\\/+/, '');
+  if (!s || s.includes('\\0') || s.includes('\\\\') || /^[a-zA-Z][a-zA-Z0-9+.-]*:/i.test(s)) return '';
+  const segs = s.split('/');
+  for (const seg of segs) {
+    if (!seg || seg === '.' || seg === '..') return '';
+  }
+  return segs.join('/');
+}
+function safeAnchorHash(raw) {
+  const s = String(raw || '').trim();
+  if (!s || !s.startsWith('#') || /[\\s\\r\\n\\0]/.test(s)) return '';
+  return s;
+}
+function showNavConfirmBar({ label, href, external = false }) {
+  if (!navConfirmBar) {
+    navConfirmBar = el('div', null, 'bb-nav-confirm');
+    navConfirmBar.setAttribute('role', 'status');
+    document.body.append(navConfirmBar);
+  }
+  clearTimeout(navConfirmTimer);
+  navConfirmBar.replaceChildren();
+  navConfirmBar.append(el('span', label));
+  const link = el('a', external ? '新标签打开 ↗' : '前往查看 ↗', 'btn primary');
+  link.href = href;
+  if (external) { link.target = '_blank'; link.rel = 'noopener noreferrer'; }
+  link.onclick = () => { navConfirmBar.hidden = true; };
+  const closeBtn = el('button', '关闭', 'btn');
+  closeBtn.type = 'button';
+  closeBtn.onclick = () => { navConfirmBar.hidden = true; };
+  navConfirmBar.append(link, closeBtn);
+  navConfirmBar.hidden = false;
+  navConfirmTimer = setTimeout(() => { if (navConfirmBar) navConfirmBar.hidden = true; }, 12000);
+}
 
 function initTheme() {
   let saved = null;
@@ -558,14 +650,22 @@ function docPathFromLocation() {
   return BOOT.initialDocPath || orderedFiles[0]?.path || '';
 }
 
-function bindFrameThemeSync(frame) {
+let pendingScrollHash = '';
+let lastExternalOpenAt = 0;
+
+function bindFrameThemeSync(frame, scrollHash = '') {
   frame.addEventListener('load', () => {
     const mode = document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';
     try { frame.contentWindow?.postMessage({ type: 'codeck-bb-theme', theme: mode }, '*'); } catch {}
+    const h = scrollHash || pendingScrollHash || window.location.hash || '';
+    if (h) {
+      pendingScrollHash = '';
+      try { frame.contentWindow?.postMessage({ type: 'codeck-bb-scroll', hash: h }, '*'); } catch {}
+    }
   });
 }
 
-function loadFrameSrc(nextSrc) {
+function loadFrameSrc(nextSrc, scrollHash = '') {
   const prev = els.frame;
   const fresh = document.createElement('iframe');
   fresh.id = 'bbContentFrame';
@@ -574,20 +674,22 @@ function loadFrameSrc(nextSrc) {
   fresh.setAttribute('sandbox', 'allow-scripts');
   fresh.setAttribute('referrerpolicy', 'no-referrer');
   fresh.src = nextSrc;
-  bindFrameThemeSync(fresh);
+  bindFrameThemeSync(fresh, scrollHash);
   prev.replaceWith(fresh);
   els.frame = fresh;
 }
 
-function selectDoc(relPath, { push = false, replace = false, cacheBust = '' } = {}) {
+function selectDoc(relPath, { push = false, replace = false, cacheBust = '', hash = '' } = {}) {
   if (authExpired) return;
+  const cleanHash = typeof hash === 'string' && hash.startsWith('#') ? hash : '';
   currentPath = String(relPath || '');
+  pendingScrollHash = cleanHash;
   lastWatch = null;
   if (push && currentPath) {
-    const nextUrl = '/blackboards/' + encodeURIComponent(bbId) + '/doc/' + currentPath.split('/').map(encodeURIComponent).join('/');
-    try { history.pushState({ path: currentPath }, '', nextUrl); } catch {}
+    const nextUrl = '/blackboards/' + encodeURIComponent(bbId) + '/doc/' + currentPath.split('/').map(encodeURIComponent).join('/') + cleanHash;
+    try { history.pushState({ path: currentPath, hash: cleanHash }, '', nextUrl); } catch {}
   } else if (replace && currentPath) {
-    try { history.replaceState({ path: currentPath }, '', window.location.href); } catch {}
+    try { history.replaceState({ path: currentPath, hash: cleanHash }, '', window.location.href); } catch {}
   }
   updateDocChrome();
   renderTree();
@@ -599,7 +701,7 @@ function selectDoc(relPath, { push = false, replace = false, cacheBust = '' } = 
   els.empty.hidden = true;
   const qs = new URLSearchParams({ path: currentPath, site: '1' });
   if (cacheBust) qs.set('v', String(cacheBust));
-  loadFrameSrc('/blackboards/' + encodeURIComponent(bbId) + '/content?' + qs.toString());
+  loadFrameSrc('/blackboards/' + encodeURIComponent(bbId) + '/content?' + qs.toString(), cleanHash);
   if (drawerOpen) renderDrawer();
 }
 
@@ -720,6 +822,42 @@ function renderDrawer() {
       const pre = el('pre', n.text || '');
       pre.onclick = () => pre.classList.toggle('expanded');
       card.append(head, pre);
+      if (n.dispatch) {
+        const dRow = el('div', null, 'row');
+        const dLabel = n.reply?.status === 'completed'
+          ? ('已回复 · ' + (n.dispatch.session || ''))
+          : n.reply?.status === 'error'
+            ? ('回复异常 · ' + (n.dispatch.session || ''))
+            : (n.dispatch.status === 'unknown' ? ('投递未确认 · ' + (n.dispatch.session || '')) : ('已派发 · ' + (n.dispatch.session || '')));
+        dRow.append(el('span', dLabel, 'pill' + (n.reply?.status === 'completed' ? ' ok' : '')));
+        if (!n.reply || n.reply.status !== 'completed') {
+          const syncBtn = el('button', '拉取回复', 'btn');
+          syncBtn.type = 'button';
+          syncBtn.onclick = async () => {
+            syncBtn.disabled = true; syncBtn.textContent = '拉取中…';
+            try {
+              await api('/blackboards/' + encodeURIComponent(bbId) + '/notes/sync', { method: 'POST', body: '{}' });
+              await loadTree({ keepDoc: true });
+            } catch (err) { alert(err.message || '拉取回复失败'); }
+            finally { syncBtn.disabled = false; }
+          };
+          dRow.append(syncBtn);
+        }
+        if (n.dispatch.session) {
+          const sessLink = el('a', '前往会话 ↗', 'btn');
+          sessLink.href = '/?session=' + encodeURIComponent(n.dispatch.session);
+          dRow.append(sessLink);
+        }
+        card.append(dRow);
+        if (n.reply?.text) {
+          const rPre = el('pre', n.reply.text);
+          rPre.onclick = () => rPre.classList.toggle('expanded');
+          card.append(rPre);
+        }
+        if (n.reply?.error) {
+          card.append(el('p', '执行异常：' + n.reply.error, 'bb-reply-error'));
+        }
+      }
       els.drawerBody.append(card);
     }
     return;
@@ -766,6 +904,26 @@ function renderDrawer() {
   }
 
   if (drawerTab === 'dispatch') {
+    if (lastDispatchOutcome) {
+      const banner = el('div', null, 'panel-card');
+      const isUnknown = lastDispatchOutcome.deliveryStatus === 'unknown';
+      banner.append(el('strong', isUnknown ? '投递待核实（请勿重复派发）' : '已派发到会话'));
+      banner.append(el('span', isUnknown
+        ? ('会话「' + lastDispatchOutcome.session + '」投递结果未确认（' + lastDispatchOutcome.commandId + '）' + (lastDispatchOutcome.error ? '：' + lastDispatchOutcome.error : '，请先前往会话核实'))
+        : ('已派发到「' + lastDispatchOutcome.session + '」（commandId: ' + lastDispatchOutcome.commandId + '）'), 'muted'));
+      const bRow = el('div', null, 'row');
+      if (lastDispatchOutcome.session) {
+        const openSess = el('a', '前往会话「' + lastDispatchOutcome.session + '」 ↗', 'btn primary');
+        openSess.href = '/?session=' + encodeURIComponent(lastDispatchOutcome.session);
+        bRow.append(openSess);
+      }
+      const dismissBanner = el('button', '知道了', 'btn');
+      dismissBanner.type = 'button';
+      dismissBanner.onclick = () => { lastDispatchOutcome = null; renderDrawer(); };
+      bRow.append(dismissBanner);
+      banner.append(bRow);
+      els.drawerBody.append(banner);
+    }
     const ctx = dispatchContext || { docPath: currentPath || '', noteId: '', label: currentPath || BOOT.name };
     const form = el('form', null, 'panel-card');
     form.append(el('strong', '派发到活 Agent 会话'));
@@ -788,9 +946,15 @@ function renderDrawer() {
           method: 'POST',
           body: JSON.stringify({ session: sessSel.value, docPath: ctx.docPath || '', noteId: ctx.noteId || '', instruction: instr.value.trim() }),
         });
-        status.textContent = '已派发到「' + res.session + '」（commandId: ' + res.commandId + '）';
-        btn.textContent = '已派发';
+        lastDispatchOutcome = {
+          session: res.session || sessSel.value,
+          commandId: res.commandId || '',
+          deliveryStatus: res.deliveryStatus || 'accepted',
+          error: res.error || '',
+        };
         dispatchContext = null;
+        await loadTree({ keepDoc: true }).catch(() => {});
+        renderDrawer();
       } catch (err) {
         status.textContent = err.message;
         btn.disabled = false; btn.textContent = '确认派发到会话';
@@ -819,14 +983,64 @@ function renderDrawer() {
   }
 }
 
-// Strict sandboxed iframe message listener: only accepts relative doc path navigation from our own content iframe!
+// Strict sandboxed iframe message listener: same-blackboard validated doc nav stays in-frame;
+// cross-page, cross-blackboard, and external URLs always require an explicit parent-DOM click (never auto window.open / location.href).
 window.addEventListener('message', (event) => {
   if (event.source !== els.frame.contentWindow) return;
   const msg = event.data;
-  if (!msg || msg.type !== 'codeck-bb-nav' || typeof msg.path !== 'string') return;
-  const clean = msg.path.trim().replace(/^\\/+/, '');
-  if (!clean || clean.includes('..') || clean.includes('\\0') || /^[a-zA-Z]+:/i.test(clean)) return;
-  selectDoc(clean, { push: true });
+  if (!msg || typeof msg !== 'object') return;
+  if (msg.type === 'codeck-bb-nav' && typeof msg.path === 'string') {
+    const clean = safeRelativeDocPath(msg.path);
+    if (!clean) return;
+    const nextHash = safeAnchorHash(msg.hash);
+    if (orderedFiles.length && !orderedFiles.some(f => f.path === clean)) {
+      els.liveLabel.textContent = '不支持预览：' + clean;
+      return;
+    }
+    if (clean === currentPath && nextHash) {
+      try { els.frame.contentWindow?.postMessage({ type: 'codeck-bb-scroll', hash: nextHash }, '*'); } catch {}
+      return;
+    }
+    selectDoc(clean, { push: true, hash: nextHash });
+    return;
+  }
+  if (msg.type === 'codeck:open-page' && typeof msg.pageId === 'string') {
+    const pid = msg.pageId.trim();
+    if (/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(pid)) {
+      const h = safeAnchorHash(msg.hash);
+      showNavConfirmBar({ label: '打开页面 /pages/' + pid + h, href: '/pages/' + encodeURIComponent(pid) + h });
+    }
+    return;
+  }
+  if (msg.type === 'codeck:open-blackboard' && typeof msg.bbId === 'string') {
+    const targetBb = msg.bbId.trim();
+    if (/^bb-[a-zA-Z0-9-]+$/.test(targetBb)) {
+      const h = safeAnchorHash(msg.hash);
+      const rawDoc = typeof msg.docPath === 'string' ? msg.docPath.trim() : '';
+      const doc = rawDoc ? safeRelativeDocPath(rawDoc) : '';
+      if (rawDoc && !doc) return;
+      if (targetBb === bbId && doc) {
+        if (orderedFiles.length && !orderedFiles.some(f => f.path === doc)) {
+          els.liveLabel.textContent = '不支持预览：' + doc;
+          return;
+        }
+        selectDoc(doc, { push: true, hash: h });
+      } else {
+        const targetHref = '/blackboards/' + encodeURIComponent(targetBb) + (doc ? ('/doc/' + doc.split('/').map(encodeURIComponent).join('/')) : '/') + h;
+        showNavConfirmBar({ label: '前往黑板 ' + targetBb + (doc ? ' · ' + doc : ''), href: targetHref });
+      }
+    }
+    return;
+  }
+  if (msg.type === 'codeck:open-external' && typeof msg.url === 'string') {
+    try {
+      const parsed = new URL(msg.url);
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+        const shortUrl = parsed.host + (parsed.pathname === '/' ? '' : parsed.pathname.slice(0, 48));
+        showNavConfirmBar({ label: '打开外部链接：' + shortUrl, href: parsed.href, external: true });
+      }
+    } catch {}
+  }
 });
 
 window.addEventListener('popstate', (event) => {

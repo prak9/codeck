@@ -4,6 +4,7 @@ import path from 'node:path';
 import { extractLocalImageRefs, renderMarkdownDocument } from './page-markdown.js';
 import { COUNCIL_PROVIDER_IDS, getProviderAdapter, isCouncilProvider } from './provider-registry.js';
 import { buildSiteFrameBridgeScript, renderBlackboardIndexHtml, renderBlackboardSiteHtml } from './blackboard-site.js';
+import { extractFeedbackReplyFromThread } from './page-feedback-tracker.js';
 import { execWithTimeout } from './spawn-exec.js';
 
 const defaultReportCss = await fs.readFile(new URL('./page-report.css', import.meta.url), 'utf8');
@@ -1300,7 +1301,87 @@ export function createBlackboardStore(filePath, {
     };
   }
 
-  async function buildDispatchPrompt(id, { docPath = '', noteId = '', instruction = '' } = {}) {
+  function recordNoteDispatch(id, noteId, { commandId, session, provider = null, threadId = null, status = 'accepted', error = '' } = {}) {
+    return serialized(async () => {
+      if (!VALID_BB_ID.test(id || '') || !VALID_NOTE_ID.test(noteId || '')) return null;
+      const all = await readAll();
+      const idx = all.findIndex((b) => b.id === id);
+      if (idx === -1) return null;
+      const bb = all[idx];
+      const notes = Array.isArray(bb.notes) ? bb.notes : [];
+      const nIdx = notes.findIndex((n) => n.id === noteId);
+      if (nIdx === -1) return null;
+      const at = new Date(now()).toISOString();
+      const updatedNote = {
+        ...notes[nIdx],
+        dispatch: {
+          commandId,
+          session,
+          provider,
+          threadId,
+          status,
+          ...(error ? { error: String(error).slice(0, 400) } : {}),
+          at,
+        },
+        reply: null,
+      };
+      const nextNotes = [...notes];
+      nextNotes[nIdx] = updatedNote;
+      all[idx] = { ...bb, notes: nextNotes, updatedAt: at };
+      await writeAll(all);
+      return updatedNote;
+    });
+  }
+
+  function recordNoteReply(id, noteId, { commandId, status = 'completed', text = '', error = '', turnId = null } = {}) {
+    return serialized(async () => {
+      if (!VALID_BB_ID.test(id || '') || !VALID_NOTE_ID.test(noteId || '')) return null;
+      const all = await readAll();
+      const idx = all.findIndex((b) => b.id === id);
+      if (idx === -1) return null;
+      const bb = all[idx];
+      const notes = Array.isArray(bb.notes) ? bb.notes : [];
+      const nIdx = notes.findIndex((n) => n.id === noteId && n.dispatch?.commandId === commandId);
+      if (nIdx === -1) return null;
+      const prev = notes[nIdx];
+      if (prev.reply?.status === 'completed') return { note: prev, changed: false };
+      const cleanText = String(text || '').trim().slice(0, 12_000);
+      const cleanErr = error ? String(error).slice(0, 600) : '';
+      const cleanTurnId = turnId ? String(turnId) : '';
+      const prevRep = prev.reply;
+      const unchanged = Boolean(
+        prevRep
+        && prevRep.commandId === commandId
+        && prevRep.status === status
+        && (prevRep.text || '') === cleanText
+        && (prevRep.error || '') === cleanErr
+        && (prevRep.turnId || '') === cleanTurnId,
+      );
+      if (unchanged) return { note: prev, changed: false };
+      const at = new Date(now()).toISOString();
+      const updatedNote = {
+        ...prev,
+        dispatch: prev.dispatch.status === 'unknown' && status === 'completed'
+          ? { ...prev.dispatch, status: 'accepted' }
+          : prev.dispatch,
+        reply: {
+          commandId,
+          status,
+          text: cleanText,
+          ...(cleanErr ? { error: cleanErr } : {}),
+          ...(cleanTurnId ? { turnId: cleanTurnId } : {}),
+          at,
+        },
+      };
+      const nextNotes = [...notes];
+      nextNotes[nIdx] = updatedNote;
+      all[idx] = { ...bb, notes: nextNotes, updatedAt: at };
+      await writeAll(all);
+      return { note: updatedNote, changed: true };
+    });
+  }
+
+  async function buildDispatchPrompt(id, { docPath = '', noteId = '', instruction = '', commandId = '' } = {}) {
     const bb = await get(id);
     let selectedNote = null;
     if (noteId) {
@@ -1327,6 +1408,7 @@ export function createBlackboardStore(filePath, {
     lines.push(
       '',
       '请先阅读上述黑板宪法与相关 `arch / spec / adr` 文档，逐项核实并处理；完成后把关键架构结论、契约变更或运维更新写回黑板对应栏目。',
+      ...(commandId ? [`（黑板派发标识：${commandId}）`] : []),
     );
     return {
       blackboardId: bb.id,
@@ -1455,6 +1537,8 @@ export function createBlackboardStore(filePath, {
     buildDispatchPrompt,
     addNote,
     removeNote,
+    recordNoteDispatch,
+    recordNoteReply,
     runAdversarialReview,
   };
 }
@@ -1467,6 +1551,7 @@ export function mountBlackboardRoutes(app, {
   listSessions = null,
   resolveTarget = null,
   sendToSession = null,
+  openThread = null,
 }) {
   const run = (fn) => (req, res, next) => Promise.resolve().then(() => fn(req, res)).catch((error) => {
     if (error.status >= 400 && error.status < 500) return res.status(error.status).json({ error: error.message });
@@ -1510,7 +1595,9 @@ export function mountBlackboardRoutes(app, {
   }));
 
   app.get('/api/blackboards/:id/file', ownerOnly, noCache, run(async (req, res) => {
-    res.json(await store.readFile(req.params.id, String(req.query.path || '')));
+    res.json(await store.readFile(req.params.id, String(req.query.path || ''), {
+      forSite: req.query.forSite === '1',
+    }));
   }));
 
   app.get('/api/blackboards/:id/search', ownerOnly, noCache, run(async (req, res) => {
@@ -1563,17 +1650,18 @@ export function mountBlackboardRoutes(app, {
     res.status(201).json(result);
   }));
 
-  app.post('/api/blackboards/:id/dispatch', ownerOnly, noCache, run(async (req, res) => {
+  const dispatchBlackboard = async (bbId, body) => {
     if (typeof resolveTarget !== 'function' || typeof sendToSession !== 'function') {
       throw bbError(501, '当前服务未启用会话派发通道');
     }
-    const body = req.body || {};
-    const sessionName = String(body.session || '').trim();
+    const sessionName = String(body?.session || '').trim();
     if (!sessionName) throw bbError(400, '请指定目标会话名（session）');
-    const built = await store.buildDispatchPrompt(req.params.id, {
+    const commandId = `bb-${crypto.randomUUID().slice(0, 12)}`;
+    const built = await store.buildDispatchPrompt(bbId, {
       docPath: body.docPath || '',
       noteId: body.noteId || '',
       instruction: body.instruction || '',
+      commandId,
     });
     let target;
     try {
@@ -1581,9 +1669,39 @@ export function mountBlackboardRoutes(app, {
     } catch (error) {
       throw bbError(400, error.message || `无法解析会话：${sessionName}`);
     }
-    const commandId = `bb-${crypto.randomUUID().slice(0, 12)}`;
-    const delivery = await sendToSession(target, built.prompt, commandId);
-    res.status(201).json({
+    if (built.noteId && typeof store.recordNoteDispatch === 'function') {
+      await store.recordNoteDispatch(bbId, built.noteId, {
+        commandId,
+        session: target.tmuxSession || sessionName,
+        provider: target.provider || null,
+        threadId: target.threadId || null,
+        status: 'dispatching',
+      }).catch(() => {});
+    }
+    let delivery = null;
+    let deliveryStatus = 'accepted';
+    let deliveryError = '';
+    try {
+      delivery = await sendToSession(target, built.prompt, commandId);
+      if (delivery?.submissionStatus === 'unconfirmed') {
+        deliveryStatus = 'unknown';
+        deliveryError = '投递未确认，请前往原会话核实，勿重复派发';
+      }
+    } catch (error) {
+      deliveryStatus = 'unknown';
+      deliveryError = String(error?.message || '派发通信异常，结果待核实，请勿重复派发').slice(0, 400);
+    }
+    if (built.noteId && typeof store.recordNoteDispatch === 'function') {
+      await store.recordNoteDispatch(bbId, built.noteId, {
+        commandId,
+        session: target.tmuxSession || sessionName,
+        provider: target.provider || null,
+        threadId: target.threadId || null,
+        status: deliveryStatus,
+        error: deliveryError,
+      }).catch(() => {});
+    }
+    return {
       dispatched: true,
       blackboardId: built.blackboardId,
       docPath: built.docPath,
@@ -1591,9 +1709,63 @@ export function mountBlackboardRoutes(app, {
       session: target.tmuxSession || sessionName,
       provider: target.provider || null,
       commandId,
+      deliveryStatus,
+      ...(deliveryError ? { error: deliveryError } : {}),
       delivery: delivery || null,
       promptPreview: built.prompt.slice(0, 400),
-    });
+    };
+  };
+
+  const syncBlackboardNoteReplies = async (bbId) => {
+    const bb = await store.get(bbId);
+    if (typeof openThread !== 'function') return { synced: 0, pending: 0, notes: bb.notes || [] };
+    const candidates = (bb.notes || []).filter((n) => n?.dispatch?.commandId && n.dispatch.provider && n.dispatch.threadId && n.reply?.status !== 'completed');
+    let synced = 0;
+    const threadCache = new Map();
+    for (const note of candidates) {
+      const key = `${note.dispatch.provider}:${note.dispatch.threadId}`;
+      let thread = threadCache.get(key);
+      if (thread === undefined) {
+        try {
+          const opened = await openThread(note.dispatch.provider, note.dispatch.threadId, {
+            readOnly: true,
+            turnLimit: 30,
+            waitForReady: true,
+          });
+          thread = opened?.thread || null;
+        } catch {
+          thread = null;
+        }
+        threadCache.set(key, thread);
+      }
+      if (!thread) continue;
+      const extracted = extractFeedbackReplyFromThread(thread, note.dispatch.commandId);
+      if (!extracted.found) continue;
+      if (extracted.isTerminalStatus || extracted.hasLaterTurn) {
+        const saved = await store.recordNoteReply(bbId, note.id, {
+          commandId: note.dispatch.commandId,
+          status: extracted.isErrorTurn ? 'error' : 'completed',
+          text: extracted.text,
+          error: extracted.isErrorTurn ? (extracted.errorText || 'Agent 执行出错') : '',
+          turnId: extracted.turnId,
+        });
+        if (saved?.changed) synced += 1;
+      }
+    }
+    const fresh = await store.get(bbId);
+    const pendingCount = (fresh.notes || []).filter((n) => (
+      n?.dispatch?.commandId && n.dispatch.provider && n.dispatch.threadId
+      && n.reply?.status !== 'completed' && n.reply?.status !== 'error'
+    )).length;
+    return { synced, pending: pendingCount, notes: fresh.notes || [] };
+  };
+
+  app.post('/api/blackboards/:id/notes/sync', ownerOnly, noCache, run(async (req, res) => {
+    res.json(await syncBlackboardNoteReplies(req.params.id));
+  }));
+
+  app.post('/api/blackboards/:id/dispatch', ownerOnly, noCache, run(async (req, res) => {
+    res.status(201).json(await dispatchBlackboard(req.params.id, req.body || {}));
   }));
 
   if (pageAuth) {
@@ -1641,16 +1813,26 @@ export function mountBlackboardRoutes(app, {
     }));
 
     const sendSandboxedContent = run(async (req, res) => {
-      const file = await store.readFile(req.params.id, String(req.query.path || ''), {
-        forSite: req.query.site === '1',
-      });
+      const forSite = req.query.site === '1';
       res.set({
         'Content-Security-Policy': CONTENT_SANDBOX_CSP,
         'X-Frame-Options': 'SAMEORIGIN',
         'Referrer-Policy': 'no-referrer',
         'X-Content-Type-Options': 'nosniff',
       });
-      res.type('html').send(file.html);
+      try {
+        const file = await store.readFile(req.params.id, String(req.query.path || ''), { forSite });
+        res.type('html').send(file.html);
+      } catch (err) {
+        if (forSite && err.status >= 400 && err.status < 500) {
+          const msg = String(err.message || '无法预览该文件')
+            .replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+          return res.status(err.status).type('html').send(
+            `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><style>body{margin:0;padding:36px 24px;font:14px/1.6 system-ui,sans-serif;color:#52525b;background:#fafafa}.box{max-width:520px;margin:0 auto;padding:18px 20px;background:#fff;border:1px solid #e4e4e7;border-radius:10px}strong{display:block;color:#18181b;margin-bottom:6px}</style></head><body><div class="box"><strong>该文件不支持文档站预览</strong><span>${msg}</span></div></body></html>`,
+          );
+        }
+        throw err;
+      }
     });
     app.get('/blackboards/:id/content', pageAuth, noCache, sendSandboxedContent);
     app.get('/blackboards/:id/view', pageAuth, noCache, sendSandboxedContent);
@@ -1723,37 +1905,11 @@ export function mountBlackboardRoutes(app, {
       });
       res.status(201).json(result);
     }));
+    app.post('/blackboards/:id/notes/sync', pageAuth, siteAction, noCache, run(async (req, res) => {
+      res.json(await syncBlackboardNoteReplies(req.params.id));
+    }));
     app.post('/blackboards/:id/dispatch', pageAuth, siteAction, noCache, run(async (req, res) => {
-      if (typeof resolveTarget !== 'function' || typeof sendToSession !== 'function') {
-        throw bbError(501, '当前服务未启用会话派发通道');
-      }
-      const body = req.body || {};
-      const sessionName = String(body.session || '').trim();
-      if (!sessionName) throw bbError(400, '请指定目标会话名（session）');
-      const built = await store.buildDispatchPrompt(req.params.id, {
-        docPath: body.docPath || '',
-        noteId: body.noteId || '',
-        instruction: body.instruction || '',
-      });
-      let target;
-      try {
-        target = await resolveTarget(sessionName);
-      } catch (error) {
-        throw bbError(400, error.message || `无法解析会话：${sessionName}`);
-      }
-      const commandId = `bb-${crypto.randomUUID().slice(0, 12)}`;
-      const delivery = await sendToSession(target, built.prompt, commandId);
-      res.status(201).json({
-        dispatched: true,
-        blackboardId: built.blackboardId,
-        docPath: built.docPath,
-        noteId: built.noteId,
-        session: target.tmuxSession || sessionName,
-        provider: target.provider || null,
-        commandId,
-        delivery: delivery || null,
-        promptPreview: built.prompt.slice(0, 400),
-      });
+      res.status(201).json(await dispatchBlackboard(req.params.id, req.body || {}));
     }));
   }
 }

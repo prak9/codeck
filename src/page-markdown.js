@@ -164,17 +164,37 @@ export function renderMarkdownDocument({
     return defaultLinkOpen(tokens, idx, options, env, self);
   };
 
+  const usedSlugs = new Map();
+  const slugifyHeading = (rawText) => {
+    const base = String(rawText || '')
+      .toLowerCase()
+      .replace(/[`*_~[\]()]/gu, '')
+      .replace(/[^\p{L}\p{N}\s_-]+/gu, '')
+      .trim()
+      .replace(/[\s_]+/gu, '-')
+      .replace(/-+/gu, '-')
+      .replace(/^-|-$/gu, '');
+    const key = base || `sec-${headings.length + 1}`;
+    const prev = usedSlugs.get(key) || 0;
+    usedSlugs.set(key, prev + 1);
+    return prev === 0 ? key : `${key}-${prev}`;
+  };
+
   const defaultHeadingOpen = md.renderer.rules.heading_open
     || ((tokens, idx, options, _env, self) => self.renderToken(tokens, idx, options));
   md.renderer.rules.heading_open = (tokens, idx, options, env, self) => {
     const token = tokens[idx];
-    if (token.tag === 'h2') {
+    if (/^h[1-6]$/.test(token.tag)) {
       const inline = tokens[idx + 1];
       const text = inline?.type === 'inline' ? inline.content.trim() : '';
       if (text) {
-        const id = `sec-${headings.length + 1}`;
-        token.attrSet('id', id);
-        headings.push({ id, text });
+        const slug = slugifyHeading(text);
+        token.attrSet('id', slug);
+        if (token.tag === 'h2') {
+          const secId = `sec-${headings.length + 1}`;
+          token.attrSet('data-sec', secId);
+          headings.push({ id: slug, secId, text });
+        }
       }
     }
     return defaultHeadingOpen(tokens, idx, options, env, self);
@@ -190,5 +210,5 @@ export function renderMarkdownDocument({
   const colophon = `<footer class="colophon"><span>生成方式：Codeck Markdown → Agent-HTML</span><span>${revision ? `版本 ${escape(revision)} · ` : ''}${escape(stamp)}</span></footer>`;
 
   const cspMeta = csp ? `<meta http-equiv="Content-Security-Policy" content="${escape(csp)}">` : '';
-  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">${cspMeta}<title>${escape(title)}</title><script>(function(){try{if(window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches)document.documentElement.setAttribute('data-theme','dark');}catch(_){}})();</script><style>${reportCss}</style></head><body><main><div class="report-toolbar"><button id="copyMarkdown" class="btn btn-sm" type="button" aria-label="复制 Markdown 原文">复制 Markdown</button><button id="themeToggle" class="btn btn-sm" type="button" aria-label="切换明暗主题">明/暗</button></div><div class="md-layout">${toc}<article class="md-article">${body}${colophon}</article></div></main><script type="text/plain" id="markdownSource">${safeMarkdownPayload}</script><script>(function(){var b=document.getElementById('themeToggle');if(b){b.addEventListener('click',function(){var r=document.documentElement;var dark=r.getAttribute('data-theme')==='dark';if(dark)r.removeAttribute('data-theme');else r.setAttribute('data-theme','dark');});}var c=document.getElementById('copyMarkdown');var s=document.getElementById('markdownSource');if(c&&s){c.addEventListener('click',function(){var text=s.textContent||'';if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(text).then(function(){c.textContent='已复制';setTimeout(function(){c.textContent='复制 Markdown';},1600);}).catch(function(){c.textContent='复制失败';});}});}document.addEventListener('click',function(e){if(e.defaultPrevented||e.button!==0||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey)return;var a=e.target&&e.target.closest?e.target.closest('a[href^="#"]'):null;if(!a)return;var hash=(a.getAttribute('href')||'').slice(1);e.preventDefault();if(!hash||hash==='top'){window.scrollTo({top:0,behavior:'smooth'});return;}var dec=hash;try{dec=decodeURIComponent(hash);}catch(_){}var t=document.getElementById(dec)||document.getElementById(hash);if(t)t.scrollIntoView({behavior:'smooth',block:'start'});});})();</script></body></html>`;
+  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">${cspMeta}<title>${escape(title)}</title><script>(function(){try{if(window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches)document.documentElement.setAttribute('data-theme','dark');}catch(_){}})();</script><style>${reportCss}</style></head><body><main><div class="report-toolbar"><button id="copyMarkdown" class="btn btn-sm" type="button" aria-label="复制 Markdown 原文">复制 Markdown</button><button id="themeToggle" class="btn btn-sm" type="button" aria-label="切换明暗主题">明/暗</button></div><div class="md-layout">${toc}<article class="md-article">${body}${colophon}</article></div></main><script type="text/plain" id="markdownSource">${safeMarkdownPayload}</script><script>(function(){var b=document.getElementById('themeToggle');if(b){b.addEventListener('click',function(){var r=document.documentElement;var dark=r.getAttribute('data-theme')==='dark';if(dark)r.removeAttribute('data-theme');else r.setAttribute('data-theme','dark');});}var c=document.getElementById('copyMarkdown');var s=document.getElementById('markdownSource');if(c&&s){c.addEventListener('click',function(){var text=s.textContent||'';if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(text).then(function(){c.textContent='已复制';setTimeout(function(){c.textContent='复制 Markdown';},1600);}).catch(function(){c.textContent='复制失败';});}});}function findAnchor(raw){var dec=raw;try{dec=decodeURIComponent(raw);}catch(_){}var t=document.getElementById(dec)||document.getElementById(raw);if(!t&&document.getElementsByName){t=document.getElementsByName(dec)[0]||document.getElementsByName(raw)[0]||null;}if(!t&&/^sec-\\d+$/.test(dec)){t=document.querySelector('[data-sec="'+dec+'"]');}return t;}document.addEventListener('click',function(e){if(e.defaultPrevented||e.button!==0||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey)return;var a=e.target&&e.target.closest?e.target.closest('a[href^="#"]'):null;if(!a)return;var hash=(a.getAttribute('href')||'').slice(1);e.preventDefault();if(!hash||hash==='top'){window.scrollTo({top:0,behavior:'smooth'});return;}var t=findAnchor(hash);if(t){var anc=t.parentElement;while(anc){if(anc.tagName==='DETAILS')anc.open=true;anc=anc.parentElement;}t.scrollIntoView({behavior:'smooth',block:'start'});}});})();</script></body></html>`;
 }

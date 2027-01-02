@@ -239,8 +239,8 @@ test('Docs UI mounts read-only Project Blackboard under Drive cleanly', async ()
   assert.match(remoteHtml, /id="driveButton"[^>]*hidden[^>]*>[\s\S]*?Drive/);
   assert.match(indexHtml, /id="drivePreviewToggle"[^>]*aria-controls="stationDrivePreview"/);
   assert.match(remoteHtml, /id="drivePreviewToggle"[^>]*aria-controls="stationDrivePreview"/);
-  assert.match(indexHtml, /workstation\.css\?v=53/);
-  assert.match(remoteHtml, /workstation\.css\?v=53/);
+  assert.match(indexHtml, /workstation\.css\?v=54/);
+  assert.match(remoteHtml, /workstation\.css\?v=54/);
 });
 
 test('Project Blackboard fair quota prevents a huge docs directory from starving sibling journal/plan directories', async (t) => {
@@ -690,7 +690,7 @@ test('Docs Site bridge injection preserves docs containing literal </body> and $
   // Verify the iframe bridge normPosix handles percent-encoded Chinese/spaces and blocks traversal/encoded slashes.
   const { buildSiteFrameBridgeScript } = await import('../src/blackboard-site.js');
   const scriptHtml = buildSiteFrameBridgeScript('docs/说明.md');
-  const match = scriptHtml.match(/function normPosix\(baseDir, rel\)\{[\s\S]*?\n\}(?=\nvar baseDir=)/);
+  const match = scriptHtml.match(/function normPosix\(baseDir, rel\)\{[\s\S]*?\n\}(?=\nfunction scrollToAnchor)/);
   assert.ok(match, 'normPosix helper must exist in site bridge script');
   const normPosix = new Function(`return (${match[0]});`)();
   assert.equal(normPosix('docs', './%E6%9E%B6%E6%9E%84.md#sec'), 'docs/架构.md');
@@ -699,7 +699,7 @@ test('Docs Site bridge injection preserves docs containing literal </body> and $
   assert.equal(normPosix('docs', 'sub%2Ffile.md'), '');
   assert.equal(normPosix('docs', 'sub%5Cfile.md'), '');
   assert.equal(normPosix('docs/100%25', 'child.md'), 'docs/100%25/child.md');
-  const scriptBody = scriptHtml.replace(/^<script>|<\/script>$/g, '');
+  const scriptBody = scriptHtml.replace(/^<script[^>]*>|<\/script>$/g, '');
   assert.doesNotThrow(() => new Function(scriptBody), 'generated bridge script must be syntactically valid JS');
 });
 
@@ -773,4 +773,229 @@ test('Blackboard enforces srcdoc meta CSP, escapes non-Markdown HTML/fences, and
   assert.match(scriptMatch[1], /history\.replaceState\(\{ path: currentPath \}/);
   assert.match(scriptMatch[1], /event\.state\?\.path \|\| docPathFromLocation\(\)/);
   assert.match(scriptMatch[1], /prev\.replaceWith\(fresh\)/);
+});
+
+test('Blackboard bridge intercepts /pages, /blackboards, external URLs, cross-doc #hash, forSite=1 API, friendly unsupported-ext HTML, and note reply sync', async (t) => {
+  const vm = await import('node:vm');
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'codeck-bb-bridge-sync-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const repo = path.join(root, 'repo');
+  await fs.mkdir(path.join(repo, 'docs'), { recursive: true });
+  await fs.mkdir(path.join(repo, 'src'), { recursive: true });
+  await fs.writeFile(path.join(repo, 'AGENTS.md'), '# 宪法\n\n参见 [Telegram 配置](docs/telegram.md#绑定工作台-bot)\n');
+  await fs.writeFile(path.join(repo, 'docs', 'telegram.md'), '# Telegram\n\n## 绑定工作台 Bot\n\n步骤说明。\n');
+  await fs.writeFile(path.join(repo, 'src', 'app.js'), 'export const x = 1;\n');
+
+  // 1. VM test buildSiteFrameBridgeScript link routing + codeck-bb-scroll
+  const { buildSiteFrameBridgeScript } = await import('../src/blackboard-site.js');
+  const bridgeHtml = buildSiteFrameBridgeScript('docs/guide.md');
+  const bridgeBody = bridgeHtml.replace(/^<script[^>]*>|<\/script>$/g, '');
+  let clickFn = null;
+  let msgFn = null;
+  const posted = [];
+  const scrolled = [];
+  const targetAnchor = { id: '绑定工作台-bot', parentElement: null, scrollIntoView: () => scrolled.push('绑定工作台-bot') };
+  const targetSec = { dataset: { sec: 'sec-2' }, parentElement: null, scrollIntoView: () => scrolled.push('sec-2') };
+  const parentWin = { postMessage: (msg, origin) => posted.push({ msg, origin }) };
+  vm.runInNewContext(bridgeBody, {
+    document: {
+      documentElement: { setAttribute() {}, removeAttribute() {} },
+      addEventListener: (ev, fn) => { if (ev === 'click') clickFn = fn; },
+      getElementById: (id) => (id === '绑定工作台-bot' ? targetAnchor : null),
+      getElementsByName: () => [],
+      querySelector: (sel) => (sel === '[data-sec="sec-2"]' ? targetSec : null),
+    },
+    window: {
+      parent: parentWin,
+      scrollTo() {},
+      addEventListener: (ev, fn) => { if (ev === 'message') msgFn = fn; },
+    },
+  });
+
+  const fireClick = (href, { isTrusted = true } = {}) => {
+    let prevented = false;
+    clickFn({
+      defaultPrevented: false,
+      button: 0,
+      isTrusted,
+      preventDefault: () => { prevented = true; },
+      target: { closest: () => ({ getAttribute: () => href }) },
+    });
+    return prevented;
+  };
+
+  assert.equal(fireClick('/pages/report-1#sec-3'), true);
+  assert.equal(fireClick('/blackboards/bb-other/doc/docs/spec.md#api'), true);
+  assert.equal(fireClick('https://example.com/docs', { isTrusted: true }), true);
+  assert.equal(fireClick('https://evil.test/synthetic', { isTrusted: false }), true);
+  assert.equal(fireClick('./telegram.md#绑定工作台-bot'), true);
+  assert.deepEqual(JSON.parse(JSON.stringify(posted)), [
+    { msg: { type: 'codeck:open-page', pageId: 'report-1', hash: '#sec-3' }, origin: '*' },
+    { msg: { type: 'codeck:open-blackboard', bbId: 'bb-other', docPath: 'docs/spec.md', hash: '#api' }, origin: '*' },
+    { msg: { type: 'codeck:open-external', url: 'https://example.com/docs' }, origin: '*' },
+    { msg: { type: 'codeck-bb-nav', path: 'docs/telegram.md', hash: '#绑定工作台-bot' }, origin: '*' },
+  ]);
+
+  // Incoming codeck-bb-scroll scrolls both Unicode heading slug and data-sec fallback
+  msgFn({ source: parentWin, data: { type: 'codeck-bb-scroll', hash: '#绑定工作台-bot' } });
+  msgFn({ source: parentWin, data: { type: 'codeck-bb-scroll', hash: '#sec-2' } });
+  assert.deepEqual(scrolled, ['绑定工作台-bot', 'sec-2']);
+
+  // 2. HTTP integration: forSite=1 API, friendly HTML for .js on site=1, dispatch unconfirmed + commandId, and notes/sync
+  const store = createBlackboardStore(path.join(root, 'blackboards.json'));
+  const bb = await store.create({ name: 'BridgeRepo', rootPath: repo });
+  const note = await store.addNote(bb.id, { docPath: 'docs/telegram.md', text: '请核实 bot 绑定流程' });
+
+  let lastDispatchedPrompt = '';
+  let lastCommandId = '';
+  let sendMode = 'unconfirmed';
+  const app = express();
+  app.use(express.json());
+  mountBlackboardRoutes(app, {
+    store,
+    ownerOnly(req, _res, next) { req.auth = { owner: true }; next(); },
+    pageAuth(req, _res, next) { req.auth = { owner: true }; next(); },
+    listSessions: async () => [{ name: 'worker-1', cwd: repo, agent: { kind: 'codex', id: 'th-bb-1' } }],
+    resolveTarget: async (session) => ({ tmuxSession: session, provider: 'codex', threadId: 'th-bb-1' }),
+    sendToSession: async (_target, text, commandId) => {
+      lastDispatchedPrompt = text;
+      lastCommandId = commandId;
+      return {
+        submissionStatus: sendMode === 'unconfirmed' ? 'unconfirmed' : 'submitted',
+      };
+    },
+    openThread: async () => ({
+      thread: {
+        turns: [{
+          id: 'turn-bb-1',
+          status: 'completed',
+          items: [
+            { type: 'userMessage', content: [{ type: 'text', text: lastDispatchedPrompt }] },
+            { type: 'agentMessage', phase: 'final_answer', text: '已核实：Bot 绑定流程需要先执行 `/bind` 再确认。' },
+          ],
+        }],
+      },
+    }),
+  });
+
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise((resolve) => server.once('listening', resolve));
+  t.after(() => new Promise((resolve) => { server.closeAllConnections?.(); server.close(resolve); }));
+  const base = `http://127.0.0.1:${server.address().port}`;
+
+  // 2a. API /file?forSite=1 embeds bridge script and renders Unicode heading slug
+  const fileRes = await fetch(`${base}/api/blackboards/${bb.id}/file?path=docs/telegram.md&forSite=1`);
+  assert.equal(fileRes.status, 200);
+  const fileData = await fileRes.json();
+  assert.match(fileData.html, /data-codeck-bb-bridge="1"/);
+  assert.match(fileData.html, /id="绑定工作台-bot"/);
+
+  // 2b. site=1 content route returns friendly HTML card instead of raw 400 JSON for unsupported .js files
+  const jsRes = await fetch(`${base}/blackboards/${bb.id}/content?path=src/app.js&site=1`);
+  assert.equal(jsRes.status, 400);
+  assert.match(jsRes.headers.get('content-type') || '', /text\/html/);
+  const jsBody = await jsRes.text();
+  assert.match(jsBody, /该文件不支持文档站预览/);
+
+  // 2c. Dispatch embeds commandId, propagates deliveryStatus='unknown' on unconfirmed, and persists note.dispatch
+  const dispRes = await fetch(`${base}/api/blackboards/${bb.id}/dispatch`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ session: 'worker-1', docPath: 'docs/telegram.md', noteId: note.id }),
+  });
+  assert.equal(dispRes.status, 201);
+  const dispData = await dispRes.json();
+  assert.equal(dispData.deliveryStatus, 'unknown');
+  assert.ok(lastCommandId && lastDispatchedPrompt.includes(lastCommandId));
+
+  // 2d. POST /api/blackboards/:id/notes/sync captures Agent reply back onto the sidecar note
+  const syncRes = await fetch(`${base}/api/blackboards/${bb.id}/notes/sync`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({}),
+  });
+  assert.equal(syncRes.status, 200);
+  const syncData = await syncRes.json();
+  assert.equal(syncData.synced, 1);
+  assert.equal(syncData.pending, 0);
+  const syncedNote = syncData.notes.find((n) => n.id === note.id);
+  assert.match(syncedNote.reply.text, /已核实：Bot 绑定流程/);
+  assert.equal(syncedNote.dispatch.status, 'accepted');
+
+  // 2e. Throwing during sendToSession persists status='unknown' on the note, and error-turn sync is idempotent (synced=0 on repeat)
+  const errNote = await store.addNote(bb.id, { docPath: 'docs/telegram.md', text: '测试异常与幂等同步' });
+  sendMode = 'throw';
+  // Temporarily override sendToSession behavior via sendMode
+  const prevSend = lastCommandId;
+  // Verify standalone site & Outbox never call window.open/location.href directly from iframe postMessage
+  const siteSrc = await fs.readFile(path.resolve('src/blackboard-site.js'), 'utf8');
+  assert.match(siteSrc, /function showNavConfirmBar/);
+  assert.match(siteSrc, /function safeRelativeDocPath/);
+  assert.doesNotMatch(siteSrc, /codeck:open-external[\s\S]{0,400}window\.open/);
+  assert.ok(prevSend);
+});
+
+test('Blackboard dispatch throw persists unknown status and error-turn reply sync is idempotent', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'codeck-bb-err-sync-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const repo = path.join(root, 'repo');
+  await fs.mkdir(path.join(repo, 'docs'), { recursive: true });
+  await fs.writeFile(path.join(repo, 'docs', 'a.md'), '# A\n');
+  const store = createBlackboardStore(path.join(root, 'blackboards.json'));
+  const bb = await store.create({ name: 'ErrSync', rootPath: repo });
+  const note = await store.addNote(bb.id, { docPath: 'docs/a.md', text: '检查异常' });
+
+  let dispatchedPrompt = '';
+  const app = express();
+  app.use(express.json());
+  mountBlackboardRoutes(app, {
+    store,
+    ownerOnly(req, _res, next) { req.auth = { owner: true }; next(); },
+    pageAuth(req, _res, next) { req.auth = { owner: true }; next(); },
+    resolveTarget: async (session) => ({ tmuxSession: session, provider: 'codex', threadId: 'th-err-1' }),
+    sendToSession: async (_target, text) => {
+      dispatchedPrompt = text;
+      throw new Error('socket timeout after send');
+    },
+    openThread: async () => ({
+      thread: {
+        turns: [{
+          id: 'turn-err-1',
+          status: 'failed',
+          error: { message: 'tool crashed' },
+          items: [
+            { type: 'userMessage', content: [{ type: 'text', text: dispatchedPrompt }] },
+            { type: 'agentError', text: '执行失败：权限受限' },
+          ],
+        }],
+      },
+    }),
+  });
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise((resolve) => server.once('listening', resolve));
+  t.after(() => new Promise((resolve) => { server.closeAllConnections?.(); server.close(resolve); }));
+  const base = `http://127.0.0.1:${server.address().port}`;
+
+  const dispRes = await fetch(`${base}/api/blackboards/${bb.id}/dispatch`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ session: 'worker-err', docPath: 'docs/a.md', noteId: note.id }),
+  });
+  assert.equal(dispRes.status, 201);
+  const dispData = await dispRes.json();
+  assert.equal(dispData.deliveryStatus, 'unknown');
+  const afterThrow = await store.get(bb.id);
+  assert.equal(afterThrow.notes[0].dispatch.status, 'unknown');
+
+  const sync1 = await (await fetch(`${base}/api/blackboards/${bb.id}/notes/sync`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })).json();
+  assert.equal(sync1.synced, 1);
+  assert.equal(sync1.pending, 0);
+  assert.equal(sync1.notes[0].reply.status, 'error');
+  assert.match(sync1.notes[0].reply.error, /权限受限/);
+
+  // Second sync of unchanged error turn must be idempotent (synced=0, no updatedAt churn)
+  const beforeUpdatedAt = (await store.get(bb.id)).updatedAt;
+  const sync2 = await (await fetch(`${base}/api/blackboards/${bb.id}/notes/sync`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })).json();
+  assert.equal(sync2.synced, 0);
+  assert.equal((await store.get(bb.id)).updatedAt, beforeUpdatedAt);
 });

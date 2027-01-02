@@ -980,7 +980,9 @@ export function createWorkstationInbox({
         text: messageText,
         commandId,
       });
-      deliveryStatus = res?.submissionStatus === 'submitted' ? 'submitted' : 'sent';
+      deliveryStatus = res?.submissionStatus === 'submitted' || res?.inputReceived === true
+        ? 'submitted'
+        : (res?.submissionStatus === 'unconfirmed' ? 'unknown' : 'sent');
     }
 
     if (typeof clearCheckpoint === 'function') {

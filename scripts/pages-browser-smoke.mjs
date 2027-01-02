@@ -76,7 +76,7 @@ try {
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
     const prior = feedbackSends.length;
     await page.getByRole('button', { name: '发送待处理批注', exact: true }).click();
-    await page.getByText('已尝试发送到来源会话，请查看 Agent 回复。', { exact: true }).waitFor();
+    await page.getByText('已发送到来源会话，结果将自动返回到页面和批注下方…', { exact: true }).waitFor();
     assert.equal(feedbackSends.length, prior + 1);
     assert.match(feedbackSends.at(-1)[1], /请补充版本更新证据/);
     await page.reload(); await page.getByRole('button', { name: '批注', exact: true }).click();
