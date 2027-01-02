@@ -309,21 +309,29 @@ export function createSessionLeadRunner({
     if (!record || !Array.isArray(record.rounds) || record.rounds.length === 0) return null;
     const hasCritic = Boolean(record.providers?.critic?.requested);
     const lastRound = record.rounds.at(-1);
+    const lastCriticRan = Boolean(
+      lastRound?.critic && (lastRound.critic.invoked === true || lastRound.critic.realizedProvider || lastRound.critic.error),
+    );
     const meta = resolveOutcomeMeta(record);
     const failedChecks = (lastRound?.critic?.checklistResults || [])
       .filter((c) => c.status === 'FAIL')
       .map((c) => `${c.item}（${c.note || '未通过'}）`)
       .slice(0, 3);
-    const reviewLine = hasCritic
+    const reviewLine = lastCriticRan
       ? `- 异构审稿人裁决：${lastRound?.critic?.verdict || '未进入审稿'}${lastRound?.critic?.summary ? `（${sanitizePlainSummary(lastRound.critic.summary, 240)}）` : ''}`
       : (!lastRound?.critic
-        ? '- 确定性门禁：未进入（沙盒执行未完成）'
+        ? `- ${hasCritic ? '异构审稿人裁决：未进入审稿' : '确定性门禁：未进入（沙盒执行未完成）'}`
         : (lastRound.critic.verdict === 'REJECT'
           ? `- 确定性门禁：否决（${sanitizePlainSummary(lastRound.critic.summary, 240)}）`
-          : (record.outcome === 'SURVIVES'
-            ? '- 确定性门禁：通过（已关闭外部 Critic）'
-            : '- 确定性门禁：已关闭外部 Critic，按沙盒验证结论直判')));
-    const roundDesc = hasCritic ? `共 ${record.rounds.length} 轮互审` : `共 ${record.rounds.length} 轮执行`;
+          : (record.criticMode === 'on_survive'
+            ? `- 按需异构审稿（on_survive）：免调外部 Critic（${sanitizePlainSummary(lastRound.critic.summary, 180)}）`
+            : (record.outcome === 'SURVIVES'
+              ? '- 确定性门禁：通过（已关闭外部 Critic）'
+              : '- 确定性门禁：已关闭外部 Critic，按沙盒验证结论直判'))));
+    const anyCriticRan = record.rounds.some((r) => Boolean(
+      r?.critic && (r.critic.invoked === true || r.critic.realizedProvider || r.critic.error),
+    ));
+    const roundDesc = anyCriticRan ? `共 ${record.rounds.length} 轮互审` : `共 ${record.rounds.length} 轮执行`;
     const lines = [
       `【团队实验交卷 · ${record.leadPlan?.topic || record.title}】`,
       `- 沙盒研究员结论：${sanitizePlainSummary(lastRound?.worker?.parsed?.summary || lastRound?.worker?.error || '—', 320)}`,
@@ -354,6 +362,9 @@ export function createSessionLeadRunner({
       const hasCritic = Boolean(record.providers?.critic?.requested);
       const meta = resolveOutcomeMeta(record);
       const lastRound = Array.isArray(record.rounds) ? record.rounds.at(-1) : null;
+      const lastCriticRan = Boolean(
+        lastRound?.critic && (lastRound.critic.invoked === true || lastRound.critic.realizedProvider || lastRound.critic.error),
+      );
       const cleanHeadline = sanitizePlainSummary(
         record.leadPlan?.executiveSummary || record.summary || record.leadPlan?.executiveBrief || '',
         180,
@@ -366,11 +377,11 @@ export function createSessionLeadRunner({
 
       const decisionNeeded = sanitizePlainSummary(record.leadPlan?.decisionNeeded || '', 300);
       const needsUser = decisionNeeded || (record.escalation?.escalated ? cleanHeadline : '');
-      const verified = hasCritic && lastRound?.critic?.summary
+      const verified = lastCriticRan && lastRound?.critic?.summary
         ? `冷启动审稿 ${lastRound.critic.verdict}：${sanitizePlainSummary(lastRound.critic.summary, 220)}`
-        : (!hasCritic && lastRound?.critic?.verdict === 'REJECT' && lastRound.critic.summary
+        : (!lastCriticRan && lastRound?.critic?.verdict === 'REJECT' && lastRound.critic.summary
           ? `确定性门禁否决：${sanitizePlainSummary(lastRound.critic.summary, 220)}`
-          : (!hasCritic && lastRound?.critic?.verdict === 'SKIPPED' && record.outcome === 'SURVIVES' && lastRound?.worker?.parsed?.summary
+          : (!lastCriticRan && lastRound?.critic?.verdict === 'SKIPPED' && record.outcome === 'SURVIVES' && lastRound?.worker?.parsed?.summary
             ? `确定性门禁通过：${sanitizePlainSummary(lastRound.worker.parsed.summary, 220)}`
             : ''));
       const next = sanitizePlainSummary(

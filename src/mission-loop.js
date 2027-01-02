@@ -13,6 +13,7 @@ const MAX_TIMEOUT_MS = 2_400_000;
 const MAX_REVIEW_ROUNDS = 4;
 
 export const ESCALATION_POLICIES = Object.freeze(['major_only', 'always_page', 'always_inbox']);
+export const CRITIC_MODES = Object.freeze(['always', 'on_survive', 'off']);
 export const MAJOR_OUTCOMES = Object.freeze([
   'SURVIVES',
   'MAJOR_DISCONFIRMATION',
@@ -471,17 +472,20 @@ export function renderMissionMarkdown(record) {
   const hasCritic = Boolean(record.providers?.critic?.requested);
   const meta = resolveOutcomeMeta(record);
   const lastRound = record.rounds.at(-1);
+  const lastCriticRan = Boolean(
+    lastRound?.critic && (lastRound.critic.invoked === true || lastRound.critic.realizedProvider || lastRound.critic.error),
+  );
   const topicText = record.leadPlan?.topic && record.leadPlan.topic !== record.title ? record.leadPlan.topic : '';
   const headline = record.summary || record.leadPlan?.executiveSummary || '已完成本轮研判。';
   const decisionNeeded = String(record.leadPlan?.decisionNeeded || '').trim();
   const criticText = lastRound?.critic
-    ? (!hasCritic
+    ? (!lastCriticRan
       ? (lastRound.critic.verdict === 'REJECT'
         ? `确定性门禁否决 · ${sanitizePlainSummary(lastRound.critic.summary, 80)}`
-        : '已关闭（确定性守门直判）')
-      : (lastRound.critic.verdict === 'SKIPPED'
-        ? '已关闭（确定性守门直判）'
-        : `${lastRound.critic.verdict}${lastRound.critic.summary ? ` · ${sanitizePlainSummary(lastRound.critic.summary, 80)}` : ''}`))
+        : (record.criticMode === 'on_survive'
+          ? '按需跳过（on_survive）'
+          : '已关闭（确定性守门直判）'))
+      : `${lastRound.critic.verdict}${lastRound.critic.summary ? ` · ${sanitizePlainSummary(lastRound.critic.summary, 80)}` : ''}`)
     : (hasCritic ? '未进入审稿' : '已关闭');
   const roundsCell = hasCritic
     ? `${record.rounds.length} / ${record.maxReviewRounds + 1} 轮`
@@ -534,12 +538,11 @@ export function renderMissionMarkdown(record) {
         }
       }
       if (round.critic) {
-        if (!hasCritic) {
+        const roundCriticRan = Boolean(round.critic.invoked === true || round.critic.realizedProvider || round.critic.error);
+        if (!roundCriticRan) {
           lines.push(round.critic.verdict === 'REJECT'
             ? `- **确定性门禁**：**REJECT** — ${round.critic.summary || '确定性证据守门硬否决'}`
             : `- **审稿门禁**：${round.critic.summary || '已关闭外部 Critic，按确定性守门与沙盒验证直判'}`);
-        } else if (round.critic.verdict === 'SKIPPED') {
-          lines.push(`- **审稿门禁**：${round.critic.summary || '已关闭外部 Critic，按确定性守门与沙盒验证直判'}`);
         } else {
           lines.push(`- **冷启动审稿人（\`${round.critic.realizedProvider || round.critic.requestedProvider || 'off'}\`）**：**${round.critic.verdict}**${round.critic.summary ? ` — ${round.critic.summary}` : ''}`);
         }
@@ -660,6 +663,13 @@ export function createMissionLoop({
       needsHeader = true;
     }
     const lastRound = record.rounds.at(-1);
+    const lastCriticRan = Boolean(
+      lastRound?.critic && (lastRound.critic.invoked === true || lastRound.critic.realizedProvider || lastRound.critic.error),
+    );
+    const criticCol = record.providers.critic.realized
+      || (record.criticMode === 'on_survive' && lastRound?.critic && !lastCriticRan
+        ? 'on_survive:skipped'
+        : (record.providers.critic.requested || 'off'));
     const line = [
       cleanTsvCell(record.createdAt, 40),
       cleanTsvCell(record.id, 64),
@@ -670,7 +680,7 @@ export function createMissionLoop({
       String(record.rounds.length),
       cleanTsvCell(record.providers.lead.realized || record.providers.lead.requested, 24),
       cleanTsvCell(record.providers.worker.realized || record.providers.worker.requested, 24),
-      cleanTsvCell(record.providers.critic.realized || record.providers.critic.requested || 'off', 24),
+      cleanTsvCell(criticCol, 24),
       record.escalation?.escalated ? 'true' : 'false',
       cleanTsvCell(record.page?.url || '', 200),
       cleanTsvCell(record.inbox?.id || '', 64),
@@ -738,6 +748,7 @@ export function createMissionLoop({
     leadProvider = '',
     workerProvider = '',
     criticProvider = '',
+    criticMode = '',
     skipCritic = undefined,
     leadModel = '',
     workerModel = '',
@@ -787,17 +798,44 @@ export function createMissionLoop({
     const effectiveCriticTimeout = clampTimeout(criticTimeoutMs, boundedTimeout);
 
     const normalizedCritic = typeof criticProvider === 'string' ? criticProvider.trim() : criticProvider;
-    const hasExplicitCritic = normalizedCritic !== '' && normalizedCritic !== undefined;
-    const effectiveSkipCritic = skipCritic != null
-      ? Boolean(skipCritic)
-      : (hasExplicitCritic ? false : Boolean(botMission.skipCritic));
+    const isOnSurviveToken = (val) => typeof val === 'string' && val.trim().toLowerCase() === 'on_survive';
     const isDisabledCriticToken = (val) => val === false || val === null
       || (typeof val === 'string' && ['none', 'off', 'false', 'disabled'].includes(val.trim().toLowerCase()));
-    const explicitEnableCritic = skipCritic != null && !skipCritic;
+    const callerMode = String(criticMode || '').trim().toLowerCase();
+    if (callerMode && !CRITIC_MODES.includes(callerMode)) {
+      throw missionError(400, `不支持的 Critic 模式：${callerMode}（支持 always | on_survive | off）`);
+    }
+    const botMode = String(botMission.criticMode || '').trim().toLowerCase();
+    if (botMode && !CRITIC_MODES.includes(botMode)) {
+      throw missionError(400, `Bot 配置了不支持的 Critic 模式：${botMode}（支持 always | on_survive | off）`);
+    }
     const inheritedCritic = botMission.criticProvider ?? '';
+    const hasExplicitCritic = normalizedCritic !== '' && normalizedCritic !== undefined && !isOnSurviveToken(normalizedCritic);
+    const botDisabled = Boolean(botMission.skipCritic) || botMode === 'off' || isDisabledCriticToken(inheritedCritic);
+    const botOnSurvive = !botDisabled && (botMode === 'on_survive' || isOnSurviveToken(inheritedCritic));
+
+    let effectiveSkipCritic;
+    let desiredCriticMode;
+    if (skipCritic === true || callerMode === 'off' || isDisabledCriticToken(normalizedCritic)) {
+      effectiveSkipCritic = true;
+      desiredCriticMode = 'off';
+    } else if (callerMode) {
+      effectiveSkipCritic = false;
+      desiredCriticMode = callerMode;
+    } else if (isOnSurviveToken(normalizedCritic)) {
+      effectiveSkipCritic = false;
+      desiredCriticMode = 'on_survive';
+    } else if (hasExplicitCritic || skipCritic === false) {
+      effectiveSkipCritic = false;
+      desiredCriticMode = botOnSurvive ? 'on_survive' : 'always';
+    } else {
+      effectiveSkipCritic = botDisabled;
+      desiredCriticMode = botDisabled ? 'off' : (botOnSurvive ? 'on_survive' : 'always');
+    }
+
     const resolvedCriticInput = hasExplicitCritic
       ? normalizedCritic
-      : (explicitEnableCritic && isDisabledCriticToken(inheritedCritic) ? '' : inheritedCritic);
+      : ((isDisabledCriticToken(inheritedCritic) || isOnSurviveToken(inheritedCritic)) ? '' : inheritedCritic);
     const providers = await resolveRoleProviders({
       leadProvider: leadProvider || botMission.leadProvider || '',
       workerProvider: workerProvider || botMission.workerProvider || '',
@@ -805,6 +843,7 @@ export function createMissionLoop({
       skipCritic: effectiveSkipCritic,
       allowHomogeneousCritic,
     });
+    const effectiveCriticMode = !providers.critic ? 'off' : desiredCriticMode;
 
     const botLeadOwner = String(
       botMission.leadProvider || (providers.available.includes('codex') ? 'codex' : providers.available[0] || 'codex'),
@@ -812,7 +851,8 @@ export function createMissionLoop({
     const botWorkerOwner = String(botMission.workerProvider || botLeadOwner).trim();
     const botCriticOwner = (isDisabledCriticToken(botMission.criticProvider) || botMission.skipCritic === true)
       ? ''
-      : (String(botMission.criticProvider || '').trim() || providers.pickDefaultCritic(botLeadOwner, botWorkerOwner));
+      : ((isOnSurviveToken(botMission.criticProvider) ? '' : String(botMission.criticProvider || '').trim())
+        || providers.pickDefaultCritic(botLeadOwner, botWorkerOwner));
 
     const inheritBotModel = (explicitModel, effectiveProvider, botOwnerProvider, botModel) => {
       const cleanExplicit = String(explicitModel || '').trim();
@@ -841,6 +881,7 @@ export function createMissionLoop({
       durationMs: 0,
       dryRun: Boolean(dryRun),
       escalationPolicy: effectivePolicy,
+      criticMode: effectiveCriticMode,
       maxReviewRounds: boundedRounds,
       providers: {
         lead: { requested: providers.lead, realized: null, model: null },
@@ -896,7 +937,9 @@ export function createMissionLoop({
 
     if (dryRun) {
       record.outcome = sensorResult.forceOutcome || 'DRY_RUN';
-      const criticDesc = providers.critic ? `${providers.critic}（异构）` : '已关闭';
+      const criticDesc = !providers.critic
+        ? '已关闭'
+        : (effectiveCriticMode === 'on_survive' ? `${providers.critic}（按需异构 · on_survive）` : `${providers.critic}（异构）`);
       record.summary = `Dry-Run 预检完成：Lead=${providers.lead} / Worker=${providers.worker} / Critic=${criticDesc}；策略=${effectivePolicy}；${record.sensor.summary || '无传感器阻塞'}`;
       record.escalation = { publishPage: false, pushInbox: false, escalated: false, reason: 'Dry-Run 不写入外部状态或 Inbox' };
       record.durationMs = Math.max(0, now() - startedMs);
@@ -1118,6 +1161,7 @@ export function createMissionLoop({
       let rawEvidence = '';
       let evidenceMarkdown = '';
       let hardVetoReason = '';
+      let evidenceCollectorError = '';
       if (typeof evidenceCollector === 'function') {
         try {
           const collected = await evidenceCollector({
@@ -1147,7 +1191,8 @@ export function createMissionLoop({
           }
         } catch (error) {
           rawEvidence = `[EVIDENCE_COLLECTOR_ERROR] ${error.message}`;
-          hardVetoReason = `客观证据校验器执行异常：${error.message}`;
+          evidenceCollectorError = `客观证据校验器执行异常：${error.message}`;
+          hardVetoReason = evidenceCollectorError;
         }
       }
 
@@ -1183,17 +1228,29 @@ export function createMissionLoop({
         };
       };
 
-      // Stage 3: Cold-Start Heterogeneous Critic (skipped cleanly when Critic is disabled)
-      if (!providers.critic) {
+      // Stage 3: Cold-Start Heterogeneous Critic (skipped when Critic is off, or on non-escalating round-1 outcomes in on_survive mode)
+      const preliminary = resolveWorkerOutcome();
+      const onSurviveSkip = Boolean(
+        providers.critic
+        && effectiveCriticMode === 'on_survive'
+        && !priorCritic
+        && !evidenceCollectorError
+        && preliminary.outcome !== 'MAJOR_DISCONFIRMATION'
+        && (hardVetoReason || preliminary.outcome !== 'SURVIVES'),
+      );
+      if (!providers.critic || onSurviveSkip) {
         const criticEntry = {
-          requestedProvider: null,
+          requestedProvider: onSurviveSkip ? providers.critic : null,
           realizedProvider: null,
+          invoked: false,
           model: null,
           verdict: hardVetoReason ? 'REJECT' : 'SKIPPED',
           confidence: null,
           summary: hardVetoReason
             ? `确定性守门硬否决：${hardVetoReason}`
-            : '已关闭 Critic 审稿，按确定性证据守门与沙盒验证结论裁决',
+            : (onSurviveSkip
+              ? `按需审稿模式（on_survive）：当前结论为 ${preliminary.outcome}，免调外部 Critic 零额外消耗`
+              : '已关闭 Critic 审稿，按确定性证据守门与沙盒验证结论裁决'),
           checklistResults: [],
           fatalFlaws: [],
           findings: hardVetoReason ? [`[HARD_VETO] ${hardVetoReason}`] : [],
@@ -1207,9 +1264,8 @@ export function createMissionLoop({
           record.outcome = 'DIES';
           record.summary = criticEntry.summary;
         } else {
-          const decided = resolveWorkerOutcome();
-          record.outcome = decided.outcome;
-          record.summary = decided.summary;
+          record.outcome = preliminary.outcome;
+          record.summary = preliminary.summary;
         }
         break;
       }
@@ -1231,6 +1287,7 @@ export function createMissionLoop({
       const criticEntry = {
         requestedProvider: providers.critic,
         realizedProvider: null,
+        invoked: true,
         model: null,
         verdict: 'ESCALATE',
         confidence: null,
@@ -1394,9 +1451,12 @@ export function createMissionLoop({
         const topicSuffix = record.leadPlan?.topic && record.leadPlan.topic !== record.title
           ? ` · ${record.leadPlan.topic}`
           : '';
-        const gateLine = hasCritic && lastRound?.critic?.summary
+        const lastCriticRan = Boolean(
+          lastRound?.critic && (lastRound.critic.invoked === true || lastRound.critic.realizedProvider || lastRound.critic.error),
+        );
+        const gateLine = lastCriticRan && lastRound?.critic?.summary
           ? `- **异构审稿**：${lastRound.critic.verdict} — ${summarizeForInbox(lastRound.critic.summary, 240)}`
-          : (!hasCritic && lastRound?.critic?.verdict === 'REJECT' && lastRound.critic.summary
+          : (!lastCriticRan && lastRound?.critic?.verdict === 'REJECT' && lastRound.critic.summary
             ? `- **确定性门禁**：${summarizeForInbox(lastRound.critic.summary, 240)}`
             : '');
         const inboxSummary = [
@@ -1616,6 +1676,7 @@ export function mountMissionLoopRoutes(app, {
         leadProvider: body.leadProvider,
         workerProvider: body.workerProvider,
         criticProvider: body.criticProvider,
+        criticMode: body.criticMode,
         skipCritic: body.skipCritic != null ? Boolean(body.skipCritic) : undefined,
         allowHomogeneousCritic: Boolean(body.allowHomogeneousCritic),
         maxReviewRounds: body.maxReviewRounds,

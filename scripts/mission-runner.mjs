@@ -39,7 +39,8 @@ const USAGE = `用法：node scripts/mission-runner.mjs --pack <NAME|PATH> [opti
   --cwd PATH                 覆盖工作目录
   --lead PROVIDER            覆盖主管引擎（codex|claude|agy|qodercli）
   --worker PROVIDER          覆盖沙盒执行引擎
-  --critic PROVIDER          覆盖冷启动异构审稿引擎（传 none 可关闭 Critic）
+  --critic PROVIDER          覆盖冷启动异构审稿引擎（传 none 关闭，传 on_survive 仅在 SURVIVES/反证升级时审稿）
+  --critic-mode MODE         覆盖审稿触发模式：always | on_survive | off
   --no-critic                关闭外部 Critic，仅用确定性证据守门与沙盒验证直判
   --lead-model MODEL         覆盖主管模型名
   --worker-model MODEL       覆盖沙盒执行模型名
@@ -116,6 +117,7 @@ function parseArgs(argv) {
     else if (arg === '--lead') opts.overrides.leadProvider = nextFlagValue(i++, arg);
     else if (arg === '--worker') opts.overrides.workerProvider = nextFlagValue(i++, arg);
     else if (arg === '--critic') opts.overrides.criticProvider = nextFlagValue(i++, arg);
+    else if (arg === '--critic-mode') opts.overrides.criticMode = nextFlagValue(i++, arg);
     else if (arg === '--no-critic') opts.overrides.skipCritic = true;
     else if (arg === '--lead-model') opts.overrides.leadModel = nextFlagValue(i++, arg);
     else if (arg === '--worker-model') opts.overrides.workerModel = nextFlagValue(i++, arg);
@@ -378,7 +380,10 @@ async function main() {
       console.log(JSON.stringify(record, null, 2));
     } else {
       console.log(`[mission:${loaded.id}] ${record.id} | outcome=${record.outcome} | escalated=${record.escalation?.escalated ? 'YES' : 'no'} | rounds=${record.rounds.length}`);
-      console.log(`  providers : Lead=${record.providers.lead.requested} / Worker=${record.providers.worker.requested} / Critic=${record.providers.critic.requested || 'off'}`);
+      const criticTag = record.providers.critic.requested
+        ? `${record.providers.critic.requested}${record.criticMode === 'on_survive' ? '(on_survive)' : ''}`
+        : 'off';
+      console.log(`  providers : Lead=${record.providers.lead.requested} / Worker=${record.providers.worker.requested} / Critic=${criticTag}`);
       if (record.trustMode) {
         console.log(`  trust/mise: mode=${record.trustMode.effectiveMode}(e${record.trustMode.epoch})${record.mise ? ` · mise=${record.mise.contentHash}${record.mise.unchangedSkip ? ' (unchanged-skip)' : ''}` : ''}`);
       }

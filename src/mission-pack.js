@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { getProviderAdapter } from './provider-registry.js';
-import { createMissionLoop } from './mission-loop.js';
+import { CRITIC_MODES, createMissionLoop } from './mission-loop.js';
 import {
   DEFAULT_UNCHANGED_SILENCE_MAX_HOURS,
   buildPackMiseSnapshot,
@@ -75,21 +75,55 @@ function normalizeTextField(value) {
 }
 
 const DISABLED_CRITIC_TOKENS = new Set(['none', 'off', 'false', 'disabled']);
+function parseStrictCriticMode(value, label = 'criticMode') {
+  if (value === undefined || value === null) return '';
+  const clean = String(value).trim().toLowerCase();
+  if (!clean) return '';
+  if (!CRITIC_MODES.includes(clean)) {
+    throw new Error(`非法 ${label}：${value}（仅支持 ${CRITIC_MODES.join(' | ')}）`);
+  }
+  return clean;
+}
+
 function isDisabledCriticSpec(spec) {
   if (spec === false || spec === null) return true;
   if (typeof spec === 'string' && DISABLED_CRITIC_TOKENS.has(spec.trim().toLowerCase())) return true;
-  if (spec && typeof spec === 'object' && (spec.enabled === false || isDisabledCriticSpec(spec.provider))) return true;
+  if (spec && typeof spec === 'object') {
+    const modeStr = String(spec.mode || '').trim().toLowerCase();
+    if (spec.enabled === false || modeStr === 'off' || isDisabledCriticSpec(spec.provider)) return true;
+  }
   return false;
 }
 
+function isOnSurviveCriticSpec(spec, explicitMode = '', providerSpec = '') {
+  if (String(explicitMode || '').trim().toLowerCase() === 'on_survive') return true;
+  if (typeof spec === 'string' && spec.trim().toLowerCase() === 'on_survive') return true;
+  if (typeof providerSpec === 'string' && providerSpec.trim().toLowerCase() === 'on_survive') return true;
+  if (spec && typeof spec === 'object') {
+    if (String(spec.mode || '').trim().toLowerCase() === 'on_survive') return true;
+    if (String(spec.provider || '').trim().toLowerCase() === 'on_survive') return true;
+  }
+  return false;
+}
+
+function cleanCriticFallbackProvider(provider) {
+  const s = String(provider || '').trim();
+  return s.toLowerCase() === 'on_survive' ? '' : s;
+}
+
 function normalizeRoleSpec(spec, fallbackProvider = '', fallbackModel = '', { allowDisable = false } = {}) {
+  const safeFallback = allowDisable ? cleanCriticFallbackProvider(fallbackProvider) : String(fallbackProvider || '').trim();
   if (allowDisable && (spec === false || spec === null)) return { provider: 'none', model: '' };
+  if (allowDisable && typeof spec === 'string' && spec.trim().toLowerCase() === 'on_survive') {
+    return { provider: safeFallback, model: fallbackModel };
+  }
   if (typeof spec === 'string') {
-    return { provider: spec.trim() || fallbackProvider, model: fallbackModel };
+    return { provider: spec.trim() || safeFallback, model: fallbackModel };
   }
   const obj = spec && typeof spec === 'object' ? spec : {};
+  const objProvider = allowDisable ? cleanCriticFallbackProvider(obj.provider) : String(obj.provider || '').trim();
   return {
-    provider: String(obj.provider || fallbackProvider || '').trim(),
+    provider: objProvider || safeFallback,
     model: String(obj.model || fallbackModel || '').trim(),
   };
 }
@@ -190,16 +224,30 @@ export async function loadMissionPack(packRef, { dataDir } = {}) {
   const id = sanitizeSlug(raw.id || path.basename(packDir), 'mission');
   const lead = normalizeRoleSpec(raw.lead, raw.leadProvider || 'agy', raw.leadModel || '');
   const worker = normalizeRoleSpec(raw.worker, raw.workerProvider || lead.provider, raw.workerModel || '');
-  const skipCritic = Boolean(raw.skipCritic) || isDisabledCriticSpec(raw.critic) || isDisabledCriticSpec(raw.criticProvider);
+  const parsedRawCriticMode = parseStrictCriticMode(raw.criticMode, 'mission.json criticMode');
+  const parsedRawSpecMode = (raw.critic && typeof raw.critic === 'object')
+    ? parseStrictCriticMode(raw.critic.mode, 'mission.json critic.mode')
+    : '';
+  const skipCritic = Boolean(raw.skipCritic)
+    || isDisabledCriticSpec(raw.critic)
+    || isDisabledCriticSpec(raw.criticProvider)
+    || parsedRawCriticMode === 'off'
+    || parsedRawSpecMode === 'off';
+  const criticOnSurvive = !skipCritic && (
+    parsedRawCriticMode === 'on_survive'
+    || (!parsedRawCriticMode && isOnSurviveCriticSpec(raw.critic, parsedRawSpecMode, raw.criticProvider))
+  );
+  const criticMode = skipCritic ? 'off' : (criticOnSurvive ? 'on_survive' : 'always');
+  const cleanRawCriticProvider = cleanCriticFallbackProvider(raw.criticProvider);
   const criticExplicit = Boolean(
-    (typeof raw.critic === 'string' && raw.critic.trim())
-    || (raw.critic && typeof raw.critic === 'object' && String(raw.critic.provider || '').trim())
-    || String(raw.criticProvider || '').trim(),
+    (typeof raw.critic === 'string' && raw.critic.trim() && raw.critic.trim().toLowerCase() !== 'on_survive')
+    || (raw.critic && typeof raw.critic === 'object' && cleanCriticFallbackProvider(raw.critic.provider))
+    || cleanRawCriticProvider,
   );
   const defaultCritic = worker.provider === 'codex' ? 'agy' : 'codex';
   const critic = skipCritic
     ? { provider: 'none', model: '' }
-    : normalizeRoleSpec(raw.critic, raw.criticProvider || defaultCritic, raw.criticModel || '', { allowDisable: true });
+    : normalizeRoleSpec(raw.critic, cleanRawCriticProvider || defaultCritic, raw.criticModel || '', { allowDisable: true });
 
   const soulPath = resolvePackFile(packDir, raw.soulFile || 'SOUL.md');
   let soulMarkdown = '';
@@ -237,6 +285,7 @@ export async function loadMissionPack(packRef, { dataDir } = {}) {
     lead,
     worker,
     critic,
+    criticMode,
     skipCritic,
     criticExplicit,
     allowHomogeneousCritic: Boolean(raw.allowHomogeneousCritic),
@@ -436,28 +485,56 @@ export function resolveEffectivePackSettings(loaded, { mode = '', adapterOptions
   const modeWorker = modeCfg?.worker !== undefined || modeCfg?.workerProvider
     ? normalizeRoleSpec(modeCfg.worker, modeCfg.workerProvider || '', modeCfg.workerModel || '')
     : null;
-  const modeHasCritic = modeCfg?.critic !== undefined || modeCfg?.criticProvider !== undefined || modeCfg?.skipCritic !== undefined;
-  const modeCriticDisabled = Boolean(modeCfg?.skipCritic) || isDisabledCriticSpec(modeCfg?.critic) || isDisabledCriticSpec(modeCfg?.criticProvider);
+  const modeHasCritic = modeCfg?.critic !== undefined || modeCfg?.criticProvider !== undefined || modeCfg?.skipCritic !== undefined || modeCfg?.criticMode !== undefined;
+  const parsedModeCriticMode = parseStrictCriticMode(modeCfg?.criticMode, `modes.${cleanMode}.criticMode`);
+  const parsedModeSpecMode = (modeCfg?.critic && typeof modeCfg.critic === 'object')
+    ? parseStrictCriticMode(modeCfg.critic.mode, `modes.${cleanMode}.critic.mode`)
+    : '';
+  const modeCriticDisabled = Boolean(modeCfg?.skipCritic)
+    || isDisabledCriticSpec(modeCfg?.critic)
+    || isDisabledCriticSpec(modeCfg?.criticProvider)
+    || parsedModeCriticMode === 'off'
+    || parsedModeSpecMode === 'off';
+  const modeExplicitMode = parsedModeCriticMode
+    || parsedModeSpecMode
+    || (isOnSurviveCriticSpec(modeCfg?.critic, '', modeCfg?.criticProvider) ? 'on_survive' : '');
   const modeCritic = modeHasCritic && !modeCriticDisabled
     ? normalizeRoleSpec(modeCfg.critic, modeCfg.criticProvider || '', modeCfg.criticModel || '', { allowDisable: true })
     : null;
 
-  const overrideHasCritic = overrides.criticProvider !== undefined || overrides.skipCritic !== undefined;
-  const overrideCriticDisabled = Boolean(overrides.skipCritic) || isDisabledCriticSpec(overrides.criticProvider);
+  const parsedOverrideCriticMode = parseStrictCriticMode(overrides.criticMode, '--critic-mode');
+  const overrideHasCritic = overrides.criticProvider !== undefined || overrides.skipCritic !== undefined || overrides.criticMode !== undefined;
+  const overrideCriticDisabled = Boolean(overrides.skipCritic)
+    || isDisabledCriticSpec(overrides.criticProvider)
+    || parsedOverrideCriticMode === 'off';
+  const overrideExplicitMode = parsedOverrideCriticMode
+    || (isOnSurviveCriticSpec(overrides.criticProvider) ? 'on_survive' : '');
 
   const leadProvider = String(overrides.leadProvider || modeLead?.provider || cfg.lead.provider || 'agy').trim();
   const workerProvider = String(overrides.workerProvider || modeWorker?.provider || cfg.worker.provider || leadProvider).trim();
   const defaultCritic = workerProvider === 'codex' ? 'agy' : 'codex';
 
+  const modeResolvedCriticMode = !modeHasCritic
+    ? (cfg.criticMode || (cfg.skipCritic ? 'off' : 'always'))
+    : (modeCriticDisabled
+      ? 'off'
+      : (modeExplicitMode || (cfg.criticMode === 'on_survive' ? 'on_survive' : 'always')));
+
   const skipCritic = overrideHasCritic
     ? overrideCriticDisabled
-    : (modeHasCritic ? modeCriticDisabled : Boolean(cfg.skipCritic));
+    : (modeResolvedCriticMode === 'off');
+
+  const criticMode = skipCritic
+    ? 'off'
+    : (overrideHasCritic
+      ? (overrideExplicitMode || (modeResolvedCriticMode === 'on_survive' ? 'on_survive' : 'always'))
+      : modeResolvedCriticMode);
 
   let criticProvider;
   if (skipCritic) {
     criticProvider = 'none';
-  } else if (overrides.criticProvider) {
-    criticProvider = String(overrides.criticProvider).trim();
+  } else if (cleanCriticFallbackProvider(overrides.criticProvider)) {
+    criticProvider = cleanCriticFallbackProvider(overrides.criticProvider);
   } else if (modeCritic?.provider) {
     criticProvider = modeCritic.provider;
   } else if (cfg.criticExplicit && cfg.critic.provider && !isDisabledCriticSpec(cfg.critic.provider)) {
@@ -518,6 +595,7 @@ export function resolveEffectivePackSettings(loaded, { mode = '', adapterOptions
     leadProvider,
     workerProvider,
     criticProvider,
+    criticMode,
     skipCritic,
     leadModel,
     workerModel,
@@ -622,6 +700,7 @@ export async function runMissionPack({
         id: `mission-${loaded.id}-manual-skip`,
         packId: loaded.id,
         mode: effective.mode || null,
+        criticMode: effective.criticMode,
         outcome: 'SKIPPED',
         summary: schedGate.reason,
         rounds: [],
@@ -781,6 +860,7 @@ export async function runMissionPack({
       leadProvider: effective.leadProvider,
       workerProvider: effective.workerProvider,
       criticProvider: effective.criticProvider,
+      criticMode: effective.criticMode,
       skipCritic: effective.skipCritic,
       leadModel: effective.leadModel,
       workerModel: effective.workerModel,

@@ -217,7 +217,21 @@ export function collectCandidateTurnPairs(sessionSnapshots = [], {
   return chosen.map((p, idx) => ({ ...p, id: `T${idx + 1}` }));
 }
 
-export function buildSemanticReflectPrompt(candidatePairs = [], { bots = [] } = {}) {
+function extractExistingSoulRules(content, maxChars = 460) {
+  const raw = String(content || '').replace(/```/gu, "'''").trim();
+  if (!raw) return '';
+  const evoMatch = raw.match(/##\s*(?:进化规则|Evolution Rules)[^\n]*\n([\s\S]*)$/iu);
+  if (evoMatch && evoMatch[1].trim()) {
+    const evoLines = evoMatch[1].trim().split('\n').map((l) => l.trim()).filter(Boolean);
+    const tailRules = evoLines.slice(-12).join('\n');
+    if (tailRules.length >= maxChars) return tailRules.slice(-maxChars).trim();
+    const head = clip(raw.slice(0, Math.max(0, evoMatch.index)), Math.max(80, maxChars - tailRules.length - 16));
+    return head ? `${head}\n[已沉淀进化规则]\n${tailRules}` : tailRules;
+  }
+  return raw.length <= maxChars ? raw : `${raw.slice(0, maxChars - 1).trim()}…`;
+}
+
+export function buildSemanticReflectPrompt(candidatePairs = [], { bots = [], existingRulesExcerpt = '' } = {}) {
   const botList = (Array.isArray(bots) ? bots : []).map((b) => ({
     id: b.id,
     name: b.name,
@@ -232,21 +246,24 @@ export function buildSemanticReflectPrompt(candidatePairs = [], { bots = [] } = 
     ...(p.prevAssistantSummary ? { prevAssistantSummary: p.prevAssistantSummary } : {}),
     ...(p.previousFailed ? { previousFailed: true } : {}),
   }));
+  const safeExcerpt = String(existingRulesExcerpt || '').replace(/```/gu, "'''").trim();
+  const existingBlock = safeExcerpt ? `\`\`\`text\n${safeExcerpt}\n\`\`\`` : '';
   return [
     '你是 Codeck 夜间跨会话语义复盘（reflect）审阅器。你的职责是从今日新增的用户交互片段中，严格筛选出真正值得长期沉淀的规则、纠偏、工作流标准或系统性缺陷，并过滤所有一次性噪音。',
     '',
-    '## 严格筛选门槛（宁缺毋滥）',
-    '1. **保留（keep=true）** 仅限：若不沉淀，未来 Agent 仍会反复犯错、违反老板明确偏好、或漏掉系统性测试/边界约束的**长期可复用教训**。',
-    '2. **直接跳过（keep=false, route="skip"）**：一次性需求/功能点、一次性实验指令、一次性取消某工具、纯原理/数值追问、例行 review/状态询问/临时调试反馈（如“好像还是不行”）、系统自动模板或交接摘要。',
-    '3. **结构化约束优先（Structural-First）**：凡属于代码行为缺陷、UI 布局/样式回归、导出格式错误、脚本写边界保护等可用单测/lint/校验脚本固化的教训，一律将 `route` 标为 `"structural"`，不要塞进 `memory/taste.md`。',
+    '## 严格筛选门槛（宁缺毋滥，单次最多保留 3 条高信号项）',
+    '1. **保留（keep=true）** 仅限：若不沉淀，未来 Agent 仍会反复犯错、违反老板明确偏好、或漏掉系统性测试/边界约束的**长期可复用教训**（宁可输出 0–3 条高信号，绝不凑数）。',
+    '2. **直接跳过（keep=false, route="skip"）**：一次性需求/功能点、一次性实验指令、一次性取消某工具、纯原理/数值追问、例行 review/状态询问/临时调试反馈（如“好像还是不行”）、系统自动模板、交接摘要，以及**下方“已有规则/记忆摘要”中已覆盖的内容**。',
+    '3. **结构化约束优先（Structural-First）**：先问“能否写成自动化单测 / lint / 校验脚本 / 状态守卫”——凡能程序化防呆的工程缺陷或回归，一律将 `route` 标为 `"structural"`，绝不塞进 `memory/taste.md` 凑文字墙。',
     '4. **精准路由**：',
     '   - `bot_soul`：命中具体工作台 Bot 的职责/汇报/派工规则（优先匹配下方已注册 Bot 列表）；',
     '   - `structural`：应沉淀为自动化测试、lint 或代码守卫的工程缺陷/不变量；',
     '   - `skill`：应更新某个具体 `SKILL.md` 的方法论或流程步骤；',
-    '   - `memory`：跨会话通用的个人偏好或长期研究准则。',
+    '   - `memory`：跨会话通用的个人偏好或长期研究准则（仅在无法结构化防呆时使用）。',
     '5. **提炼成可执行中文规则**：每条 `keep=true` 必须将口语原话提炼为 1 句清晰、无歧义、可直接写入 SOUL.md 或测试清单的中文可执行规则（`distilled_rule`，<=160字），严禁原样粘贴凌乱对话。',
     '',
     `## 已注册工作台 Bot\n${JSON.stringify(botList)}`,
+    ...(existingBlock ? ['', '## 已有规则/记忆摘要（已覆盖条目直接跳过，禁止重复提案）', existingBlock] : []),
     '',
     `## 今日新增待审片段（共 ${payload.length} 条）\n${JSON.stringify(payload, null, 2)}`,
     '',
@@ -467,8 +484,8 @@ export function extractSessionSignals(sessionSnapshots = [], {
 function mapSemanticItemsToProposals(parsedItems = [], candidatePairs = [], {
   bots = [],
   date = '',
-  maxProposals = 8,
-  maxGenericProposals = 5,
+  maxProposals = 3,
+  maxGenericProposals = 2,
   rejectedFingerprints = null,
 } = {}) {
   const pairById = new Map(candidatePairs.map((p) => [p.id, p]));
@@ -958,7 +975,30 @@ export function createNightlyReviewStore({
           };
         } else {
           try {
-            const prompt = buildSemanticReflectPrompt(candidatePairs, { bots });
+            const activeSessionNames = new Set(candidatePairs.map((p) => String(p.session || '').toLowerCase()).filter(Boolean));
+            const activeBotNames = new Set(candidatePairs.map((p) => String(p.botName || '').toLowerCase()).filter(Boolean));
+            const prioritizedBots = [...bots].sort((a, b) => {
+              const aHit = activeSessionNames.has(String(a.target?.session || '').toLowerCase()) || activeBotNames.has(String(a.name || '').toLowerCase()) ? 1 : 0;
+              const bHit = activeSessionNames.has(String(b.target?.session || '').toLowerCase()) || activeBotNames.has(String(b.name || '').toLowerCase()) ? 1 : 0;
+              return bHit - aHit;
+            });
+            const existingParts = [];
+            let excerptLen = 0;
+            if (botSoulStore) {
+              for (const b of prioritizedBots.slice(0, 6)) {
+                try {
+                  const r = await botSoulStore.read(b.id);
+                  const snippet = extractExistingSoulRules(r?.content, 440);
+                  if (!snippet) continue;
+                  const block = `[Bot ${String(b.name || b.id).replace(/[\r\n`]/gu, ' ')}]\n${snippet}`;
+                  if (excerptLen + block.length + 2 > 2800 && existingParts.length > 0) break;
+                  existingParts.push(block);
+                  excerptLen += block.length + 2;
+                } catch {}
+              }
+            }
+            const existingRulesExcerpt = existingParts.join('\n\n');
+            const prompt = buildSemanticReflectPrompt(candidatePairs, { bots, existingRulesExcerpt });
             const res = await runReflectWithProviders({
               prompt,
               requestedProvider: requestedProv,

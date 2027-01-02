@@ -220,15 +220,22 @@ async function runUnitCheck({ dryRun = false } = {}) {
   const combined = `${res.stdout || ''}\n${res.stderr || ''}`;
   await fsp.writeFile(logPath, combined, 'utf8');
 
-  const passMatch = combined.match(/ℹ pass (\d+)/);
-  const failMatch = combined.match(/ℹ fail (\d+)/);
-  const totalMatch = combined.match(/ℹ tests (\d+)/);
-  const passed = passMatch ? Number(passMatch[1]) : 0;
-  const failed = failMatch ? Number(failMatch[1]) : (res.status === 0 ? 0 : 1);
-  const total = totalMatch ? Number(totalMatch[1]) : passed + failed;
+  const lastMetric = (pattern) => {
+    const matches = [...combined.matchAll(pattern)];
+    return matches.length ? Number(matches.at(-1)[1]) : null;
+  };
+  const passCount = lastMetric(/^(?:ℹ|#)\s*pass\s+(\d+)\s*$/gm);
+  const failCount = lastMetric(/^(?:ℹ|#)\s*fail\s+(\d+)\s*$/gm);
+  const totalCount = lastMetric(/^(?:ℹ|#)\s*tests\s+(\d+)\s*$/gm);
+  const passed = passCount ?? 0;
+  const failed = failCount ?? (res.status === 0 ? 0 : 1);
+  const total = totalCount ?? (passed + failed);
 
   if (res.status !== 0 || failed > 0) {
-    const failLines = combined.split('\n').filter((l) => l.includes('✖ ')).slice(0, 8);
+    const failLines = combined
+      .split('\n')
+      .filter((l) => l.includes('✖ ') || /^\s*not ok\s+\d+/u.test(l))
+      .slice(0, 8);
     return {
       ok: false,
       command: 'unit',
@@ -591,26 +598,54 @@ async function runBrowserCheck({ dryRun = false, screenshotsDir, chromiumPath } 
       await new Promise((r) => setTimeout(r, 250));
     };
 
-    // Flow 1: Desktop Terminal (1440x900)
+    // Flow 1: Desktop Terminal (1440x900) — authenticated owner shell + sidebar vertical order
     await setViewport(1440, 900, false);
     await navigateAndReady('/');
-    await cdp.waitFor("document.querySelector('#sidebar') && document.querySelector('#workspace')", { label: 'terminal shell' });
-    checks.desktop_terminal = await cdp.eval(`({
-      overflow: document.documentElement.scrollWidth > window.innerWidth,
-      hasSidebar: Boolean(document.querySelector('#sidebar')),
-      hasWorkspace: Boolean(document.querySelector('#workspace')),
-      hasRecentTabs: Boolean(document.querySelector('#recentTabs')),
-    })`);
+    await cdp.eval(`localStorage.setItem('codeck-token', ${JSON.stringify(ownerToken)})`);
+    await navigateAndReady('/');
+    await cdp.waitFor(
+      "document.querySelector('#sidebar') && !document.querySelector('#workstationNav')?.hidden && !document.querySelector('#driveSection')?.hidden",
+      { label: 'authenticated terminal workstation sidebar' },
+    );
+    checks.desktop_terminal = await cdp.eval(`(() => {
+      const y = (sel) => Math.round(document.querySelector(sel)?.getBoundingClientRect().top ?? -1);
+      const botsY = y('#botsSection');
+      const inboxY = y('#inboxSection');
+      const pagesY = y('#pagesSection');
+      const sessionsY = y('#sessionsSection');
+      const driveY = y('#driveSection');
+      return {
+        overflow: document.documentElement.scrollWidth > window.innerWidth,
+        hasSidebar: Boolean(document.querySelector('#sidebar')),
+        hasWorkspace: Boolean(document.querySelector('#workspace')),
+        hasRecentTabs: Boolean(document.querySelector('#recentTabs')),
+        sidebarOrderOk: botsY > 0 && botsY < inboxY && inboxY < pagesY && pagesY < sessionsY && sessionsY < driveY,
+        y: { botsY, inboxY, pagesY, sessionsY, driveY },
+      };
+    })()`);
     artifacts.push(await cdp.screenshot(path.join(screenshotsDir, '01-desktop-terminal.png')));
 
-    // Flow 2: Desktop Remote (1440x900)
+    // Flow 2: Desktop Remote (1440x900) — authenticated owner shell + sidebar vertical order
     await navigateAndReady('/remote.html');
-    await cdp.waitFor("document.querySelector('#threadDrawer') && document.querySelector('#composerForm')", { label: 'remote shell' });
-    checks.desktop_remote = await cdp.eval(`({
-      overflow: document.documentElement.scrollWidth > window.innerWidth,
-      hasComposer: Boolean(document.querySelector('#composerForm')),
-      hasProgressBtn: Boolean(document.querySelector('#progressButton')),
-    })`);
+    await cdp.waitFor(
+      "document.querySelector('#threadDrawer') && document.querySelector('#composerForm') && !document.querySelector('#workstationNav')?.hidden && !document.querySelector('#driveSection')?.hidden",
+      { label: 'authenticated remote workstation sidebar' },
+    );
+    checks.desktop_remote = await cdp.eval(`(() => {
+      const y = (sel) => Math.round(document.querySelector(sel)?.getBoundingClientRect().top ?? -1);
+      const botsY = y('#botsSection');
+      const inboxY = y('#inboxSection');
+      const pagesY = y('#pagesSection');
+      const sessionsY = y('#sessionsSection');
+      const driveY = y('#driveSection');
+      return {
+        overflow: document.documentElement.scrollWidth > window.innerWidth,
+        hasComposer: Boolean(document.querySelector('#composerForm')),
+        hasProgressBtn: Boolean(document.querySelector('#progressButton')),
+        sidebarOrderOk: botsY > 0 && botsY < inboxY && inboxY < pagesY && pagesY < sessionsY && sessionsY < driveY,
+        y: { botsY, inboxY, pagesY, sessionsY, driveY },
+      };
+    })()`);
     artifacts.push(await cdp.screenshot(path.join(screenshotsDir, '02-desktop-remote.png')));
 
     // Flow 3: Mobile Remote (390x844)
@@ -692,7 +727,9 @@ async function runBrowserCheck({ dryRun = false, screenshotsDir, chromiumPath } 
     if (consoleErrors.length) failures.push(`console errors: ${consoleErrors.slice(0, 3).join('; ')}`);
     if (pageErrors.length) failures.push(`uncaught page errors: ${pageErrors.slice(0, 3).join('; ')}`);
     if (checks.desktop_terminal.overflow) failures.push('desktop terminal horizontal overflow');
+    if (!checks.desktop_terminal.sidebarOrderOk) failures.push(`desktop terminal sidebar order invalid: ${JSON.stringify(checks.desktop_terminal.y)}`);
     if (checks.desktop_remote.overflow) failures.push('desktop remote horizontal overflow');
+    if (!checks.desktop_remote.sidebarOrderOk) failures.push(`desktop remote sidebar order invalid: ${JSON.stringify(checks.desktop_remote.y)}`);
     if (checks.mobile_remote.overflow) failures.push(`mobile remote horizontal overflow (${checks.mobile_remote.scrollWidth} > ${checks.mobile_remote.innerWidth})`);
     if (!checks.standalone_page.hasTable || !checks.standalone_page.followUpComposerOpened || checks.standalone_page.sandbox !== 'allow-scripts' || !checks.standalone_page.hasStandaloneNav) {
       failures.push(`standalone page checks failed: ${JSON.stringify(checks.standalone_page)}`);

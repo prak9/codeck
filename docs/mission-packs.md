@@ -52,7 +52,10 @@ Codeck 核心仓库只提供通用的分层编排引擎（[`src/mission-loop.js`
 }
 ```
 
-- **纯声明式模式**：省略 `adapter` 时，引擎直接按 `objective` / `constraints` + Bot `SOUL.md` 驱动「Lead → Worker → 门禁核验（可选冷启动异构 Critic）→ 分级升级」。配置 `"critic": false` / `"skipCritic": true` 或命令行传入 `--no-critic` / `--critic none` 可关闭外部 Critic，仅保留确定性 `evidenceCollector` 硬否决与沙盒验证直判。
+- **纯声明式模式与按需异构 Critic**：省略 `adapter` 时，引擎直接按 `objective` / `constraints` + Bot `SOUL.md` 驱动「Lead → Worker → 门禁核验（可选冷启动异构 Critic）→ 分级升级」。支持三种 Critic 触发模式：
+  - `"critic": "on_survive"`（或 `{ "mode": "on_survive", "provider": "codex" }` / `--critic-mode on_survive`，**推荐**）：常规 `DIES` / `HARD_BLOCKER` / 确定性硬否决零额外审稿消耗；仅当候选通过预筛拟升级 `SURVIVES` 或 `MAJOR_DISCONFIRMATION` 时，自动启动冷启动异构 Critic 审查，打回 `REVISE` 时自动触发第 2 轮修复闭环。
+  - `"critic": "codex"`（`always`）：每轮均运行冷启动异构审稿。
+  - `"critic": false` / `--no-critic`（`off`）：关闭外部 Critic，仅保留确定性 `evidenceCollector` 硬否决与沙盒验证直判。
 - **适配器插件契约（`adapter.mjs`）**：导出 `createMissionAdapter(ctx)`，可按需返回 `{ sensor, workerExecutor, evidenceCollector, cleanup, dedupeKey, extraMeta }`。`ctx` 自动注入 `{ packId, packDir, config, effective, adapterOptions, mode, dateKey, cwd, getProviderAdapter, sanitizeSlug, now }`，适配器无需写死 Codeck 源码路径。
 - **常驻主管会话**：配置 `leadSession` 后，Lead 立题与实验收尾复盘直接在该 live 会话内以自然主管口吻完成（结构化回执走 sidecar JSON 文件，不污染对话），并自动同步进度便签。
 - **白盒状态快照（`mise.json`）与内容哈希静默门控**：每次传感器运行都会把当前世界态规范化写入 `~/.codeck/missions/packs/<pack-id>/mise.json`（含 `contentHash`，忽略 `generatedAt` 及相对耗时短语；非默认 `--mode <m>` 独立写入 `mise.<m>.json`）。当相邻两次巡检的 `contentHash` 完全一致且未超过 `unchangedSilenceMaxHours`（默认 `24` 小时，`0` 表示无限静默）且无待提升/强证伪/异常告警时，引擎直接零 LLM 跳过（`outcome: 'SKIPPED'`、`mise.unchangedSkip: true`，不追加冗余 `mission-*.json` / `ledger.tsv`），仅在 `silence-state.json` 推进静默计数；传 `--force` 可强制执行。

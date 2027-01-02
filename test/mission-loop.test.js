@@ -1094,3 +1094,192 @@ test('MissionLoop supports disabling Critic cleanly, maps HARD_BLOCKER/unknown v
   });
   assert.equal(seenModels.find((m) => m.role === 'critic')?.model, '');
 });
+
+test('criticMode=on_survive skips Critic with zero tokens on DIES/veto, invokes heterogeneous Critic on SURVIVES, and loops REVISE -> round 2', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'codeck-mission-onsurvive-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+
+  let mode = 'dies';
+  let criticCalls = 0;
+  let workerRound = 0;
+  const loop = createMissionLoop({
+    directory: path.join(root, 'missions'),
+    runner: async ({ role, provider }) => {
+      if (role === 'lead') {
+        return { output: '```json\n{"action":"explore","topic":"test_axis","hypothesis":"h","falsifier":"f","workerBrief":"w","criticChecklist":["核心口径完整"]}\n```' };
+      }
+      if (role === 'worker') {
+        workerRound += 1;
+        if (mode === 'dies') {
+          return { output: '```json\n{"status":"dies","claimedVerdict":"DIES","summary":"快烟证伪淘汰"}\n```' };
+        }
+        return { output: `\`\`\`json\n{"status":"completed","claimedVerdict":"SURVIVES","summary":"第 ${workerRound} 轮通过验证"}\n\`\`\`` };
+      }
+      if (role === 'critic') {
+        criticCalls += 1;
+        assert.notEqual(provider, 'agy', 'on_survive Critic must remain heterogeneous');
+        if (criticCalls === 1) {
+          return { output: '```json\n{"verdict":"REVISE","summary":"缺反证敏感性","revisionInstructions":"补充敏感性表"}\n```' };
+        }
+        return { output: '```json\n{"verdict":"AGREE","summary":"复审通过"}\n```' };
+      }
+      return { output: '' };
+    },
+  });
+
+  // 1. DIES skips Critic completely (0 critic calls)
+  const diesRec = await loop.run({
+    title: 'on_survive 证伪跳过审稿',
+    objective: '测试 DIES 零审稿消耗',
+    leadProvider: 'agy',
+    workerProvider: 'agy',
+    criticMode: 'on_survive',
+  });
+  assert.equal(diesRec.criticMode, 'on_survive');
+  assert.equal(diesRec.outcome, 'DIES');
+  assert.equal(criticCalls, 0);
+  assert.equal(diesRec.rounds[0].critic.verdict, 'SKIPPED');
+  assert.match(diesRec.rounds[0].critic.summary, /on_survive/);
+
+  // 2. SURVIVES invokes cold-start heterogeneous Critic, REVISE triggers round 2 auto-fix, then AGREE ships
+  mode = 'survives';
+  workerRound = 0;
+  const survRec = await loop.run({
+    title: 'on_survive 候选触发审稿与二轮修复',
+    objective: '测试 SURVIVES 触发异构审稿并自动二轮自修',
+    leadProvider: 'agy',
+    workerProvider: 'agy',
+    criticMode: 'on_survive',
+    maxReviewRounds: 2,
+  });
+  assert.equal(survRec.outcome, 'SURVIVES');
+  assert.equal(criticCalls, 2);
+  assert.equal(survRec.rounds.length, 2);
+  assert.equal(survRec.rounds[0].critic.verdict, 'REVISE');
+  assert.equal(survRec.rounds[1].critic.verdict, 'AGREE');
+
+  // 3. Deterministic hardVetoReason in on_survive skips Critic cleanly AND attributes to 确定性门禁 (never 冷启动审稿人)
+  criticCalls = 0;
+  workerRound = 0;
+  const vetoRec = await loop.run({
+    title: 'on_survive 确定性否决归因',
+    objective: '验证确定性否决不误标为已调用异构审稿人',
+    leadProvider: 'agy',
+    workerProvider: 'agy',
+    criticMode: 'on_survive',
+    evidenceCollector: async () => ({ hardVetoReason: '沙盒越界修改冻结文件' }),
+  });
+  assert.equal(vetoRec.outcome, 'DIES');
+  assert.equal(criticCalls, 0);
+  assert.equal(vetoRec.rounds[0].critic.invoked, false);
+  const vetoMd = renderMissionMarkdown(vetoRec);
+  assert.match(vetoMd, /确定性门禁/);
+  assert.doesNotMatch(vetoMd, /冷启动审稿人（`codex`）/);
+  const ledgerText = await fs.readFile(path.join(root, 'missions', 'ledger.tsv'), 'utf8');
+  assert.match(ledgerText, /on_survive:skipped/);
+
+  // 4. evidenceCollector throw in on_survive MUST invoke Critic (never buried as silent DIES)
+  criticCalls = 0;
+  const errLoop = createMissionLoop({
+    directory: path.join(root, 'missions-err'),
+    runner: async ({ role }) => {
+      if (role === 'lead') return { output: '```json\n{"action":"explore","topic":"err_axis","hypothesis":"h","falsifier":"f","workerBrief":"w"}\n```' };
+      if (role === 'worker') return { output: '```json\n{"status":"completed","claimedVerdict":"SURVIVES","summary":"候选通过"}\n```' };
+      if (role === 'critic') {
+        criticCalls += 1;
+        return { output: '```json\n{"verdict":"ESCALATE","escalationOutcome":"HARD_BLOCKER","summary":"校验器崩溃需人工排查"}\n```' };
+      }
+      return { output: '' };
+    },
+  });
+  const colErrRec = await errLoop.run({
+    title: 'on_survive 校验器崩溃升级',
+    objective: '测试 evidenceCollector 异常不被吞成静默 DIES',
+    leadProvider: 'agy',
+    workerProvider: 'agy',
+    criticMode: 'on_survive',
+    evidenceCollector: async () => { throw new Error('disk EIO'); },
+  });
+  assert.equal(criticCalls, 1);
+  assert.equal(colErrRec.outcome, 'HARD_BLOCKER');
+
+  // 5. Round 1 REVISE -> Round 2 Worker switches to DIES: Critic MUST still review round 2 (!priorCritic guard)
+  let r2CriticCalls = 0;
+  let r2WorkerCalls = 0;
+  const r2Loop = createMissionLoop({
+    directory: path.join(root, 'missions-r2'),
+    runner: async ({ role }) => {
+      if (role === 'lead') return { output: '```json\n{"action":"explore","topic":"r2_axis","hypothesis":"h","falsifier":"f","workerBrief":"w"}\n```' };
+      if (role === 'worker') {
+        r2WorkerCalls += 1;
+        return r2WorkerCalls === 1
+          ? { output: '```json\n{"status":"completed","claimedVerdict":"SURVIVES","summary":"首轮声称通过"}\n```' }
+          : { output: '```json\n{"status":"dies","claimedVerdict":"DIES","summary":"二轮复核证伪"}\n```' };
+      }
+      if (role === 'critic') {
+        r2CriticCalls += 1;
+        return r2CriticCalls === 1
+          ? { output: '```json\n{"verdict":"REVISE","summary":"需补强验证","revisionInstructions":"复核样本外"}\n```' }
+          : { output: '```json\n{"verdict":"AGREE","summary":"确认二轮证伪严谨"}\n```' };
+      }
+      return { output: '' };
+    },
+  });
+  const r2Rec = await r2Loop.run({
+    title: 'on_survive 二轮 REVISE 后必复审',
+    objective: '验证 REVISE 后二轮切 DIES 仍由 Critic 终审',
+    leadProvider: 'agy',
+    workerProvider: 'agy',
+    criticMode: 'on_survive',
+    maxReviewRounds: 2,
+  });
+  assert.equal(r2CriticCalls, 2);
+  assert.equal(r2Rec.outcome, 'DIES');
+
+  // 6. Precedence: explicit criticMode='off' wins over skipCritic=false; explicit criticMode='always' wins over criticProvider='on_survive'
+  const offPref = await loop.run({
+    title: 'precedence off',
+    objective: 'test',
+    leadProvider: 'agy',
+    workerProvider: 'agy',
+    skipCritic: false,
+    criticMode: 'off',
+    dryRun: true,
+  });
+  assert.equal(offPref.criticMode, 'off');
+  assert.equal(offPref.providers.critic.requested, null);
+
+  const alwaysPref = await loop.run({
+    title: 'precedence always',
+    objective: 'test',
+    leadProvider: 'agy',
+    workerProvider: 'agy',
+    criticProvider: 'on_survive',
+    criticMode: 'always',
+    dryRun: true,
+  });
+  assert.equal(alwaysPref.criticMode, 'always');
+  assert.equal(alwaysPref.providers.critic.requested, 'codex');
+
+  // 7. When on_survive invokes Critic and Critic throws, ledger.tsv must NOT mislabel it as on_survive:skipped
+  const throwLoop = createMissionLoop({
+    directory: path.join(root, 'missions-throw'),
+    runner: async ({ role }) => {
+      if (role === 'lead') return { output: '```json\n{"action":"explore","topic":"throw_axis","hypothesis":"h","falsifier":"f","workerBrief":"w"}\n```' };
+      if (role === 'worker') return { output: '```json\n{"status":"completed","claimedVerdict":"SURVIVES","summary":"候选通过"}\n```' };
+      if (role === 'critic') throw new Error('codex binary timed out');
+      return { output: '' };
+    },
+  });
+  const throwRec = await throwLoop.run({
+    title: 'on_survive 审稿超时台账诚实归因',
+    objective: '验证 Critic 抛错不误记为 on_survive:skipped',
+    leadProvider: 'agy',
+    workerProvider: 'agy',
+    criticMode: 'on_survive',
+  });
+  assert.equal(throwRec.outcome, 'HARD_BLOCKER');
+  const throwLedger = await fs.readFile(path.join(root, 'missions-throw', 'ledger.tsv'), 'utf8');
+  assert.doesNotMatch(throwLedger, /on_survive:skipped/);
+  assert.match(throwLedger, /\tcodex\t/);
+});

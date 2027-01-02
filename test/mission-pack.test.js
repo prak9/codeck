@@ -509,3 +509,80 @@ test('acquirePackLock, cooldown backoff, directorTitle, and provider missionExec
     err => /--offline/.test(err.stderr || err.message),
   );
 });
+
+test('Mission Pack resolves critic="on_survive" and object critic.mode="on_survive" with heterogeneous default provider', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'codeck-pack-onsurvive-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+
+  const packDir = path.join(root, 'mission-packs', 'surv-pack');
+  await fs.mkdir(packDir, { recursive: true });
+  await fs.writeFile(path.join(packDir, 'mission.json'), JSON.stringify({
+    title: '按需异构审稿 Pack',
+    objective: '验证 on_survive 配置解析',
+    lead: { provider: 'agy' },
+    worker: { provider: 'agy' },
+    critic: 'on_survive',
+    modes: {
+      strict: { critic: { mode: 'always', provider: 'codex' } },
+      off: { critic: false },
+    },
+  }));
+
+  const loaded = await loadMissionPack('surv-pack', { dataDir: root });
+  const baseEff = resolveEffectivePackSettings(loaded);
+  assert.equal(baseEff.skipCritic, false);
+  assert.equal(baseEff.criticMode, 'on_survive');
+  assert.equal(baseEff.criticProvider, 'codex');
+
+  const strictEff = resolveEffectivePackSettings(loaded, { mode: 'strict' });
+  assert.equal(strictEff.criticMode, 'always');
+  assert.equal(strictEff.criticProvider, 'codex');
+
+  // P1 guard: overriding criticProvider on a mode with critic.mode='always' must NOT downgrade to pack's on_survive
+  const strictClaudeEff = resolveEffectivePackSettings(loaded, { mode: 'strict', overrides: { criticProvider: 'claude' } });
+  assert.equal(strictClaudeEff.criticMode, 'always');
+  assert.equal(strictClaudeEff.criticProvider, 'claude');
+
+  const offEff = resolveEffectivePackSettings(loaded, { mode: 'off' });
+  assert.equal(offEff.skipCritic, true);
+  assert.equal(offEff.criticMode, 'off');
+  assert.equal(offEff.criticProvider, 'none');
+
+  // Pack with always default + fast on_survive mode + --critic claude keeps on_survive; trimmed uppercase OFF disables; invalid mode rejects
+  const pack2Dir = path.join(root, 'mission-packs', 'surv-pack-2');
+  await fs.mkdir(pack2Dir, { recursive: true });
+  await fs.writeFile(path.join(pack2Dir, 'mission.json'), JSON.stringify({
+    title: '双向模式校验 Pack',
+    objective: '验证模式覆盖与非法 mode 拦截',
+    lead: { provider: 'agy' },
+    worker: { provider: 'agy' },
+    critic: 'codex',
+    modes: {
+      fast: { criticProvider: 'on_survive' },
+      quiet: { critic: { mode: ' OFF ' } },
+    },
+  }));
+  const loaded2 = await loadMissionPack('surv-pack-2', { dataDir: root });
+  const fastClaude = resolveEffectivePackSettings(loaded2, { mode: 'fast', overrides: { criticProvider: 'claude' } });
+  assert.equal(fastClaude.criticMode, 'on_survive');
+  assert.equal(fastClaude.criticProvider, 'claude');
+  const fastDefault = resolveEffectivePackSettings(loaded2, { mode: 'fast' });
+  assert.equal(fastDefault.criticMode, 'on_survive');
+  assert.equal(fastDefault.criticProvider, 'codex');
+  const quietEff = resolveEffectivePackSettings(loaded2, { mode: 'quiet' });
+  assert.equal(quietEff.skipCritic, true);
+  assert.equal(quietEff.criticMode, 'off');
+  assert.throws(
+    () => resolveEffectivePackSettings(loaded2, { overrides: { criticMode: 'on_survives' } }),
+    /非法 --critic-mode/,
+  );
+
+  const badPackDir = path.join(root, 'mission-packs', 'bad-mode-pack');
+  await fs.mkdir(badPackDir, { recursive: true });
+  await fs.writeFile(path.join(badPackDir, 'mission.json'), JSON.stringify({
+    title: '非法模式 Pack',
+    objective: 'fail closed',
+    critic: { mode: 'on-survive' },
+  }));
+  await assert.rejects(() => loadMissionPack('bad-mode-pack', { dataDir: root }), /非法 mission\.json critic\.mode/);
+});

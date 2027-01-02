@@ -479,3 +479,52 @@ test('nightly-review guards: out-of-order date backfill cannot regress watermark
   const wmAfter = (await store.readState()).watermarks['agy:thr-1'];
   assert.equal(wmAfter.committedDate, '2027-01-02');
 });
+
+test('semantic reflect caps proposals at <=3 by default and injects existing Bot SOUL rules to suppress duplicates', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'codeck-nightly-cap-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+
+  let capturedPrompt = '';
+  const turns = [1, 2, 3, 4, 5].map((i) => ({
+    id: `t${i}`,
+    items: [{ type: 'userMessage', text: `不要在报告里出现第 ${i} 类冗余原始日志与未核实数字` }],
+  }));
+  const store = createNightlyReviewStore({
+    directory: path.join(dir, 'data'),
+    proposedDir: path.join(dir, 'proposed'),
+    listSessions: async () => [{ name: 'quant-lead', agent: { kind: 'agy', id: 'thr-q' } }],
+    openThread: async () => ({ thread: { turns } }),
+    workstation: { listBots: () => [{ id: 'bot-q', name: 'quant-lead', target: { session: 'quant-lead', threadId: 'thr-q' } }] },
+    botSoulStore: {
+      read: async () => ({
+        content: [
+          '# Quant Lead SOUL',
+          `## Instructions\n${'常规职责说明背景文本。'.repeat(70)}`,
+          '## 进化规则（Evolution Rules）',
+          '- [2027-01-01] 严禁原始 JSON 日志进入高管汇报',
+        ].join('\n'),
+      }),
+    },
+    reflectRunner: async ({ prompt }) => {
+      capturedPrompt = prompt;
+      return {
+        realizedProvider: 'agy',
+        output: '```json\n' + JSON.stringify({
+          items: [1, 2, 3, 4, 5].map((i) => ({
+            id: `T${i}`,
+            keep: true,
+            route: i <= 2 ? 'structural' : 'memory',
+            target: i <= 2 ? `test/guard-${i}.test.js` : 'memory/taste.md',
+            distilled_rule: `规则 ${i}：禁止未核实数字进入汇报`,
+            reason: '高频纠偏',
+          })),
+        }) + '\n```',
+      };
+    },
+  });
+
+  const report = await store.run({ date: '2027-01-02', force: true, mode: 'semantic' });
+  assert.match(capturedPrompt, /已有规则\/记忆摘要/);
+  assert.match(capturedPrompt, /严禁原始 JSON 日志/);
+  assert.ok(report.proposals.length <= 3, `semantic proposals must be capped at <=3, got ${report.proposals.length}`);
+});
