@@ -132,7 +132,10 @@ export const CLI_GROUP_HELP = Object.freeze({
   codeck mission show ID
   codeck mission run --title TITLE (--prompt TEXT | --file BRIEF.md) [--bot NAME_OR_ID] [--cwd /project] [--lead codex] [--worker codex] [--critic claude | --no-critic] [--max-rounds 2] [--escalation major_only|always_page|always_inbox] [--folder missions] [--timeout SECONDS] [--dry-run]
   codeck mission pack list [--json]
-  codeck mission pack run NAME_OR_PATH [--mode NAME] [--dry-run] [--force] [--opt K=V] [--json]
+  codeck mission pack run NAME_OR_PATH [--mode NAME] [--dry-run] [--force] [--approve-dispatch] [--max-silent-hours N] [--opt K=V] [--json]
+  codeck mission pack status [--json]
+  codeck mission pack mise PACK_ID [--json]
+  codeck mission pack mode PACK_ID --set manual|supervised|auto [--reason TEXT]
   codeck mission council list|show ID|run --title TITLE (--prompt TEXT|--file BRIEF.md) [--providers codex,claude,agy] [--cwd /project] [--publish] [--folder council] [--timeout SECONDS]`,
 
   health: `codeck health — 宿主机节点健康与过载体检
@@ -218,6 +221,9 @@ export function normalizeCliArgv(argv) {
     return ['telegram', ...rest];
   }
   if (first === 'mission' && second === 'council') return ['council', ...rest];
+  if (first === 'mission' && second === 'pack' && ['status', 'mise', 'mode'].includes(rest[0])) {
+    return ['mission-pack', ...rest];
+  }
   return list;
 }
 
@@ -312,6 +318,7 @@ export async function runCodeck(argv, connection, { request = clientRequest, rpc
     'health:show': ['refresh'], 'system:health': ['refresh'],
     'council:list': [], 'council:show': [], 'council:run': ['title', 'prompt', 'file', 'providers', 'cwd', 'publish', 'folder', 'timeout'],
     'mission:list': ['bot', 'escalated-only'], 'mission:show': [], 'mission:run': ['title', 'prompt', 'file', 'bot', 'cwd', 'lead', 'worker', 'critic', 'no-critic', 'max-rounds', 'escalation', 'folder', 'timeout', 'dry-run'],
+    'mission-pack:status': [], 'mission-pack:mise': [], 'mission-pack:mode': ['set', 'reason'],
     'workfiles:list': [], 'workfiles:add': ['record'],
     'history:search': ['provider'], 'history:context': [], 'history:link': ['repo', 'commit', 'provider'],
     'context:search': ['scope', 'provider', 'blackboard'], 'context:overview': [],
@@ -365,6 +372,19 @@ export async function runCodeck(argv, connection, { request = clientRequest, rpc
       return normalizePageResultUrl(result);
     }
     throw new Error('未知 council 命令');
+  }
+  if (area === 'mission-pack') {
+    if (action === 'status') return call('/api/missions/packs');
+    if (!name) throw new Error('请指定 Mission Pack ID');
+    if (action === 'mise') return call(`/api/missions/packs/${encodeURIComponent(name)}/mise`);
+    if (action === 'mode') {
+      if (!options.set) throw new Error('请用 --set 指定信任模式（manual | supervised | auto）');
+      return call(`/api/missions/packs/${encodeURIComponent(name)}/mode`, 'POST', {
+        mode: options.set,
+        ...(options.reason ? { reason: options.reason } : {}),
+      });
+    }
+    throw new Error('未知 mission pack 命令');
   }
   if (area === 'mission') {
     if (action === 'list') {
@@ -1096,6 +1116,33 @@ export function formatClientResult(value) {
       return `${w.id}\t${value.status}\t${w.branch}→${w.baseBranch}${value.mergedSha ? `\tsha=${value.mergedSha.slice(0, 8)}` : ''}${value.reason ? `\n${value.reason}` : ''}`;
     }
     return `${w.id}\t${w.status}\t${w.branch}→${w.baseBranch}\t${w.worktreeDir}`;
+  }
+  if (Array.isArray(value.packs) && value.packs.every((p) => p && typeof p.id === 'string')) {
+    return value.packs.map((p) => {
+      const tm = p.trustMode ? `${p.trustMode.effectiveMode}(e${p.trustMode.epoch})` : '-';
+      const mh = p.mise ? `mise:${p.mise.contentHash}` : 'mise:未生成';
+      const quiet = p.silenceState?.consecutiveQuietSkips ? ` quietSkips:${p.silenceState.consecutiveQuietSkips}` : '';
+      return `${p.id}\t${tm}\t${mh}${quiet}\t${p.title || ''}`;
+    }).join('\n') || '暂无已安装的 Mission Pack';
+  }
+  if (value.packId && value.trustMode && Object.hasOwn(value, 'mise')) {
+    const lines = [
+      `Mission Pack ${value.packId} · mode=${value.trustMode.effectiveMode}(e${value.trustMode.epoch})`,
+    ];
+    if (value.mise) {
+      lines.push(`mise.json (${value.mise.contentHash}) · generatedAt=${value.mise.generatedAt}`);
+      if (value.mise.repoState) {
+        lines.push(`repo: ${value.mise.repoState.repoRoot} (${value.mise.repoState.branch}@${value.mise.repoState.head}) linked=${value.mise.repoState.linkedWorktrees} pollution=${value.mise.repoState.pollutionCount}`);
+      }
+      if (value.mise.sensor?.headline) lines.push(`sensor(${value.mise.sensor.status}): ${value.mise.sensor.headline}`);
+      if (value.mise.warnings?.length) lines.push(`warnings: ${value.mise.warnings.join('; ')}`);
+    } else {
+      lines.push('mise.json 尚未生成（运行一次 mission pack 后自动写入）');
+    }
+    return lines.join('\n');
+  }
+  if (value.packId && value.trustMode) {
+    return `${value.packId}\tmode=${value.trustMode.effectiveMode}\tepoch=${value.trustMode.epoch}`;
   }
   if (value.repoKey && value.mode && Object.hasOwn(value.mode, 'epoch')) {
     return `${value.repoRoot}\tmode=${value.mode.effectiveMode}\tepoch=${value.mode.epoch}\ttest=${value.defaultTestCommand || '(none)'}`;

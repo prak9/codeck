@@ -5,6 +5,14 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { getProviderAdapter } from './provider-registry.js';
 import { createMissionLoop } from './mission-loop.js';
+import {
+  DEFAULT_UNCHANGED_SILENCE_MAX_HOURS,
+  buildPackMiseSnapshot,
+  createMissionPackStateStore,
+  evaluateUnchangedSilence,
+  parseNonNegativeHours,
+} from './mission-mise.js';
+import { TRUST_MODES, evaluateTrustGate, parseTrustModeStrict } from './trust-mode.js';
 
 export const DEFAULT_PACKS_SUBDIR = 'mission-packs';
 export const DEFAULT_KEEP_WORKTREE_OUTCOMES = Object.freeze([
@@ -23,13 +31,25 @@ export function resolveMissionPacksDir(dataDir) {
   return path.join(resolveCodeckDataDir(dataDir), DEFAULT_PACKS_SUBDIR);
 }
 
+function parseNonNegativeHoursStrict(raw, label = 'unchangedSilenceMaxHours') {
+  return parseNonNegativeHours(raw, { strict: true, label });
+}
+
 export function sanitizeSlug(raw, fallback = 'mission') {
   const clean = String(raw || '')
     .toLowerCase()
     .replace(/[^a-z0-9._-]+/gu, '-')
-    .replace(/^-+|-+$/gu, '')
+    .replace(/\.{2,}/gu, '-')
+    .replace(/^[.-]+|[.-]+$/gu, '')
     .slice(0, 48);
-  return clean || fallback;
+  if (clean && VALID_PACK_ID.test(clean) && !clean.includes('..')) return clean;
+  const fb = String(fallback || 'mission')
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/gu, '-')
+    .replace(/\.{2,}/gu, '-')
+    .replace(/^[.-]+|[.-]+$/gu, '')
+    .slice(0, 48);
+  return (fb && VALID_PACK_ID.test(fb) && !fb.includes('..')) ? fb : 'mission';
 }
 
 export function formatDateKey(date = new Date(), timeZone = 'Asia/Shanghai') {
@@ -123,8 +143,18 @@ export async function listMissionPacks({ dataDir } = {}) {
     const configPath = path.join(packDir, 'mission.json');
     try {
       const raw = JSON.parse(await fs.readFile(configPath, 'utf8'));
+      const id = sanitizeSlug(raw.id || entry.name, entry.name);
+      if (!VALID_PACK_ID.test(id) || id.includes('..')) continue;
+      let defaultTrustMode = 'supervised';
+      let configWarning = null;
+      try {
+        defaultTrustMode = parseTrustModeStrict(raw.trustMode, 'mission.json trustMode') || 'supervised';
+      } catch (err) {
+        defaultTrustMode = 'manual';
+        configWarning = err.message;
+      }
       packs.push({
-        id: sanitizeSlug(raw.id || entry.name, entry.name),
+        id,
         name: entry.name,
         dir: packDir,
         configPath,
@@ -132,6 +162,8 @@ export async function listMissionPacks({ dataDir } = {}) {
         bot: raw.bot || null,
         leadSession: raw.leadSession || '',
         cwd: raw.cwd || '',
+        defaultTrustMode,
+        ...(configWarning ? { configWarning } : {}),
         modes: Object.keys(raw.modes && typeof raw.modes === 'object' ? raw.modes : {}),
         hasAdapter: Boolean(raw.adapter),
       });
@@ -216,6 +248,9 @@ export async function loadMissionPack(packRef, { dataDir } = {}) {
     criticTimeoutSec: Number.isFinite(Number(raw.criticTimeoutSec)) ? Number(raw.criticTimeoutSec) : null,
     cooldownMinutes: Number.isFinite(Number(raw.cooldownMinutes)) ? Number(raw.cooldownMinutes) : 10,
     blockerCooldownMinutes: Number.isFinite(Number(raw.blockerCooldownMinutes)) ? Number(raw.blockerCooldownMinutes) : 180,
+    defaultTrustMode: parseTrustModeStrict(raw.trustMode, 'mission.json trustMode') || 'supervised',
+    unchangedSilenceMaxHours: parseNonNegativeHoursStrict(raw.unchangedSilenceMaxHours, 'mission.json unchangedSilenceMaxHours')
+      ?? DEFAULT_UNCHANGED_SILENCE_MAX_HOURS,
     timeZone: String(raw.timeZone || 'Asia/Shanghai').trim(),
     keepWorktreeOutcomes: Array.isArray(raw.keepWorktreeOutcomes) && raw.keepWorktreeOutcomes.length
       ? raw.keepWorktreeOutcomes.map((v) => String(v).trim()).filter(Boolean)
@@ -520,6 +555,12 @@ export function resolveEffectivePackSettings(loaded, { mode = '', adapterOptions
     blockerCooldownMinutes: Number.isFinite(Number(overrides.blockerCooldownMinutes))
       ? Number(overrides.blockerCooldownMinutes)
       : cfg.blockerCooldownMinutes,
+    defaultTrustMode: parseTrustModeStrict(overrides.trustMode, 'overrides.trustMode')
+      || parseTrustModeStrict(modeCfg?.trustMode, `modes.${cleanMode}.trustMode`)
+      || cfg.defaultTrustMode,
+    unchangedSilenceMaxHours: parseNonNegativeHoursStrict(overrides.unchangedSilenceMaxHours, 'overrides.unchangedSilenceMaxHours')
+      ?? parseNonNegativeHoursStrict(modeCfg?.unchangedSilenceMaxHours, `modes.${cleanMode}.unchangedSilenceMaxHours`)
+      ?? cfg.unchangedSilenceMaxHours,
     bypassCooldown: Boolean(modeCfg?.bypassCooldown),
     recordCooldown: modeCfg?.recordCooldown !== undefined ? Boolean(modeCfg.recordCooldown) : !cleanMode,
     skipWorker: Boolean(modeCfg?.skipWorker),
@@ -542,12 +583,16 @@ export async function runMissionPack({
   pageStore = null,
   workstationInbox = null,
   healthMonitor = null,
+  packStateStore = null,
   runner = undefined,
   publishPageFn = null,
   pushInboxFn = null,
   onComplete = null,
   dateKey = '',
   dryRun = false,
+  force = false,
+  scheduled = false,
+  approveDispatch = false,
   ignoreHealth = false,
   now = () => Date.now(),
 } = {}) {
@@ -560,6 +605,38 @@ export async function runMissionPack({
   const title = renderMissionTemplate(effective.titleTemplate, templateVars);
   const objective = renderMissionTemplate(effective.objectiveTemplate, templateVars);
   const resolvedMissionsDir = missionsDir || path.join(resolveCodeckDataDir(dataDir), 'missions');
+  const stateStore = packStateStore || createMissionPackStateStore({
+    missionsDir: resolvedMissionsDir,
+    defaultMode: effective.defaultTrustMode,
+    now,
+  });
+  const initialTrust = await stateStore.getTrustMode(loaded.id, { defaultMode: effective.defaultTrustMode });
+  let latestTrust = initialTrust;
+  const effectEpoch = initialTrust.epoch;
+
+  // Trust Dial Gate 1: In `manual` mode, scheduled automatic runs skip immediately without waking sensors or LLMs.
+  if (scheduled && !force && !dryRun) {
+    const schedGate = evaluateTrustGate(initialTrust, 'schedule');
+    if (!schedGate.allowed) {
+      return {
+        id: `mission-${loaded.id}-manual-skip`,
+        packId: loaded.id,
+        mode: effective.mode || null,
+        outcome: 'SKIPPED',
+        summary: schedGate.reason,
+        rounds: [],
+        providers: {
+          lead: { requested: effective.leadProvider, realized: null, model: null },
+          worker: { requested: effective.workerProvider, realized: null, model: null },
+          critic: { requested: effective.skipCritic ? null : effective.criticProvider, realized: null, model: null },
+        },
+        escalation: { publishPage: false, pushInbox: false, escalated: false, reason: schedGate.code },
+        trustMode: initialTrust,
+        trustGate: { action: 'schedule', allowed: false, code: schedGate.code, reason: schedGate.reason },
+        mise: null,
+      };
+    }
+  }
 
   let adapter = null;
   if (loaded.adapterModule) {
@@ -593,14 +670,99 @@ export async function runMissionPack({
     now,
   });
 
-  const sensor = typeof adapter?.sensor === 'function'
-    ? (ctx) => adapter.sensor({
-      ...ctx,
+  let latestMise = null;
+  let miseWriteResult = null;
+  let miseUnchangedSkip = false;
+
+  const sensor = async (ctx) => {
+    const baseResult = typeof adapter?.sensor === 'function'
+      ? await adapter.sensor({
+        ...ctx,
+        mode: effective.mode,
+        options: effective.adapterOptions,
+        dateKey: resolvedDateKey,
+      })
+      : { status: 'ok', summary: '', data: null, forceOutcome: null };
+    const normalized = (baseResult && typeof baseResult === 'object')
+      ? { status: 'ok', summary: '', data: null, forceOutcome: null, ...baseResult }
+      : { status: 'ok', summary: '', data: null, forceOutcome: null };
+
+    latestMise = await buildPackMiseSnapshot({
+      packId: loaded.id,
       mode: effective.mode,
-      options: effective.adapterOptions,
-      dateKey: resolvedDateKey,
-    })
-    : null;
+      cwd: effective.cwd,
+      trustMode: initialTrust,
+      sensorResult: normalized,
+      recentLedger: ctx?.recentLedger || [],
+      now,
+    });
+    if (!dryRun) {
+      miseWriteResult = await stateStore.writeMiseIfChanged(loaded.id, latestMise);
+    }
+
+    // Content-hash silence guard: if world state is 100% unchanged since last quiet SKIPPED run,
+    // skip with ZERO LLM calls AND skip persisting duplicate mission JSON / ledger.tsv rows
+    // (silence-state.json tracks consecutiveQuietSkips & lastRunAt cleanly without evicting recentLedger).
+    if (!dryRun && !normalized.forceOutcome && !effective.bypassCooldown && !force) {
+      const silenceState = await stateStore.getSilenceState(loaded.id, { mode: effective.mode });
+      const silence = evaluateUnchangedSilence({
+        mise: latestMise,
+        silenceState,
+        maxSilentHours: effective.unchangedSilenceMaxHours,
+        force,
+        now,
+      });
+      if (silence.skip) {
+        miseUnchangedSkip = true;
+        return {
+          ...normalized,
+          forceOutcome: 'SKIPPED',
+          skipRecordSave: true,
+          summary: silence.reason,
+        };
+      }
+    }
+
+    return normalized;
+  };
+
+  // Trust Dial Gate 2: Re-read latest trust-mode.json before EVERY Worker dispatch round
+  // (catches manual mode OR mid-flight epoch bump; --approve-dispatch waives ONLY MANUAL_MODE_GATE, NEVER STALE_EPOCH!).
+  const beforeWorkerDispatch = async ({ leadPlan, round = 1, pushInbox }) => {
+    const freshTrust = await stateStore.getTrustMode(loaded.id, { defaultMode: effective.defaultTrustMode });
+    latestTrust = freshTrust;
+    const gate = evaluateTrustGate(freshTrust, 'dispatch', effectEpoch);
+    if (gate.allowed) return { allow: true };
+    if (approveDispatch && gate.code === 'MANUAL_MODE_GATE') return { allow: true };
+    let inboxProposalId = null;
+    let inboxCreated = false;
+    let inboxError = null;
+    try {
+      const topic = sanitizeSlug(leadPlan?.topic || 'plan');
+      const created = await pushInbox({
+        kind: 'task',
+        source: 'mission_pack_gate',
+        title: `派工待批准 · ${loaded.id} / ${leadPlan?.topic || title}`.slice(0, 250),
+        summary: `${gate.reason}\n\n轮次：Round ${round}\n假设：${leadPlan?.hypothesis || '（未提供）'}\n证伪条件：${leadPlan?.falsifier || '（未提供）'}\n\n主管建议：${leadPlan?.executiveSummary || leadPlan?.reason || ''}`.slice(0, 3800),
+        evidence: `packId: ${loaded.id} · mode: ${freshTrust.effectiveMode}(e${freshTrust.epoch}) · CLI: codeck mission pack run ${loaded.id} --force --approve-dispatch`.slice(0, 3800),
+        dispatchMode: 'none',
+        dedupeKey: `mission-dispatch-gate:${loaded.id}:${resolvedDateKey}:${topic}:r${round}:e${freshTrust.epoch}`.slice(0, 250),
+      });
+      inboxProposalId = created?.id || created?.proposal?.id || null;
+      inboxCreated = created?.created !== false;
+    } catch (err) {
+      inboxError = err?.message || String(err);
+    }
+    return {
+      allow: false,
+      outcome: 'DEFERRED',
+      code: gate.code,
+      reason: gate.reason,
+      inboxProposalId,
+      inboxCreated,
+      ...(inboxError ? { inboxError } : {}),
+    };
+  };
 
   const dedupeKey = typeof adapter?.dedupeKey === 'function'
     ? (rec) => adapter.dedupeKey(rec, { dateKey: resolvedDateKey, mode: effective.mode, packId: loaded.id })
@@ -637,6 +799,7 @@ export async function runMissionPack({
       ignoreHealth,
       dryRun,
       sensor,
+      beforeWorkerDispatch,
       workerExecutor: (!effective.skipWorker && typeof adapter?.workerExecutor === 'function') ? adapter.workerExecutor : null,
       evidenceCollector: (!effective.skipWorker && typeof adapter?.evidenceCollector === 'function') ? adapter.evidenceCollector : null,
       publishPageFn,
@@ -650,11 +813,36 @@ export async function runMissionPack({
     }
   }
 
+  let silenceError = null;
+  if (!dryRun && effective.recordCooldown && latestMise) {
+    try {
+      await stateStore.recordRunSilence(loaded.id, {
+        contentHash: latestMise.contentHash,
+        outcome: record.outcome,
+        unchangedSkip: miseUnchangedSkip,
+        mode: effective.mode,
+      });
+    } catch (err) {
+      silenceError = err?.message || String(err);
+    }
+  }
+
   const extra = typeof adapter?.extraMeta === 'function' ? await adapter.extraMeta(record) : null;
   return {
     ...record,
     packId: loaded.id,
     mode: effective.mode || null,
+    trustMode: latestTrust,
+    mise: latestMise
+      ? {
+        contentHash: latestMise.contentHash,
+        changed: miseWriteResult?.changed ?? false,
+        path: miseWriteResult?.path || null,
+        unchangedSkip: miseUnchangedSkip,
+        warnings: latestMise.warnings || [],
+        ...(silenceError ? { silenceError } : {}),
+      }
+      : null,
     ...(extra && typeof extra === 'object' ? extra : {}),
   };
 }

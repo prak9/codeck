@@ -4,15 +4,19 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { execWithTimeout } from './spawn-exec.js';
+import {
+  TRUST_MODES,
+  evaluateTrustMergeGate,
+  transitionTrustMode,
+} from './trust-mode.js';
+
+export { TRUST_MODES, evaluateTrustMergeGate, transitionTrustMode };
 
 const execFileAsync = promisify(execFile);
-
-export const TRUST_MODES = Object.freeze(['manual', 'supervised', 'auto']);
 
 const SAFE_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,47}$/u;
 const SAFE_BRANCH_RE = /^[a-zA-Z0-9][a-zA-Z0-9/._-]{0,95}$/u;
 const SAFE_ID_RE = /^wt-[a-z0-9-]+$/i;
-const MAX_TRANSITION_HISTORY = 50;
 const DEFAULT_TEST_TIMEOUT_MS = 300_000;
 const MAX_TEST_TIMEOUT_MS = 1_200_000;
 const DEFAULT_LOCK_TIMEOUT_MS = 60_000;
@@ -171,7 +175,7 @@ async function tryBreakStaleLock(lockPath) {
   }
 }
 
-async function acquireExternalLock(lockPath, { timeoutMs = DEFAULT_LOCK_TIMEOUT_MS } = {}) {
+export async function acquireExternalLock(lockPath, { timeoutMs = DEFAULT_LOCK_TIMEOUT_MS } = {}) {
   await fs.mkdir(path.dirname(lockPath), { recursive: true, mode: 0o700 });
   const deadline = Date.now() + Math.max(1000, timeoutMs);
 
@@ -350,51 +354,6 @@ export async function scanRepoWorktrees(repoPath) {
     pollutionCount: entries.filter((e) => e.insideRepo).length,
     warnings,
   };
-}
-
-export function transitionTrustMode(current, newMode, { requestedBy = 'owner', reason = '', now = () => new Date() } = {}) {
-  if (!TRUST_MODES.includes(newMode)) {
-    throw queueError(400, `信任模式仅支持 ${TRUST_MODES.join(' / ')}`);
-  }
-  const base = current && typeof current === 'object'
-    ? current
-    : { requestedMode: 'supervised', effectiveMode: 'supervised', epoch: 1, transitions: [] };
-  const nextEpoch = (Number(base.epoch) || 0) + 1;
-  const record = {
-    fromMode: base.effectiveMode || 'supervised',
-    toMode: newMode,
-    epoch: nextEpoch,
-    requestedBy: String(requestedBy || 'owner').slice(0, 64),
-    reason: String(reason || '').trim().slice(0, 240),
-    appliedAt: now().toISOString(),
-  };
-  const transitions = [...(Array.isArray(base.transitions) ? base.transitions : []), record].slice(-MAX_TRANSITION_HISTORY);
-  return {
-    requestedMode: newMode,
-    effectiveMode: newMode,
-    epoch: nextEpoch,
-    transitions,
-  };
-}
-
-export function evaluateTrustMergeGate(modeState, effectEpoch) {
-  const effectiveMode = modeState?.effectiveMode || 'supervised';
-  const currentEpoch = Number(modeState?.epoch) || 1;
-  if (Number.isInteger(effectEpoch) && effectEpoch !== currentEpoch) {
-    return {
-      allowed: false,
-      code: 'STALE_EPOCH',
-      reason: `信任模式代次已变更（任务签发代次 ${effectEpoch} ≠ 当前代次 ${currentEpoch}，当前模式 ${effectiveMode}），需人工审批后合并`,
-    };
-  }
-  if (effectiveMode !== 'auto') {
-    return {
-      allowed: false,
-      code: effectiveMode === 'manual' ? 'MANUAL_MODE_GATE' : 'SUPERVISED_MODE_GATE',
-      reason: `当前仓库处于 ${effectiveMode} 模式，已通过 rebase 与单测预检，等待人工批准后合并`,
-    };
-  }
-  return { allowed: true, code: '', reason: '' };
 }
 
 async function detectDefaultTestCommand(repoRoot) {

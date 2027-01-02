@@ -53,7 +53,9 @@ const USAGE = `用法：node scripts/mission-runner.mjs --pack <NAME|PATH> [opti
   --timeout SECONDS          覆盖单角色调用超时秒数
   --cooldown-minutes N       覆盖常规一轮结束后的最小冷却分钟数
   --blocker-cooldown-minutes N  覆盖遇 HARD_BLOCKER/SKIPPED/DEFERRED 时的防空转退避分钟数
-  --force                    忽略冷却退避立即执行
+  --max-silent-hours N       世界状态 mise.json 无变化时的零模型静默上限小时数（默认 24，0=永不空唤醒）
+  --approve-dispatch         manual 模式下显式放行本轮 Worker 派发
+  --force                    忽略冷却退避、manual 自动调度门禁与内容哈希静默，立即执行
   --ignore-health            忽略宿主机过载保护（默认遵循 /api/system/health）
   --print-soul               打印该 Mission Pack 附带的 SOUL.md 模板并退出
   --json                     输出完整 JSON 记录`;
@@ -75,6 +77,7 @@ function parseArgs(argv) {
     dryRun: false,
     offline: false,
     force: false,
+    approveDispatch: false,
     ignoreHealth: false,
     printSoul: false,
     json: false,
@@ -105,6 +108,7 @@ function parseArgs(argv) {
     } else if (arg === '--dry-run') opts.dryRun = true;
     else if (arg === '--offline') opts.offline = true;
     else if (arg === '--force') opts.force = true;
+    else if (arg === '--approve-dispatch') opts.approveDispatch = true;
     else if (arg === '--ignore-health') opts.ignoreHealth = true;
     else if (arg === '--print-soul') opts.printSoul = true;
     else if (arg === '--json') opts.json = true;
@@ -125,6 +129,15 @@ function parseArgs(argv) {
     else if (arg === '--timeout') opts.overrides.timeoutMs = Math.round(Number(nextFlagValue(i++, arg)) * 1000);
     else if (arg === '--cooldown-minutes') opts.overrides.cooldownMinutes = Number(nextFlagValue(i++, arg));
     else if (arg === '--blocker-cooldown-minutes') opts.overrides.blockerCooldownMinutes = Number(nextFlagValue(i++, arg));
+    else if (arg === '--max-silent-hours') {
+      const rawHours = nextFlagValue(i++, arg);
+      const trimmed = rawHours.trim();
+      const parsedHours = trimmed === '' ? Number.NaN : Number(trimmed);
+      if (!Number.isFinite(parsedHours) || parsedHours < 0) {
+        throw new Error(`--max-silent-hours 必须为 >= 0 的有限数字（收到：${rawHours}）`);
+      }
+      opts.overrides.unchangedSilenceMaxHours = parsedHours;
+    }
     else throw new Error(`未知参数：${arg}\n${USAGE}`);
   }
   return opts;
@@ -349,10 +362,15 @@ async function main() {
       pushInboxFn,
       onComplete,
       dryRun: opts.dryRun,
+      force: opts.force,
+      scheduled: !opts.force,
+      approveDispatch: opts.approveDispatch,
       ignoreHealth: opts.ignoreHealth,
     });
 
-    if (!opts.dryRun && effective.recordCooldown) {
+    const skippedByTrustGate = record.trustGate?.allowed === false;
+    const skippedByMiseUnchanged = Boolean(record.mise?.unchangedSkip);
+    if (!opts.dryRun && effective.recordCooldown && !skippedByTrustGate && !skippedByMiseUnchanged) {
       await writePackCooldownState(statePath, record);
     }
 
@@ -361,6 +379,9 @@ async function main() {
     } else {
       console.log(`[mission:${loaded.id}] ${record.id} | outcome=${record.outcome} | escalated=${record.escalation?.escalated ? 'YES' : 'no'} | rounds=${record.rounds.length}`);
       console.log(`  providers : Lead=${record.providers.lead.requested} / Worker=${record.providers.worker.requested} / Critic=${record.providers.critic.requested || 'off'}`);
+      if (record.trustMode) {
+        console.log(`  trust/mise: mode=${record.trustMode.effectiveMode}(e${record.trustMode.epoch})${record.mise ? ` · mise=${record.mise.contentHash}${record.mise.unchangedSkip ? ' (unchanged-skip)' : ''}` : ''}`);
+      }
       console.log(`  summary   : ${record.summary}`);
       if (record.page?.url) console.log(`  page      : ${record.page.url}`);
       if (record.inbox?.id) console.log(`  inbox     : ${record.inbox.id}`);

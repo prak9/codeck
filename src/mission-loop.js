@@ -436,10 +436,10 @@ export function buildColdStartCriticPrompt({
   return lines.join('\n');
 }
 
-export function shouldEscalateOutcome(outcome, escalationPolicy = 'major_only') {
+export function shouldEscalateOutcome(outcome, escalationPolicy = 'major_only', { deferReason = '' } = {}) {
   const isMajor = MAJOR_OUTCOMES.includes(outcome);
   if (outcome === 'DEFERRED') {
-    return { publishPage: false, pushInbox: false, escalated: false, reason: '节点过载已暂缓' };
+    return { publishPage: false, pushInbox: false, escalated: false, reason: deferReason || '节点过载已暂缓' };
   }
   if (escalationPolicy === 'always_inbox') {
     const escalated = outcome !== 'SKIPPED';
@@ -756,6 +756,7 @@ export function createMissionLoop({
     ignoreHealth = false,
     dryRun = false,
     sensor = null,
+    beforeWorkerDispatch = null,
     workerExecutor = null,
     evidenceCollector = null,
     publishPageFn = null,
@@ -906,6 +907,12 @@ export function createMissionLoop({
     if (sensorResult.forceOutcome) {
       record.outcome = sensorResult.forceOutcome;
       record.summary = sensorResult.summary || `传感器直接判定终态：${sensorResult.forceOutcome}`;
+      if (sensorResult.skipRecordSave && record.outcome === 'SKIPPED') {
+        record.durationMs = Math.max(0, now() - startedMs);
+        record.escalation = { publishPage: false, pushInbox: false, escalated: false, reason: 'mise 内容哈希未变，零模型静默跳过（未追加冗余账本）' };
+        record.markdown = renderMissionMarkdown(record);
+        return record;
+      }
       return finalizeRecord();
     }
 
@@ -996,6 +1003,41 @@ export function createMissionLoop({
     // Stage 2 & 3: Bounded Worker <-> Cold-Start Heterogeneous Critic loop
     let priorCritic = null;
     for (let round = 1; round <= boundedRounds + 1; round += 1) {
+      if (typeof beforeWorkerDispatch === 'function') {
+        const gateRes = await beforeWorkerDispatch({
+          leadPlan: record.leadPlan,
+          round,
+          record,
+          pushInbox: async (payload) => {
+            if (typeof pushInboxFn === 'function') return pushInboxFn(payload);
+            if (workstationInbox && typeof workstationInbox.createProposal === 'function') {
+              const created = await workstationInbox.createProposal(payload);
+              return { id: created?.proposal?.id || created?.id || null, created: created?.created !== false };
+            }
+            return null;
+          },
+        });
+        if (gateRes && gateRes.allow === false) {
+          record.trustGate = {
+            action: 'dispatch',
+            allowed: false,
+            round,
+            code: gateRes.code || 'DISPATCH_BLOCKED',
+            reason: gateRes.reason || '',
+            ...(gateRes.inboxProposalId ? { inboxProposalId: gateRes.inboxProposalId } : {}),
+            ...(gateRes.inboxError ? { inboxError: gateRes.inboxError } : {}),
+          };
+          record.outcome = gateRes.outcome || 'DEFERRED';
+          record.summary = gateRes.reason || '派发前信任门禁拦截，已挂起等待人工确认';
+          if (gateRes.inboxProposalId) {
+            record.inbox = { id: gateRes.inboxProposalId, created: gateRes.inboxCreated !== false };
+          } else if (gateRes.inboxError) {
+            record.inbox = { error: gateRes.inboxError };
+          }
+          return finalizeRecord();
+        }
+      }
+
       const workerPrompt = buildWorkerPrompt({
         title: cleanTitle,
         objective: cleanObjective,
@@ -1311,7 +1353,10 @@ export function createMissionLoop({
 
     async function finalizeRecord() {
       record.durationMs = Math.max(0, now() - startedMs);
-      record.escalation = shouldEscalateOutcome(record.outcome, effectivePolicy);
+      const deferReason = record.outcome === 'DEFERRED' && record.trustGate
+        ? `信任门禁拦截（${record.trustGate.code || 'DISPATCH_BLOCKED'}）`
+        : '';
+      record.escalation = shouldEscalateOutcome(record.outcome, effectivePolicy, { deferReason });
       record.markdown = renderMissionMarkdown(record);
 
       if (record.escalation.publishPage) {
@@ -1457,7 +1502,12 @@ export function createMissionLoop({
   return { run, list, get };
 }
 
-export function mountMissionLoopRoutes(app, { ownerOnly, missionLoop }) {
+export function mountMissionLoopRoutes(app, {
+  ownerOnly,
+  missionLoop,
+  listPacks = null,
+  packStateStore = null,
+} = {}) {
   app.get('/api/missions', ownerOnly, async (req, res, next) => {
     res.set('Cache-Control', 'private, no-store');
     try {
@@ -1473,6 +1523,74 @@ export function mountMissionLoopRoutes(app, { ownerOnly, missionLoop }) {
       next(error);
     }
   });
+
+  if (typeof listPacks === 'function' && packStateStore) {
+    app.get('/api/missions/packs', ownerOnly, async (_req, res, next) => {
+      res.set('Cache-Control', 'private, no-store');
+      try {
+        const installed = await listPacks();
+        const packs = await Promise.all(installed.map(async (p) => {
+          const control = await packStateStore.getPackControlSummary(p.id, { defaultMode: p.defaultTrustMode });
+          return {
+            ...p,
+            trustMode: control.trustMode,
+            mise: control.mise,
+            silenceState: control.silenceState,
+          };
+        }));
+        res.json({ packs });
+      } catch (error) {
+        if (error.status >= 400 && error.status < 500) return res.status(error.status).json({ error: error.message });
+        next(error);
+      }
+    });
+
+    app.get('/api/missions/packs/:packId/mise', ownerOnly, async (req, res, next) => {
+      res.set('Cache-Control', 'private, no-store');
+      try {
+        const packId = String(req.params.packId || '').trim();
+        packStateStore.packStateDir(packId);
+        const mode = typeof req.query.mode === 'string' ? req.query.mode.trim() : '';
+        const installed = await listPacks();
+        const installedPack = installed.find((p) => p.id === packId) || null;
+        const [trustMode, mise, silenceState] = await Promise.all([
+          packStateStore.getTrustMode(packId, { defaultMode: installedPack?.defaultTrustMode }),
+          packStateStore.getMise(packId, { mode }),
+          packStateStore.getSilenceState(packId, { mode }),
+        ]);
+        if (!installedPack && !mise) {
+          return res.status(404).json({ error: `未找到 Mission Pack：${packId}` });
+        }
+        res.json({ packId, trustMode, mise, silenceState });
+      } catch (error) {
+        if (error.status >= 400 && error.status < 500) return res.status(error.status).json({ error: error.message });
+        next(error);
+      }
+    });
+
+    app.post('/api/missions/packs/:packId/mode', ownerOnly, async (req, res, next) => {
+      res.set('Cache-Control', 'private, no-store');
+      try {
+        const packId = String(req.params.packId || '').trim();
+        packStateStore.packStateDir(packId);
+        const installed = await listPacks();
+        const installedPack = installed.find((p) => p.id === packId) || null;
+        if (!installedPack) {
+          return res.status(404).json({ error: `未找到已安装的 Mission Pack：${packId}` });
+        }
+        const { mode, reason } = req.body || {};
+        const trustMode = await packStateStore.setTrustMode(packId, mode, {
+          requestedBy: 'owner',
+          reason: typeof reason === 'string' ? reason : '',
+          defaultMode: installedPack.defaultTrustMode,
+        });
+        res.json({ packId, trustMode });
+      } catch (error) {
+        if (error.status >= 400 && error.status < 500) return res.status(error.status).json({ error: error.message });
+        next(error);
+      }
+    });
+  }
 
   app.get('/api/missions/:id', ownerOnly, async (req, res, next) => {
     res.set('Cache-Control', 'private, no-store');

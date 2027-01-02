@@ -48,7 +48,7 @@ try {
     console.log(CLI_HELP);
   } else if (args[0] === 'help') {
     console.log(formatCliHelp(args[1] || ''));
-  } else if (args[0] === 'mission' && args[1] === 'pack') {
+  } else if (args[0] === 'mission' && args[1] === 'pack' && !['status', 'mise', 'mode'].includes(args[2])) {
     runMissionPackProxy(args.slice(2));
   } else if (args.includes('--help') || args.includes('-h')) {
     console.log(formatCliHelp(args[0]));

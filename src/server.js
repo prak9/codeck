@@ -7,6 +7,8 @@ import { createBotSoulStore } from './bot-soul.js';
 import { createNodeHealthMonitor, mountNodeHealthRoutes } from './node-health.js';
 import { createDecisionCouncil, mountDecisionCouncilRoutes } from './decision-council.js';
 import { createMissionLoop, defaultProviderRunner, mountMissionLoopRoutes } from './mission-loop.js';
+import { listMissionPacks } from './mission-pack.js';
+import { createMissionPackStateStore } from './mission-mise.js';
 import { createMobileReleaseService, mountMobileApiRoutes, mountMobilePublicRoutes } from './mobile-releases.js';
 import { mountWorkstationActions } from './workstation-actions.js';
 import { createHistorySearch } from './history-search.js';
@@ -1272,7 +1274,15 @@ const missionLoop = createMissionLoop({
   workstationInbox,
   healthMonitor,
 });
-mountMissionLoopRoutes(app, { ownerOnly, missionLoop });
+const missionPackStateStore = createMissionPackStateStore({
+  missionsDir: path.join(dataDir, 'missions'),
+});
+mountMissionLoopRoutes(app, {
+  ownerOnly,
+  missionLoop,
+  listPacks: () => listMissionPacks({ dataDir }),
+  packStateStore: missionPackStateStore,
+});
 
 const controlPlane = createControlPlane({
   listSessions: async () => (await sessionSnapshotForAuth({ owner: true })).sessions,

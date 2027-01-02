@@ -116,6 +116,9 @@ codeck mission show mission-ID
 codeck mission run --title "日常巡检" --bot team-lead --lead agy --worker agy --no-critic --dry-run
 codeck mission pack list
 codeck mission pack run <pack-id> --dry-run
+codeck mission pack status
+codeck mission pack mise <pack-id>
+codeck mission pack mode <pack-id> --set manual|supervised|auto [--reason "休市暂停自动调度"]
 codeck mission council list
 codeck mission council show council-ID
 codeck mission council run --title "存储架构评审" --file /tmp/brief.md --providers codex,claude,agy --publish --folder council
