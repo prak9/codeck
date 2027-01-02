@@ -99,12 +99,21 @@ export const CLI_GROUP_HELP = Object.freeze({
   codeck page cleanup [--folder NAME|/] [--older-than-days N] [--keep-latest N] [--dry-run]
   codeck page clipboard list|get ID|add (--text TEXT|--file FILE) [--title TITLE] [--pinned]|update ID ...|delete ID`,
 
-  inbox: `codeck inbox — 统一待办、提案收件箱与夜间复盘审批
+  inbox: `codeck inbox — 统一待办、提案收件箱与夜间复盘/周期精炼审批
   codeck inbox list
   codeck inbox propose TITLE [--kind task|finding] [--summary TEXT] [--prompt TEXT | --file PROMPT.txt] [--evidence TEXT] [--url URL] [--source SOURCE] [--source-session NAME] [--provider codex|claude|qodercli] [--cwd /project] [--session NAME] [--bot NAME_OR_ID] [--dedupe-key KEY]
   codeck inbox accept ID [--note TEXT] [--provider codex|claude|qodercli] [--cwd /project] [--session NAME] [--prompt TEXT]
   codeck inbox dismiss ID [--note TEXT]
-  codeck inbox review list|run|show DATE|approve DATE --id P1 [--apply-soul] [--note TEXT]|reject DATE --id P1 [--note TEXT]`,
+  codeck inbox review list|run [DATE] [--mode auto|semantic|heuristic] [--provider agy|claude|codex] [--model MODEL] [--ignore-watermark]|show DATE|approve DATE --id P1 [--apply-soul] [--note TEXT]|reject DATE --id P1 [--note TEXT]
+  codeck inbox review meditate [DATE] [--list] [--show DATE] [--provider agy|claude|codex] [--model MODEL] [--force]`,
+
+  worktree: `codeck worktree — 仓外隔离 Worktree、串行合并队列与 Trust Dial 门禁（零污染业务仓）
+  codeck worktree list [--repo /project]
+  codeck worktree create NAME --repo /project [--base main] [--branch codeck/NAME] [--test-cmd "npm test"]
+  codeck worktree merge ID [--approve] [--test-cmd CMD] [--no-test] [--timeout SECONDS]
+  codeck worktree cleanup ID [--force]
+  codeck worktree mode --repo /project --set manual|supervised|auto [--reason TEXT] [--test-cmd CMD] [--base BRANCH]
+  codeck worktree scan --repo /project`,
 
   bot: `codeck bot — 工作台 Bot、组织层级、SOUL 与 Telegram 通道绑定
   codeck bot list
@@ -154,6 +163,7 @@ const HELP_ALIASES = Object.freeze({
   review: 'inbox',
   telegram: 'bot',
   council: 'mission',
+  wt: 'worktree',
   system: 'health',
   task: 'legacy',
   timer: 'legacy',
@@ -168,8 +178,9 @@ export const CLI_HELP = `Codeck 统一 CLI — 原生 Agent 控制面、公共�
 用法：codeck <领域> <子命令> [参数] [--json]
 详情：codeck <领域> --help  或  codeck help <领域>
 
-核心领域（8 组）：
+核心领域（9 组）：
   session      原生会话控制（list / read / create / send / checkpoint / handoff / workfiles / link）
+  worktree     仓外 Worktree 与串行合并队列（list / create / merge / cleanup / mode / scan；简称 wt）
   blackboard   项目公共黑板（list / add / update / tree / read / search / llms / anchor / note / review / dispatch；简称 bb）
   context      跨库白盒检索（overview / search / read）
   page         发布页面与剪贴板（list / read / export / publish / share / revoke / delete / cleanup / clipboard）
@@ -196,6 +207,7 @@ export function normalizeCliArgv(argv) {
   if (!list.length) return list;
   const [first, second, ...rest] = list;
   if (first === 'bb') return ['blackboard', ...(second !== undefined ? [second, ...rest] : [])];
+  if (first === 'wt') return ['worktree', ...(second !== undefined ? [second, ...rest] : [])];
   if (first === 'session' && second === 'workfiles') return ['workfiles', ...rest];
   if (first === 'session' && second === 'link') return ['history', 'link', ...rest];
   if (first === 'context' && second === 'read') return ['history', 'context', ...rest];
@@ -282,8 +294,8 @@ export async function runCodeck(argv, connection, { request = clientRequest, rpc
     action = 'show';
   }
   const positional = [], options = {};
-  const allowed = new Set(['layout', 'folder', 'file', 'record', 'repo', 'commit', 'evidence', 'provider', 'providers', 'fallback', 'worktree', 'cwd', 'title', 'id', 'source-key', 'session', 'purpose', 'role', 'parent', 'mission-file', 'lead', 'worker', 'critic', 'no-critic', 'max-rounds', 'escalation', 'escalated-only', 'dry-run', 'older-than-days', 'keep-latest', 'text', 'pinned', 'telegram', 'revision', 'in', 'at', 'reason', 'to', 'note', 'ttl', 'out', 'kind', 'summary', 'prompt', 'bot', 'dedupe-key', 'url', 'source', 'source-session', 'allow-agy', 'refresh', 'publish', 'timeout', 'apply-soul', 'root', 'docs', 'desc', 'path', 'goal', 'focus', 'model', 'diff', 'blackboard', 'doc', 'note-id', 'scope', 'section-map', 'name']);
-  const booleanFlags = new Set(['allow-agy', 'refresh', 'publish', 'apply-soul', 'escalated-only', 'dry-run', 'pinned', 'diff', 'no-critic']);
+  const allowed = new Set(['layout', 'folder', 'file', 'record', 'repo', 'commit', 'evidence', 'provider', 'providers', 'fallback', 'worktree', 'cwd', 'title', 'id', 'source-key', 'session', 'purpose', 'role', 'parent', 'mission-file', 'lead', 'worker', 'critic', 'no-critic', 'max-rounds', 'escalation', 'escalated-only', 'dry-run', 'older-than-days', 'keep-latest', 'text', 'pinned', 'telegram', 'revision', 'in', 'at', 'reason', 'to', 'note', 'ttl', 'out', 'kind', 'summary', 'prompt', 'bot', 'dedupe-key', 'url', 'source', 'source-session', 'allow-agy', 'refresh', 'publish', 'timeout', 'apply-soul', 'root', 'docs', 'desc', 'path', 'goal', 'focus', 'model', 'diff', 'blackboard', 'doc', 'note-id', 'scope', 'section-map', 'name', 'mode', 'ignore-watermark', 'list', 'show', 'force', 'base', 'branch', 'test-cmd', 'approve', 'no-test', 'set']);
+  const booleanFlags = new Set(['allow-agy', 'refresh', 'publish', 'apply-soul', 'escalated-only', 'dry-run', 'pinned', 'diff', 'no-critic', 'ignore-watermark', 'list', 'force', 'approve', 'no-test']);
   for (let i = 0; i < args.length; i++) {
     if (!args[i].startsWith('--')) { positional.push(args[i]); continue; }
     const key = args[i].slice(2);
@@ -313,7 +325,8 @@ export async function runCodeck(argv, connection, { request = clientRequest, rpc
     'inbox:propose': ['kind', 'summary', 'prompt', 'file', 'evidence', 'url', 'source', 'source-session', 'provider', 'cwd', 'session', 'bot', 'dedupe-key'],
     'inbox:accept': ['note', 'provider', 'cwd', 'session', 'prompt'],
     'inbox:dismiss': ['note'],
-    'review:list': [], 'review:run': [], 'review:show': [], 'review:approve': ['id', 'apply-soul', 'note'], 'review:reject': ['id', 'note'],
+    'review:list': [], 'review:run': ['mode', 'provider', 'model', 'ignore-watermark'], 'review:show': [], 'review:approve': ['id', 'apply-soul', 'note'], 'review:reject': ['id', 'note'], 'review:meditate': ['list', 'show', 'provider', 'model', 'force'],
+    'worktree:list': ['repo'], 'worktree:create': ['repo', 'base', 'branch', 'test-cmd'], 'worktree:merge': ['approve', 'test-cmd', 'no-test', 'timeout'], 'worktree:cleanup': ['force'], 'worktree:mode': ['repo', 'set', 'reason', 'test-cmd', 'base'], 'worktree:scan': ['repo'],
     'page:list': ['folder'], 'page:read': [], 'page:export': ['out'], 'page:publish': ['layout', 'folder', 'title', 'id', 'source-key', 'session', 'revision', 'evidence'], 'page:share': ['ttl'], 'page:revoke': [], 'page:delete': [], 'page:cleanup': ['folder', 'older-than-days', 'keep-latest', 'dry-run'],
     'clipboard:list': [], 'clipboard:get': [], 'clipboard:add': ['title', 'text', 'file', 'pinned'], 'clipboard:update': ['title', 'text', 'file', 'pinned'], 'clipboard:delete': [],
     'blackboard:list': [], 'blackboard:add': ['root', 'id', 'docs', 'desc', 'section-map'], 'blackboard:update': ['name', 'docs', 'desc', 'section-map'], 'blackboard:remove': [], 'blackboard:tree': [], 'blackboard:read': ['path'], 'blackboard:search': ['text'], 'blackboard:llms': [], 'blackboard:anchor': ['path', 'goal'], 'blackboard:note': ['text', 'file', 'path'], 'blackboard:review': ['path', 'provider', 'model', 'focus', 'diff', 'publish', 'folder', 'timeout'], 'blackboard:dispatch': ['session', 'path', 'note-id', 'text'],
@@ -573,7 +586,26 @@ export async function runCodeck(argv, connection, { request = clientRequest, rpc
   }
   if (area === 'review') {
     if (action === 'list') return call('/api/nightly-reviews');
-    if (action === 'run') return call('/api/nightly-reviews/run', 'POST', { ...(name ? { date: name } : {}), force: true });
+    if (action === 'run') {
+      return call('/api/nightly-reviews/run', 'POST', {
+        ...(name ? { date: name } : {}),
+        force: true,
+        ...(options.mode ? { mode: options.mode } : {}),
+        ...(options.provider ? { provider: options.provider } : {}),
+        ...(options.model ? { model: options.model } : {}),
+        ...(options['ignore-watermark'] ? { ignoreWatermark: true } : {}),
+      }, { timeoutMs: 120_000 });
+    }
+    if (action === 'meditate') {
+      if (options.list) return call('/api/nightly-reviews/meditate');
+      if (options.show) return call(`/api/nightly-reviews/meditate/${encodeURIComponent(options.show)}`);
+      return call('/api/nightly-reviews/meditate/run', 'POST', {
+        ...(name ? { date: name } : {}),
+        force: Boolean(options.force),
+        ...(options.provider ? { provider: options.provider } : {}),
+        ...(options.model ? { model: options.model } : {}),
+      }, { timeoutMs: 150_000 });
+    }
     if (!name) throw new Error('请指定日期（YYYY-MM-DD）');
     if (action === 'show') return call(`/api/nightly-reviews/${encodeURIComponent(name)}`);
     if (!options.id) throw new Error('请用 --id 指定提案编号（如 P1）');
@@ -583,6 +615,54 @@ export async function runCodeck(argv, connection, { request = clientRequest, rpc
       ...(action === 'approve' && options['apply-soul'] ? { applyToSoul: true } : {}),
       ...(options.note ? { note: options.note } : {}),
     });
+  }
+  if (area === 'worktree') {
+    if (action === 'list') {
+      const q = options.repo ? `?repo=${encodeURIComponent(path.resolve(options.repo))}` : '';
+      return call(`/api/worktrees${q}`);
+    }
+    if (action === 'create') {
+      if (!name) throw new Error('请指定 worktree 名称（如 feat-foo）');
+      return call('/api/worktrees', 'POST', {
+        name,
+        repoPath: path.resolve(options.repo || process.cwd()),
+        ...(options.base ? { baseBranch: options.base } : {}),
+        ...(options.branch ? { branch: options.branch } : {}),
+        ...(options['test-cmd'] !== undefined ? { testCommand: options['test-cmd'] } : {}),
+      });
+    }
+    if (action === 'merge') {
+      if (!name) throw new Error('请指定 worktree ID（可用 codeck worktree list 查看）');
+      const timeoutMs = options.timeout ? Math.round(Number(options.timeout) * 1000) : undefined;
+      const reqTimeout = Math.max(60_000, (Number.isFinite(timeoutMs) ? timeoutMs : 300_000) + 20_000);
+      return call(`/api/worktrees/${encodeURIComponent(name)}/merge`, 'POST', {
+        approve: Boolean(options.approve),
+        skipTests: Boolean(options['no-test']),
+        ...(options['test-cmd'] !== undefined ? { testCommand: options['test-cmd'] } : {}),
+        ...(Number.isFinite(timeoutMs) ? { timeoutMs } : {}),
+      }, { timeoutMs: reqTimeout });
+    }
+    if (action === 'cleanup') {
+      if (!name) throw new Error('请指定 worktree ID');
+      return call(`/api/worktrees/${encodeURIComponent(name)}/cleanup`, 'POST', {
+        force: Boolean(options.force),
+      });
+    }
+    if (action === 'mode') {
+      return call('/api/worktrees/mode', 'POST', {
+        repoPath: path.resolve(options.repo || process.cwd()),
+        ...(options.set ? { mode: options.set } : {}),
+        ...(options.reason ? { reason: options.reason } : {}),
+        ...(options['test-cmd'] !== undefined ? { defaultTestCommand: options['test-cmd'] } : {}),
+        ...(options.base ? { defaultBaseBranch: options.base } : {}),
+      });
+    }
+    if (action === 'scan') {
+      return call('/api/worktrees/scan', 'POST', {
+        repoPath: path.resolve(options.repo || process.cwd()),
+      });
+    }
+    throw new Error('未知 worktree 命令');
   }
   if (area === 'page') {
     if (action === 'list') {
@@ -979,6 +1059,46 @@ export function formatClientResult(value) {
       return `试算匹配 ${value.matchedCount} 个页面（未删除）${preview ? `\n${preview}` : ''}`;
     }
     return `已清理 ${value.deletedCount}/${value.matchedCount} 个页面`;
+  }
+  if (Array.isArray(value.meditates)) {
+    return value.meditates.map((m) => `${m.date}\t发现:${m.actionableCount}\tBots:${m.scannedBots}\t${m.realizedProvider || '-'}\t${m.markdownPath}`).join('\n') || '暂无周期精炼审计记录';
+  }
+  if (Array.isArray(value.soulFindings) && Array.isArray(value.proposalAudits)) {
+    const lines = [
+      `周期精炼审计（${value.date} · ${value.realizedProvider || value.requestedProvider || '-'} · 可执行项 ${value.actionableCount}）`,
+      value.summary || '',
+      ...value.soulFindings.map((f) => `- [SOUL/${f.botName || f.botId}/${f.type}] ${f.finding} → ${f.suggestedAction}`),
+      ...value.proposalAudits.map((a) => `- [提案 ${a.date}/${a.proposalId} → ${a.action}] ${a.reason}`),
+    ].filter(Boolean);
+    return lines.join('\n');
+  }
+  if (Array.isArray(value.repos) && Array.isArray(value.worktrees)) {
+    const lines = [];
+    for (const r of value.repos) {
+      lines.push(`[仓库] ${r.repoRoot} · mode=${r.mode?.effectiveMode || 'supervised'}(e${r.mode?.epoch || 1}) · base=${r.defaultBaseBranch || '-'} · test=${r.defaultTestCommand || '(none)'}`);
+    }
+    for (const w of value.worktrees) {
+      lines.push(`  ${w.id}\t${w.status}\t${w.branch}→${w.baseBranch}\t${w.worktreeDir}`);
+    }
+    return lines.join('\n') || '暂无托管的仓外 worktree';
+  }
+  if (value.repoRoot && Array.isArray(value.worktrees) && Object.hasOwn(value, 'pollutionCount')) {
+    const lines = [
+      `Worktree 扫描：${value.repoRoot}（linked=${value.linkedCount} · 仓内污染=${value.pollutionCount}）`,
+      ...value.worktrees.map((w) => `  ${w.isPrimary ? '[主仓]' : (w.insideRepo ? '[污染!]' : '[仓外]')} ${w.branch || '(detached)'}\tdirty=${w.dirtyCount}\tahead=${w.aheadCount}\t${w.path}`),
+      ...(value.warnings?.length ? ['', ...value.warnings.map((x) => `⚠ ${x}`)] : []),
+    ];
+    return lines.join('\n');
+  }
+  if (value.worktree && value.worktree.id) {
+    const w = value.worktree;
+    if (value.status) {
+      return `${w.id}\t${value.status}\t${w.branch}→${w.baseBranch}${value.mergedSha ? `\tsha=${value.mergedSha.slice(0, 8)}` : ''}${value.reason ? `\n${value.reason}` : ''}`;
+    }
+    return `${w.id}\t${w.status}\t${w.branch}→${w.baseBranch}\t${w.worktreeDir}`;
+  }
+  if (value.repoKey && value.mode && Object.hasOwn(value.mode, 'epoch')) {
+    return `${value.repoRoot}\tmode=${value.mode.effectiveMode}\tepoch=${value.mode.epoch}\ttest=${value.defaultTestCommand || '(none)'}`;
   }
   if (value.revoked) return '已取消分享';
   return JSON.stringify(value, null, 2);

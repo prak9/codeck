@@ -105,6 +105,7 @@ export function createWorkstationInbox({
   alwaysOnStore = null,
   nightlyReviewStore = null,
   botSoulStore = null,
+  worktreeQueue = null,
   interactions,
   send,
   create,
@@ -212,6 +213,20 @@ export function createWorkstationInbox({
       if (!validateSessionName(sourceSession)) throw workstationError(400, '关联会话名格式无效');
       dispatchConfig = { ...dispatchConfig, sourceSession };
     }
+    if (input.worktreeMerge && typeof input.worktreeMerge === 'object' && !Array.isArray(input.worktreeMerge)) {
+      const wmId = String(input.worktreeMerge.id || '').trim();
+      if (!/^wt-[a-z0-9-]+$/i.test(wmId)) throw workstationError(400, 'worktreeMerge.id 格式无效');
+      dispatchConfig = {
+        ...dispatchConfig,
+        worktreeMerge: {
+          id: wmId,
+          repoKey: String(input.worktreeMerge.repoKey || '').trim().slice(0, 80),
+          branch: String(input.worktreeMerge.branch || '').trim().slice(0, 120),
+          baseBranch: String(input.worktreeMerge.baseBranch || '').trim().slice(0, 120),
+          expectedHead: String(input.worktreeMerge.expectedHead || '').trim().slice(0, 64),
+        },
+      };
+    }
 
     const botId = resolveBotId(input.botId ?? input.bot);
     return workstation.createProposal({
@@ -253,6 +268,7 @@ export function createWorkstationInbox({
     let dispatchConfig = claimed.dispatchConfig || {};
     const preservedUrl = claimed.dispatchConfig?.url || null;
     const preservedSourceSession = claimed.dispatchConfig?.sourceSession || null;
+    const preservedWorktreeMerge = claimed.dispatchConfig?.worktreeMerge || null;
     const rawNote = overrides.note !== undefined ? overrides.note : null;
     let decisionNote = null;
 
@@ -312,6 +328,7 @@ export function createWorkstationInbox({
       }
       if (preservedUrl) dispatchConfig = { ...dispatchConfig, url: preservedUrl };
       if (preservedSourceSession) dispatchConfig = { ...dispatchConfig, sourceSession: preservedSourceSession };
+      if (preservedWorktreeMerge) dispatchConfig = { ...dispatchConfig, worktreeMerge: preservedWorktreeMerge };
       if (JSON.stringify(dispatchConfig).length > 8000) {
         throw workstationError(400, '派工配置过长');
       }
@@ -320,6 +337,73 @@ export function createWorkstationInbox({
     }
 
     if (dispatchMode === 'none') {
+      const queue = typeof worktreeQueue === 'function' ? worktreeQueue() : worktreeQueue;
+      if (preservedWorktreeMerge?.id && queue && typeof queue.mergeWorktree === 'function') {
+        let finalized = false;
+        try {
+          const mergeRes = await queue.mergeWorktree(preservedWorktreeMerge.id, {
+            approve: true,
+            expectedHead: preservedWorktreeMerge.expectedHead || '',
+          });
+          if (mergeRes.status === 'merged' || mergeRes.status === 'already_merged') {
+            const proposal = workstation.finishProposal(id, {
+              status: 'accepted',
+              decisionNote,
+              dispatchMode: 'none',
+              dispatchConfig,
+              prompt,
+              dispatchResult: {
+                mode: 'worktree_merge',
+                status: mergeRes.status,
+                worktreeId: preservedWorktreeMerge.id,
+                branch: mergeRes.branch || preservedWorktreeMerge.branch,
+                mergedSha: mergeRes.mergedSha || mergeRes.worktree?.mergedSha || null,
+              },
+              now: now(),
+            });
+            finalized = true;
+            return { proposal, mergeResult: mergeRes };
+          }
+          const failMsg = mergeRes.reason || `合并未完成（${mergeRes.status}）`;
+          workstation.finishProposal(id, {
+            status: 'failed',
+            decisionNote,
+            dispatchMode: 'none',
+            dispatchConfig,
+            prompt,
+            dispatchResult: {
+              mode: 'worktree_merge',
+              status: mergeRes.status,
+              worktreeId: preservedWorktreeMerge.id,
+              error: failMsg,
+            },
+            now: now(),
+          });
+          finalized = true;
+          throw workstationError(409, failMsg);
+        } catch (error) {
+          if (finalized) throw error;
+          if (error?.code === 'HEAD_CHANGED' || error?.code === 'WORKTREE_WRONG_BRANCH' || error?.status === 404) {
+            workstation.finishProposal(id, {
+              status: 'failed',
+              decisionNote,
+              dispatchMode: 'none',
+              dispatchConfig,
+              prompt,
+              dispatchResult: {
+                mode: 'worktree_merge',
+                status: 'failed',
+                worktreeId: preservedWorktreeMerge.id,
+                code: error?.code || '',
+                error: error?.message || '合并审批失败',
+              },
+              now: now(),
+            });
+            throw error;
+          }
+          rollback(error);
+        }
+      }
       const proposal = workstation.finishProposal(id, {
         status: 'accepted',
         decisionNote,
@@ -783,15 +867,24 @@ export function createWorkstationInbox({
         raw: { id: item.id },
       })),
       ...proposals.map((item) => {
-        const acceptLabel = item.dispatchMode === 'none' ? '标为已读' : '批准并派工';
+        const isWorktreeMerge = Boolean(item.dispatchConfig?.worktreeMerge?.id);
+        const acceptLabel = isWorktreeMerge
+          ? '批准合并'
+          : (item.dispatchMode === 'none' ? '标为已读' : '批准并派工');
         return {
           key: `proposal:${item.id}`,
           kind: 'proposal',
-          priority: 3,
+          priority: isWorktreeMerge ? 2 : 3,
           title: item.title,
           summary: item.summary || item.prompt || '',
           evidence: item.evidence || '',
-          recommendedAction: { id: 'accept', label: acceptLabel, reason: item.dispatchMode === 'none' ? '确认收悉并归档' : `派发至 ${item.dispatchConfig?.provider || item.dispatchConfig?.target?.session || '目标'}` },
+          recommendedAction: {
+            id: 'accept',
+            label: acceptLabel,
+            reason: isWorktreeMerge
+              ? `合并分支 ${item.dispatchConfig.worktreeMerge.branch || item.dispatchConfig.worktreeMerge.id}`
+              : (item.dispatchMode === 'none' ? '确认收悉并归档' : `派发至 ${item.dispatchConfig?.provider || item.dispatchConfig?.target?.session || '目标'}`),
+          },
           options: [
             { id: 'accept', label: acceptLabel, recommended: true },
             { id: 'dismiss', label: '忽略' },

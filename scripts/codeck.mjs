@@ -52,7 +52,7 @@ try {
     runMissionPackProxy(args.slice(2));
   } else if (args.includes('--help') || args.includes('-h')) {
     console.log(formatCliHelp(args[0]));
-  } else if (args.length === 1 && args[0] !== 'health' && (Object.hasOwn(CLI_GROUP_HELP, args[0]) || args[0] === 'bb')) {
+  } else if (args.length === 1 && args[0] !== 'health' && (Object.hasOwn(CLI_GROUP_HELP, args[0]) || args[0] === 'bb' || args[0] === 'wt')) {
     console.log(formatCliHelp(args[0]));
   } else {
     const result = await runCodeck(args, await loadClientConnection());

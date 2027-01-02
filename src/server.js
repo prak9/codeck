@@ -6,7 +6,7 @@ import { createControlPlane, mountControlPlaneRoutes } from './control-plane.js'
 import { createBotSoulStore } from './bot-soul.js';
 import { createNodeHealthMonitor, mountNodeHealthRoutes } from './node-health.js';
 import { createDecisionCouncil, mountDecisionCouncilRoutes } from './decision-council.js';
-import { createMissionLoop, mountMissionLoopRoutes } from './mission-loop.js';
+import { createMissionLoop, defaultProviderRunner, mountMissionLoopRoutes } from './mission-loop.js';
 import { createMobileReleaseService, mountMobileApiRoutes, mountMobilePublicRoutes } from './mobile-releases.js';
 import { mountWorkstationActions } from './workstation-actions.js';
 import { createHistorySearch } from './history-search.js';
@@ -78,6 +78,7 @@ import {
 import { isProviderBinaryAvailable } from './provider-registry.js';
 import { handoffSession } from './session-handoff.js';
 import { createNightlyReviewStore } from './nightly-review.js';
+import { createWorktreeQueue } from './worktree-queue.js';
 
 const dirname = path.dirname(fileURLToPath(import.meta.url));
 const host = process.env.HOST || '0.0.0.0';
@@ -994,13 +995,29 @@ agentWss.on('connection', (ws, options) => {
   attachWsLiveness(ws);
   agentHub.handleConnection(ws, options);
 });
+const reviewFallbackProviders = String(process.env.CODECK_REVIEW_FALLBACKS || '')
+  .split(',')
+  .map((s) => s.trim())
+  .filter(Boolean);
+const nightlyReviewDir = path.join(dataDir, 'nightly-reviews');
 const nightlyReviewStore = createNightlyReviewStore({
-  directory: path.join(dataDir, 'nightly-reviews'),
+  directory: nightlyReviewDir,
   proposedDir: path.join(os.homedir(), '.gemini', 'config', 'memory', 'proposed'),
   listSessions,
   openThread: (provider, threadId, options) => agentRegistry.openThread(provider, threadId, options),
   workstation,
   botSoulStore,
+  workstationInbox: () => workstationInbox,
+  reflectRunner: async (params) => {
+    await fs.mkdir(nightlyReviewDir, { recursive: true, mode: 0o700 });
+    return defaultProviderRunner({ ...params, cwd: nightlyReviewDir });
+  },
+  reflectFallbackProviders: reviewFallbackProviders,
+});
+const worktreeQueue = createWorktreeQueue({
+  directory: path.join(dataDir, 'worktrees'),
+  workstationInbox: () => workstationInbox,
+  defaultMode: 'supervised',
 });
 app.get('/api/nightly-reviews', ownerOnly, async (_req, res, next) => {
   try {
@@ -1012,8 +1029,42 @@ app.get('/api/nightly-reviews', ownerOnly, async (_req, res, next) => {
 app.post('/api/nightly-reviews/run', ownerOnly, async (req, res, next) => {
   try {
     res.set('Cache-Control', 'private, no-store');
-    const { date, force } = req.body || {};
-    res.status(201).json(await nightlyReviewStore.run({ date, force: force !== false }));
+    const { date, force, mode, provider, model, ignoreWatermark } = req.body || {};
+    res.status(201).json(await nightlyReviewStore.run({
+      date,
+      force: force !== false,
+      ...(mode ? { mode } : {}),
+      ...(provider ? { provider } : {}),
+      ...(model ? { model } : {}),
+      ...(ignoreWatermark ? { ignoreWatermark: true } : {}),
+    }));
+  } catch (error) { next(error); }
+});
+app.get('/api/nightly-reviews/meditate', ownerOnly, async (_req, res, next) => {
+  try {
+    res.set('Cache-Control', 'private, no-store');
+    res.json({ meditates: await nightlyReviewStore.listMeditates() });
+  } catch (error) { next(error); }
+});
+app.post('/api/nightly-reviews/meditate/run', ownerOnly, async (req, res, next) => {
+  try {
+    res.set('Cache-Control', 'private, no-store');
+    const { date, force, provider, model, notifyInbox } = req.body || {};
+    res.status(201).json(await nightlyReviewStore.meditate({
+      date,
+      force: force !== false,
+      ...(provider ? { provider } : {}),
+      ...(model ? { model } : {}),
+      ...(notifyInbox === false ? { notifyInbox: false } : {}),
+    }));
+  } catch (error) { next(error); }
+});
+app.get('/api/nightly-reviews/meditate/:date', ownerOnly, async (req, res, next) => {
+  try {
+    res.set('Cache-Control', 'private, no-store');
+    const report = await nightlyReviewStore.getMeditate(req.params.date);
+    if (!report) return res.status(404).json({ error: '未找到该日期的周期精炼审计报告' });
+    res.json(report);
   } catch (error) { next(error); }
 });
 app.get('/api/nightly-reviews/:date', ownerOnly, async (req, res, next) => {
@@ -1032,6 +1083,69 @@ app.post('/api/nightly-reviews/:date/decisions', ownerOnly, async (req, res, nex
       applyToSoul: Boolean(applyToSoul),
       note: typeof note === 'string' ? note : '',
     }));
+  } catch (error) { next(error); }
+});
+
+app.get('/api/worktrees', ownerOnly, async (req, res, next) => {
+  try {
+    res.set('Cache-Control', 'private, no-store');
+    const repoPath = typeof req.query.repo === 'string' ? req.query.repo.trim() : '';
+    res.json(await worktreeQueue.list({ repoPath }));
+  } catch (error) { next(error); }
+});
+app.post('/api/worktrees', ownerOnly, async (req, res, next) => {
+  try {
+    res.set('Cache-Control', 'private, no-store');
+    const { repoPath, name, baseBranch, branch, testCommand } = req.body || {};
+    res.status(201).json(await worktreeQueue.createWorktree({
+      repoPath,
+      name,
+      ...(baseBranch ? { baseBranch } : {}),
+      ...(branch ? { branch } : {}),
+      ...(testCommand !== undefined ? { testCommand } : {}),
+    }));
+  } catch (error) { next(error); }
+});
+app.post('/api/worktrees/mode', ownerOnly, async (req, res, next) => {
+  try {
+    res.set('Cache-Control', 'private, no-store');
+    const { repoPath, mode, reason, defaultTestCommand, defaultBaseBranch } = req.body || {};
+    res.json(await worktreeQueue.setMode({
+      repoPath,
+      mode,
+      requestedBy: 'owner',
+      reason: typeof reason === 'string' ? reason : '',
+      ...(defaultTestCommand !== undefined ? { defaultTestCommand } : {}),
+      ...(defaultBaseBranch !== undefined ? { defaultBaseBranch } : {}),
+    }));
+  } catch (error) { next(error); }
+});
+app.post('/api/worktrees/scan', ownerOnly, async (req, res, next) => {
+  try {
+    res.set('Cache-Control', 'private, no-store');
+    const { repoPath } = req.body || {};
+    res.json(await worktreeQueue.scan(repoPath));
+  } catch (error) { next(error); }
+});
+app.post('/api/worktrees/:id/merge', ownerOnly, async (req, res, next) => {
+  try {
+    res.set('Cache-Control', 'private, no-store');
+    const { approve, testCommand, skipTests, effectEpoch, expectedHead, timeoutMs } = req.body || {};
+    res.json(await worktreeQueue.mergeWorktree(req.params.id, {
+      approve: Boolean(approve),
+      ...(testCommand !== undefined ? { testCommand } : {}),
+      skipTests: Boolean(skipTests),
+      ...(Number.isInteger(effectEpoch) ? { effectEpoch } : {}),
+      ...(typeof expectedHead === 'string' && expectedHead ? { expectedHead } : {}),
+      ...(Number.isFinite(Number(timeoutMs)) ? { timeoutMs: Number(timeoutMs) } : {}),
+    }));
+  } catch (error) { next(error); }
+});
+app.post('/api/worktrees/:id/cleanup', ownerOnly, async (req, res, next) => {
+  try {
+    res.set('Cache-Control', 'private, no-store');
+    const { force } = req.body || {};
+    res.json(await worktreeQueue.cleanupWorktree(req.params.id, { force: Boolean(force) }));
   } catch (error) { next(error); }
 });
 
@@ -1129,6 +1243,7 @@ const workstationInbox = createWorkstationInbox({
   alwaysOnStore,
   nightlyReviewStore,
   botSoulStore,
+  worktreeQueue,
   interactions: sessionActions,
   send: ({ target, text, commandId }) => sessionRpc({ url: `https://127.0.0.1:${port}`, token: accessToken, ca: String(tls.cert) },
     { type: 'sendSessionMessage', ...target, text, commandId }),

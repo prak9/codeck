@@ -67,16 +67,33 @@ codeck page clipboard delete clip-ID
 
 发布返回页面 ID、链接、source 和 contentHash。无来源时使用 `--id`；有来源时使用 `--source-key`，不要同时传两者。同一 key 在重启及并发发布后仍指向同一页面，已有分享保持不变；变化版本写到 `--revision`。
 
-### 5. `inbox` — 统一待办收件箱与夜间复盘审批
+### 5. `inbox` — 统一待办收件箱与夜间复盘/周期精炼审批
 ```sh
 codeck inbox list
 codeck inbox propose "标题" --kind finding --summary "摘要" --url /pages/ID
 codeck inbox accept ID [--note TEXT]
 codeck inbox dismiss ID [--note TEXT]
-codeck inbox review list|run|show 2026-12-20|approve 2026-12-20 --id P1 --apply-soul|reject 2026-12-20 --id P1
+codeck inbox review list
+codeck inbox review run [2027-01-02] [--mode auto|semantic|heuristic] [--provider agy|claude|codex] [--ignore-watermark]
+codeck inbox review show 2027-01-02
+codeck inbox review approve 2027-01-02 --id P1 --apply-soul [--note TEXT]
+codeck inbox review reject 2027-01-02 --id P1 [--note TEXT]
+codeck inbox review meditate [2027-01-02] [--list] [--show 2027-01-02] [--provider agy] [--force]
 ```
 
-### 6. `bot` — Bot 组织、SOUL 与 Telegram 绑定
+### 6. `worktree`（简称 `wt`）— 仓外 Worktree、串行合并队列与 Trust Dial
+```sh
+codeck worktree list [--repo /data/code/project]
+codeck worktree create feat-auth --repo /data/code/project [--base main] [--branch codeck/feat-auth] [--test-cmd "npm test"]
+codeck worktree merge wt-feat-auth-xxxxxx [--approve] [--test-cmd "npm test"] [--no-test] [--timeout 300]
+codeck worktree cleanup wt-feat-auth-xxxxxx [--force]
+codeck worktree mode --repo /data/code/project --set manual|supervised|auto [--reason "发布前收紧门禁"] [--test-cmd "npm test"]
+codeck worktree scan --repo /data/code/project
+```
+
+所有托管 worktree 与合并锁均隔离在 `~/.codeck/worktrees/<repoKey>/`，零污染业务 Git 仓库；默认处于 `supervised` 模式（自动 `rebase` + 合并前单测门禁通过后挂起至 Inbox 等待一键批准合并，冲突自动 `rebase --abort`，测试失败拦截且主仓不受影响）。
+
+### 7. `bot` — Bot 组织、SOUL 与 Telegram 绑定
 ```sh
 codeck bot telegram
 codeck bot list
@@ -92,7 +109,7 @@ codeck bot unbind-telegram codeckbot --telegram @codeckbot
 
 接入新 Telegram 账号见 [Telegram 配置指南](telegram.md#绑定工作台-bot)。
 
-### 7. `mission` — 自主闭环、实例 Mission Packs 与多引擎会诊
+### 8. `mission` — 自主闭环、实例 Mission Packs 与多引擎会诊
 ```sh
 codeck mission list [--bot NAME_OR_ID] [--escalated-only]
 codeck mission show mission-ID
@@ -104,13 +121,13 @@ codeck mission council show council-ID
 codeck mission council run --title "存储架构评审" --file /tmp/brief.md --providers codex,claude,agy --publish --folder council
 ```
 
-### 8. `health` — 宿主机节点健康体检
+### 9. `health` — 宿主机节点健康体检
 ```sh
 codeck health [--refresh]
 ```
 
 ## 向后兼容说明
 
-原有平铺命令（`codeck workfiles ...`、`codeck history ...`、`codeck clipboard ...`、`codeck review ...`、`codeck telegram list`、`codeck council ...`）以及已冻结的历史 Always-On 兼容命令（`task / timer / memory / blueprint / entity / proposal`，可通过 `codeck help legacy` 查看）全部保留 100% 向后兼容；新脚本与日常操作请优先使用上述 8 大统一领域入口。
+原有平铺命令（`codeck workfiles ...`、`codeck history ...`、`codeck clipboard ...`、`codeck review ...`、`codeck telegram list`、`codeck council ...`）以及已冻结的历史 Always-On 兼容命令（`task / timer / memory / blueprint / entity / proposal`，可通过 `codeck help legacy` 查看）全部保留 100% 向后兼容；新脚本与日常操作请优先使用上述 9 大统一领域入口。
 
 配套 Skill 位于 `skills/codeck/SKILL.md`，本机通过符号链接安装；工作文件格式与版本边界见 [workfiles.md](workfiles.md)。
