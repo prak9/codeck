@@ -1011,6 +1011,7 @@ function sessionEntryHtml(session) {
       <div class="session-entry-actions">
         ${state.canManage ? `<button type="button" class="rename-session" data-rename-session="${escapeHtml(session.name)}" title="重命名 tmux 会话" aria-label="重命名 ${escapeHtml(session.name)}">✎</button>` : ''}
         <button type="button" class="session-collapse" data-minimize-session="${escapeHtml(session.name)}" title="收起 ${escapeHtml(session.name)}" aria-label="收起 ${escapeHtml(session.name)}">−</button>
+        ${state.canManage ? `<button type="button" class="session-close" data-close-session="${escapeHtml(session.name)}" title="关闭会话 ${escapeHtml(session.name)}" aria-label="关闭会话 ${escapeHtml(session.name)}">×</button>` : ''}
       </div>
     </div>`;
 }
@@ -1044,6 +1045,7 @@ function minimizedSessionsDockHtml(sessions, { inFolder = false } = {}) {
     return `<div class="session-collapsed-item">
       <button type="button" class="session-item-chip${active ? ' active' : ''}" data-session="${escapeHtml(session.name)}" data-switch-collapsed-session="${escapeHtml(session.name)}" data-status="${escapeHtml(status)}" title="${escapeHtml(switchLabel)}" aria-label="${escapeHtml(switchLabel)}"><span class="presence ${status} session-chip-dot" aria-hidden="true"></span><span class="session-item-chip-name">${escapeHtml(session.name)}</span></button>
       <button type="button" class="session-collapsed-restore" data-restore-session="${escapeHtml(session.name)}" title="恢复到主列表" aria-label="${escapeHtml(restoreLabel)}">${RESTORE_ICON_SVG}</button>
+      ${state.canManage ? `<button type="button" class="session-collapsed-close" data-close-session="${escapeHtml(session.name)}" title="关闭会话 ${escapeHtml(session.name)}" aria-label="关闭会话 ${escapeHtml(session.name)}">×</button>` : ''}
     </div>`;
   }).join('');
   return `<div class="session-item-dock${inFolder ? ' in-folder' : ''}" aria-label="已收起的会话">${items}</div>`;
@@ -1307,6 +1309,13 @@ function bindSessionListDelegates(container) {
       event.preventDefault();
       const name = switchCollapsedBtn.dataset.switchCollapsedSession;
       if (name) switchToSession(name, { forceReconnect: true });
+      return;
+    }
+    const closeSessionBtn = event.target.closest?.('[data-close-session]');
+    if (closeSessionBtn && container.contains(closeSessionBtn)) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (closeSessionBtn.dataset.closeSession) killSessionByName(closeSessionBtn.dataset.closeSession, closeSessionBtn);
       return;
     }
     const rename = event.target.closest?.('.rename-session');
@@ -1708,6 +1717,7 @@ function syncAgentOutputCopyButtons() {
     button.textContent = state.agentOutputCopyPending?.key === target.key ? '读取中…' : '复制回复';
     button.setAttribute('aria-label', '复制最新模型输出');
   }
+  syncQuickCloseSessionButton();
 }
 
 function rejectSessionFeedRequests(message) {
@@ -1812,6 +1822,7 @@ function applySessionSnapshot(data, previousActiveSession = state.sessionByName.
   // option only affects arbitration between clients, so it must not disable readable mode.
   $('#viewModeButton').hidden = false;
   for (const id of ['#newButton', '#emptyNewButton', '#killButton', '#shareButton', '#handoffButton', '#historySearchButton']) $(id).hidden = !state.canManage;
+  syncQuickCloseSessionButton();
   $('#viewModeButton').textContent = state.overview ? '全览' : '可读';
   $('#viewModeButton').setAttribute('aria-pressed', String(state.overview));
   renderSessions();
@@ -3233,14 +3244,28 @@ async function executeTerminalHandoff(payload = {}, sourceOverride = '') {
   }
 }
 
-$('#killButton').addEventListener('click', async () => {
-  const target = state.active;
-  const button = $('#killButton');
-  if (!target || button?.disabled || !confirm(`确定结束 tmux 会话“${target}”吗？其中未保存的进程状态会丢失。`)) return;
-  closeTerminalVoiceComposer({ restoreFocus: false });
-  if (button) button.disabled = true;
+function syncQuickCloseSessionButton() {
+  const quickBtn = $('#quickCloseSessionButton');
+  if (!quickBtn) return;
+  const visible = Boolean(state.canManage && state.active);
+  quickBtn.hidden = !visible;
+  if (visible) {
+    quickBtn.title = `关闭当前会话“${state.active}”`;
+    quickBtn.setAttribute('aria-label', `关闭当前会话 ${state.active}`);
+  }
+}
+
+async function killSessionByName(target, triggerButton = null) {
+  if (!target || !state.canManage || triggerButton?.disabled) return;
+  if (!confirm(`确定关闭 tmux 会话“${target}”吗？其中未保存的进程状态会丢失。`)) return;
+  const closingActive = state.active === target;
+  if (closingActive) closeTerminalVoiceComposer({ restoreFocus: false });
+  const buttons = [triggerButton, closingActive ? $('#killButton') : null, closingActive ? $('#quickCloseSessionButton') : null].filter(Boolean);
+  for (const btn of buttons) btn.disabled = true;
   try {
     await api(`/api/sessions/${encodeURIComponent(target)}`, { method: 'DELETE' });
+    workspaceTabs.close(`session:${target}`, '');
+    if (state.minimizedSessions.includes(target)) setSessionMinimizedState(target, false);
     if (state.active === target) {
       state.socket?.close();
       state.active = null;
@@ -3249,13 +3274,17 @@ $('#killButton').addEventListener('click', async () => {
       $('#terminalView').hidden = true;
       $('#emptyState').hidden = false;
     }
+    syncQuickCloseSessionButton();
     await refreshSessions();
   } catch (error) {
-    alert(error.message === 'UNAUTHORIZED' ? '令牌已失效' : `结束会话失败：${error.message}`);
+    alert(error.message === 'UNAUTHORIZED' ? '令牌已失效' : `关闭会话失败：${error.message}`);
   } finally {
-    if (button) button.disabled = false;
+    for (const btn of buttons) btn.disabled = false;
   }
-});
+}
+
+$('#killButton').addEventListener('click', () => killSessionByName(state.active, $('#killButton')));
+$('#quickCloseSessionButton')?.addEventListener('click', () => killSessionByName(state.active, $('#quickCloseSessionButton')));
 
 $('#tokenForm').addEventListener('submit', async (event) => {
   event.preventDefault();

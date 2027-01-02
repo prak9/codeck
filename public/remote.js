@@ -2108,6 +2108,18 @@ function threadRow(thread) {
       }
     });
     entry.append(collapseBtn);
+    const closeBtn = element('button', 'session-close', '×');
+    closeBtn.type = 'button';
+    closeBtn.disabled = state.sessionClosePending;
+    closeBtn.dataset.closeSession = tmux.name;
+    closeBtn.title = `关闭会话 ${title}`;
+    closeBtn.setAttribute('aria-label', `关闭会话 ${title}`);
+    closeBtn.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      openCloseSessionDialog(tmux.name);
+    });
+    entry.append(closeBtn);
   }
   if (summary) {
     const progress = element('button', 'thread-progress-button', decision ? '待回答' : '便签');
@@ -2221,6 +2233,20 @@ function minimizedThreadsDock(threads, { inFolder = false } = {}) {
         .find((row) => row.dataset.tmuxSession === sessionName)?.focus({ preventScroll: true });
     });
     item.append(chip, restoreBtn);
+    if (sessionName) {
+      const closeBtn = element('button', 'session-collapsed-close', '×');
+      closeBtn.type = 'button';
+      closeBtn.disabled = state.sessionClosePending;
+      closeBtn.dataset.closeSession = sessionName;
+      closeBtn.title = `关闭会话 ${title}`;
+      closeBtn.setAttribute('aria-label', `关闭会话 ${title}`);
+      closeBtn.addEventListener('click', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        openCloseSessionDialog(sessionName);
+      });
+      item.append(closeBtn);
+    }
     dock.append(item);
   }
   return dock;
@@ -2775,6 +2801,14 @@ function renderHeader() {
   const cwd = state.thread?.cwd || state.cwd || state.defaultCwd || '工作目录';
   $('#cwdLabel').textContent = compactPath(cwd);
   $('#cwdButton').title = cwd;
+  const headerCloseBtn = $('#headerCloseSessionButton');
+  if (headerCloseBtn) {
+    const activeTmux = state.thread?.tmux?.name || '';
+    headerCloseBtn.hidden = !activeTmux;
+    headerCloseBtn.disabled = !activeTmux || state.sessionClosePending || Boolean(state.threadOpening);
+    headerCloseBtn.title = activeTmux ? `关闭当前会话“${activeTmux}”` : '关闭当前会话';
+    headerCloseBtn.setAttribute('aria-label', headerCloseBtn.title);
+  }
   renderRecentTopbar();
   renderComposerState();
 }
@@ -4800,9 +4834,11 @@ function dismissCloseSessionDialog() {
   $('#closeSessionError').textContent = '';
 }
 
-function openCloseSessionDialog() {
-  const sessionName = state.thread?.tmux?.name;
-  if (!sessionName || state.sessionClosePending || state.threadOpening) return;
+function openCloseSessionDialog(targetName = null) {
+  const explicitName = typeof targetName === 'string' && targetName.trim() ? targetName.trim() : '';
+  const sessionName = explicitName || state.thread?.tmux?.name;
+  const closingActive = Boolean(sessionName && state.thread?.tmux?.name === sessionName);
+  if (!sessionName || state.sessionClosePending || (closingActive && state.threadOpening)) return;
   state.sessionCloseTarget = sessionName;
   $('#settingsDialog').open && $('#settingsDialog').close();
   $('#closeSessionName').textContent = sessionName;
@@ -4814,7 +4850,8 @@ function openCloseSessionDialog() {
 async function closeCurrentSession() {
   const sessionName = state.sessionCloseTarget;
   if (!sessionName || state.sessionClosePending) return;
-  const nextThread = nextThreadAfterClose(state.threads, sessionName);
+  const closingActive = state.thread?.tmux?.name === sessionName;
+  const nextThread = closingActive ? nextThreadAfterClose(state.threads, sessionName) : null;
   const controls = [...$('#closeSessionForm').querySelectorAll('button')];
   const confirmButton = $('#confirmCloseSessionButton');
   state.sessionClosePending = true;
@@ -4837,10 +4874,30 @@ async function closeCurrentSession() {
   $('#closeSessionDialog').close();
   state.sessionCloseTarget = null;
   state.threadListGeneration += 1;
-  const staleThreadLoad = state.threadLoad;
-  state.sessionSnapshot = null;
   state.threads = state.threads.filter((thread) => thread.tmux?.name !== sessionName);
   workspaceTabs.close(`session:${sessionName}`, '');
+  if (state.minimizedSessions.includes(sessionName)) setSessionMinimizedState(sessionName, false);
+
+  if (!closingActive) {
+    renderThreadList();
+    renderRecentTopbar();
+    let refreshError = '';
+    try {
+      await loadThreads({ quiet: true });
+    } catch (error) {
+      refreshError = error.message;
+    }
+    state.sessionClosePending = false;
+    for (const control of controls) control.disabled = false;
+    confirmButton.textContent = '关闭会话';
+    renderThreadList();
+    renderComposerState();
+    setLiveMessage(`已关闭会话“${sessionName}”${refreshError ? `；${refreshError}` : '。'}`);
+    return;
+  }
+
+  const staleThreadLoad = state.threadLoad;
+  state.sessionSnapshot = null;
   startNewThread({ focus: false });
   abortSpeechInput();
   const input = $('#composerInput');
@@ -4878,7 +4935,7 @@ async function closeCurrentSession() {
   for (const control of controls) control.disabled = false;
   confirmButton.textContent = '关闭会话';
   renderThreadList();
-  renderComposerState();
+  renderHeader();
   const switchedTo = replacement && !openError ? `，已切换到“${replacement.tmux?.name || replacement.preview}”` : '';
   const warning = openError || refreshError;
   setLiveMessage(`已关闭会话“${sessionName}”${switchedTo}${warning ? `；${warning}` : '。'}`);
@@ -4991,7 +5048,8 @@ $('#providerButton').addEventListener('click', openProviderDialog);
 $('#settingsButton').addEventListener('click', openSettings);
 $('#workspaceTabMaxCount')?.addEventListener('change', applyWorkspaceTabPolicyFromControls);
 $('#workspaceTabMaxDays')?.addEventListener('change', applyWorkspaceTabPolicyFromControls);
-$('#closeSessionButton').addEventListener('click', openCloseSessionDialog);
+$('#closeSessionButton').addEventListener('click', () => openCloseSessionDialog());
+$('#headerCloseSessionButton')?.addEventListener('click', () => openCloseSessionDialog());
 $('#handoffSessionButton')?.addEventListener('click', () => { void handoffCurrentSession(); });
 $('#composerPlus').addEventListener('click', openAttachmentDialog);
 $('#progressButton').addEventListener('click', askProgress);

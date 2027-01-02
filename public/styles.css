@@ -175,6 +175,13 @@ h1 { margin-bottom: 0; font-size: 15px; line-height: 1.25; letter-spacing: -.01e
 .session-item-chip-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .presence.session-chip-dot { flex: none; width: 6px; height: 6px; }
 .session-collapsed-restore { position: absolute; right: 3px; top: 50%; transform: translateY(-50%); width: 22px; height: 22px; padding: 0; border: 0; border-radius: 5px; background: transparent; color: var(--subtle); display: grid; place-items: center; cursor: pointer; opacity: 0; pointer-events: none; transition: opacity 120ms ease, color 120ms ease, background 120ms ease; }
+.session-collapsed-item:has(.session-collapsed-close) .session-collapsed-restore { right: 26px; }
+.session-collapsed-close { position: absolute; right: 3px; top: 50%; transform: translateY(-50%); width: 22px; height: 22px; padding: 0; border: 0; border-radius: 5px; background: transparent; color: var(--subtle); font: inherit; font-size: 15px; font-weight: 600; line-height: 1; display: grid; place-items: center; cursor: pointer; opacity: 0; pointer-events: none; transition: opacity 120ms ease, color 120ms ease, background 120ms ease; }
+.session-collapsed-item:hover .session-collapsed-close,
+.session-collapsed-item:focus-within .session-collapsed-close { opacity: .88; pointer-events: auto; }
+.session-collapsed-close:hover { opacity: 1; background: rgba(255, 107, 107, 0.16); color: #ff6b6b; }
+:root[data-theme="light"] .session-collapsed-close:hover,
+:root[data-theme-mode="light"] .session-collapsed-close:hover { background: rgba(207, 34, 46, 0.11); color: #cf222e; }
 .session-collapsed-restore svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
 .session-collapsed-item:hover .session-collapsed-restore,
 .session-collapsed-item:focus-within .session-collapsed-restore { opacity: .88; pointer-events: auto; }
@@ -188,6 +195,9 @@ h1 { margin-bottom: 0; font-size: 15px; line-height: 1.25; letter-spacing: -.01e
   .session-item-chip { padding-right: 38px; }
   .session-folder-chip-restore { opacity: .65; }
   .session-collapsed-restore { opacity: .72; pointer-events: auto; width: 32px; height: 32px; }
+  .session-collapsed-item:has(.session-collapsed-close) .session-item-chip { padding-right: 68px; }
+  .session-collapsed-item:has(.session-collapsed-close) .session-collapsed-restore { right: 34px; }
+  .session-collapsed-close { opacity: .76; pointer-events: auto; width: 30px; height: 30px; }
 }
 .session-entry { position: relative; }
 .session-row { width: 100%; min-height: 44px; padding: 6px 34px 6px 8px; border: 1px solid transparent; border-radius: 8px; background: transparent; display: grid; grid-template-columns: 22px minmax(0, 1fr) 8px; align-items: center; gap: 8px; text-align: left; cursor: pointer; transition: background 140ms ease, border-color 140ms ease; }
@@ -200,17 +210,27 @@ h1 { margin-bottom: 0; font-size: 15px; line-height: 1.25; letter-spacing: -.01e
 .session-entry:hover .session-row .presence,
 .session-entry:focus-within .session-row .presence { opacity: 0; }
 .rename-session,
-.session-collapse { display: grid; place-items: center; width: 24px; height: 26px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--subtle); font: inherit; cursor: pointer; transition: color 140ms ease, background 140ms ease; }
-.session-collapse { font-size: 15px; font-weight: 600; line-height: 1; color: var(--muted); }
+.session-collapse,
+.session-close { display: grid; place-items: center; width: 24px; height: 26px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--subtle); font: inherit; cursor: pointer; transition: color 140ms ease, background 140ms ease; }
+.session-collapse,
+.session-close { font-size: 15px; font-weight: 600; line-height: 1; color: var(--muted); }
 .rename-session:hover,
 .session-collapse:hover { background: var(--selected, #ffffff14); color: var(--ink); }
+.session-close:hover,
+.session-header-close:hover { background: rgba(255, 107, 107, 0.16); color: #ff6b6b; border-color: rgba(255, 107, 107, 0.34); }
+:root[data-theme="light"] .session-close:hover,
+:root[data-theme-mode="light"] .session-close:hover,
+:root[data-theme="light"] .session-header-close:hover,
+:root[data-theme-mode="light"] .session-header-close:hover { background: rgba(207, 34, 46, 0.11); color: #cf222e; border-color: rgba(207, 34, 46, 0.3); }
 @media (hover: none), (pointer: coarse) {
   .session-entry-actions { opacity: 1; pointer-events: auto; right: 4px; }
   .session-entry:hover .session-row .presence,
   .session-entry:focus-within .session-row .presence { opacity: 1; }
   .rename-session,
-  .session-collapse { width: 32px; height: 32px; }
-  .session-collapse { opacity: 0.72; }
+  .session-collapse,
+  .session-close { width: 30px; height: 30px; }
+  .session-collapse,
+  .session-close { opacity: 0.76; }
   .session-row { padding-right: 42px; }
   .session-entry:has(.rename-session) .session-row { padding-right: 76px; }
 }

@@ -66,12 +66,12 @@
   </script>
   <link rel="stylesheet" href="/fonts/inter/wght.css">
   <link rel="stylesheet" href="/fonts/noto-sans-sc/wght.css">
-  <link rel="stylesheet" href="/remote.css?v=79">
+  <link rel="stylesheet" href="/remote.css?v=80">
   <link rel="stylesheet" href="/history-search.css?v=3">
   <link rel="stylesheet" href="/session-progress.css?v=2">
   <link rel="stylesheet" href="/workfiles.css?v=2">
   <link rel="stylesheet" href="/always-on-panel.css?v=2">
-  <link rel="stylesheet" href="/workstation.css?v=51">
+  <link rel="stylesheet" href="/workstation.css?v=52">
 </head>
 <body>
   <a class="skip-link" href="#transcript">跳到对话</a>
@@ -164,6 +164,9 @@
           <a class="header-button" href="/" data-terminal-mode aria-label="切换到终端模式">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v14H4zM7.5 9.5l2.5 2.5-2.5 2.5M12.5 15h4"/></svg>
           </a>
+          <button class="header-button session-header-close" id="headerCloseSessionButton" type="button" aria-label="关闭当前会话" title="关闭当前会话" hidden>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg>
+          </button>
           <button class="header-button" id="settingsButton" type="button" aria-label="对话设置" aria-haspopup="dialog">
             <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="19" cy="12" r="1.4"/></svg>
           </button>
@@ -420,6 +423,6 @@
     <p class="switch-help"><kbd>⌘K</kbd> / <kbd>Ctrl+K</kbd> 打开，输入过滤，<kbd>↑</kbd><kbd>↓</kbd> 选择，<kbd>Enter</kbd> 切换，<kbd>Esc</kbd> 关闭</p>
   </dialog>
 
-  <script type="module" src="/remote.js?v=278"></script>
+  <script type="module" src="/remote.js?v=279"></script>
 </body>
 </html>

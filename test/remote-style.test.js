@@ -109,10 +109,10 @@ test('remote light theme uses the neutral floating surfaces from the supplied re
   assert.match(css, /:root\[data-theme="light"\] \.tool-card\s*\{[^}]*background:\s*#f7f7f8;/s);
   assert.match(css, /:root\[data-theme="light"\] \.composer\s*\{[^}]*border-radius:\s*29px;[^}]*background:\s*#fff;[^}]*box-shadow:\s*0 12px 36px #00000012/s);
   assert.match(css, /:root\[data-theme="light"\] \.sheet\s*\{[^}]*background:\s*#fff;/s);
-  assert.match(html, /\/remote\.css\?v=79/);
-  assert.match(html, /\/remote\.js\?v=278/);
-  assert.match(html, /\/workstation\.css\?v=51/);
-  assert.match(appHtml, /\/workstation\.css\?v=51/);
+  assert.match(html, /\/remote\.css\?v=80/);
+  assert.match(html, /\/remote\.js\?v=279/);
+  assert.match(html, /\/workstation\.css\?v=52/);
+  assert.match(appHtml, /\/workstation\.css\?v=52/);
   assert.match(html, /\/history-search\.css\?v=3/);
   assert.match(appHtml, /\/history-search\.css\?v=3/);
   assert.match(appHtml, /\/terminal-theme\.js\?v=6/);
@@ -334,8 +334,8 @@ test('an open Agent session has a labelled touch-sized progress shortcut above t
   assert.doesNotMatch(css, /progress-enabled/);
   assert.match(remoteJs, /const PROGRESS_PROMPT = AUTONOMY_PROGRESS_PROMPT/);
   assert.match(remoteJs, /progressButton'\)\.addEventListener\('click', askProgress\)/);
-  assert.match(html, /remote\.css\?v=79/);
-  assert.match(html, /remote\.js\?v=278/);
+  assert.match(html, /remote\.css\?v=80/);
+  assert.match(html, /remote\.js\?v=279/);
 });
 
 test('remote supports code block copy, scroll memory across thread switches, and Cmd/Ctrl+K quick switch', () => {
@@ -579,4 +579,18 @@ test('unified workspace tab bar stays single-row on desktop and renders as an al
   assert.match(wsCss, /\.terminal-header\.has-recent-tabs > \.recent-tabs\s*\{[^}]*grid-column:\s*1 \/ -1;\s*grid-row:\s*2;/s);
   assert.match(wsCss, /\.conversation-header\.has-recent-tabs > \.recent-tabs\s*\{[^}]*grid-column:\s*1 \/ -1;\s*grid-row:\s*2;/s);
   assert.match(wsCss, /\.station-panel\.is-native-workspace \.station-heading\.has-recent-tabs > \.ws-workspace-tabs\s*\{[^}]*grid-column:\s*1 \/ -1;\s*grid-row:\s*2;/s);
+});
+
+test('both terminal and remote expose convenient direct session-close buttons in topbar, sidebar rows, and folded chips', () => {
+  assert.match(appHtml, /id="quickCloseSessionButton"[^>]*aria-label="关闭当前会话"/);
+  assert.match(appJs, /data-close-session=/);
+  assert.match(appJs, /async function killSessionByName\(/);
+  assert.match(appCss, /\.session-close:hover/);
+  assert.match(appCss, /\.session-collapsed-close:hover/);
+  assert.match(html, /id="headerCloseSessionButton"[^>]*aria-label="关闭当前会话"/);
+  assert.match(remoteJs, /closeBtn\.dataset\.closeSession = tmux\.name/);
+  assert.match(remoteJs, /function openCloseSessionDialog\(targetName = null\)/);
+  assert.match(remoteJs, /if \(!closingActive\)/);
+  assert.match(css, /\.session-close:hover/);
+  assert.match(css, /\.session-collapsed-close:hover/);
 });

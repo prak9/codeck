@@ -239,8 +239,8 @@ test('Docs UI mounts read-only Project Blackboard under Drive cleanly', async ()
   assert.match(remoteHtml, /id="driveButton"[^>]*hidden[^>]*>[\s\S]*?Drive/);
   assert.match(indexHtml, /id="drivePreviewToggle"[^>]*aria-controls="stationDrivePreview"/);
   assert.match(remoteHtml, /id="drivePreviewToggle"[^>]*aria-controls="stationDrivePreview"/);
-  assert.match(indexHtml, /workstation\.css\?v=51/);
-  assert.match(remoteHtml, /workstation\.css\?v=51/);
+  assert.match(indexHtml, /workstation\.css\?v=52/);
+  assert.match(remoteHtml, /workstation\.css\?v=52/);
 });
 
 test('Project Blackboard fair quota prevents a huge docs directory from starving sibling journal/plan directories', async (t) => {
