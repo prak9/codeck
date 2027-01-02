@@ -36,8 +36,8 @@ Codeck 是**「原生御三家 CLI（AGY / Codex / Claude Code / QoderCLI）之�
 1. **前端缓存防呆**：凡修改 `public/` 下被 `app.js` / `remote.js` / `index.html` / `remote.html` 引入的模块或样式，**必须**同步推进对应的 `?v=` 版本号，并更新 [test/asset-version.test.js](test/asset-version.test.js) 的 `APP_VERSION` / `FINGERPRINT` 及 [test/remote-style.test.js](test/remote-style.test.js) 中的版本断言。
 2. **开发迭代期 vs 合并发布期**：
    - 开发迭代期：围绕改动面先跑定向单测 `node --test test/<file>.test.js`，小步快跑验证边界。
-   - 合并发布期：必须跑通全量回归 `npm test`（0 失败）后再提交推送，执行 `sudo -n systemctl restart codeck && systemctl is-active codeck`。
-3. **验证诚实原则**：严禁把“单测通过”等同于“实机验收通过”；涉及新路由、CLI 或定时任务时，重启服务后必须跑一遍真实 CLI / HTTP 接口冒烟核验。
+   - 合并发布期：必须跑通全量自验证门禁 `npm run verify`（串联静态/缓存指纹校验 + 全量 `npm test` 0 失败 + 无头 Chromium 桌面/Remote/390px 手机/Pages/Blackboard 实机冒烟）并通过 1 轮独立只读 Review（0 P0/P1）后再提交推送；重启服务执行 `sudo -n systemctl restart codeck && systemctl is-active codeck`。
+3. **验证诚实原则**：严禁把“单测通过”等同于“实机验收通过”；重启服务后必须运行 `npm run verify:live` 核验线上 HTTPS 路由、未认证 401 门禁与 `?v=` 资产版本全部生效。
 
 ## 四、Spec-Anchored 公共黑板索引与协作循环
 
@@ -57,4 +57,5 @@ Codeck 是**「原生御三家 CLI（AGY / Codex / Claude Code / QoderCLI）之�
   - Telegram 接入配置：[docs/telegram.md](docs/telegram.md)
   - iOS / 移动端指南：[docs/ios-app.md](docs/ios-app.md)
   - 会话验收清单：[docs/session-verification.md](docs/session-verification.md)
+  - 自验证功能映射表（Feature Map）：[docs/feature-map.md](docs/feature-map.md)
 - **`adr` / `idea`（决策与探索）**：新增重大架构决策或研究方案时，在 YAML frontmatter 标注 `section: adr` / `section: idea`（或放入 `spec/adr/`、`spec/idea/`），自动归入黑板对应栏目与 `llms.txt`。

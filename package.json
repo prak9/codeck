@@ -6,7 +6,10 @@
   "scripts": {
     "start": "node src/server.js",
     "dev": "node --watch src/server.js",
-    "test": "node --test"
+    "test": "node --test",
+    "verify": "node scripts/verify.mjs all",
+    "verify:browser": "node scripts/verify.mjs browser",
+    "verify:live": "node scripts/verify.mjs live"
   },
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "^0.3.239",
