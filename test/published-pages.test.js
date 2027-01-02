@@ -809,6 +809,40 @@ test('page feedback red-team regressions: monotonic terminal guard, Claude/Qoder
   assert.match(splitNested.perItem[0], /内层不拆/);
   assert.equal(splitNested.perItem[1], '真结论二');
 
+  // Markdown heading sections (`### 1.` / `### 2.`) with inner body `1. 2. 3.` list still split cleanly
+  const headingWithBodyList = [
+    '两项反馈回复如下：',
+    '### 1. 有息负债占多少？',
+    '占总资产 54%。',
+    '### 2. 库存股负数是什么含义？',
+    '1. 会计含义：回购股票记为股东权益减项。',
+    '2. 对应关系：见合并资产负债表。',
+    '3. 结果：导致净资产为负。',
+  ].join('\n');
+  const splitHeading = splitBatchReplyByIndex(headingWithBodyList, 2);
+  assert.equal(splitHeading.split, true);
+  assert.match(splitHeading.perItem[0], /占总资产 54%/);
+  assert.doesNotMatch(splitHeading.perItem[0], /库存股/);
+  assert.match(splitHeading.perItem[1], /会计含义/);
+  assert.match(splitHeading.perItem[1], /导致净资产为负/);
+
+  // Legacy fallback matcher recovers pre-upgrade feedback turns lacking commandId in prompt text
+  const legacyTurn = extractFeedbackReplyFromThread({
+    id: 'th-legacy',
+    turns: [{
+      id: 't-146',
+      status: 'completed',
+      items: [
+        { id: 'u-146', type: 'userMessage', content: [{ type: 'text', text: '请处理页面“BKNG 10-Q”的以下反馈。\n1. 反馈：有息负债占多少\n2. 反馈：库存股负数' }] },
+        { id: 'a-146', type: 'agentMessage', text: headingWithBodyList },
+      ],
+    }],
+  }, 'feedback-old-no-marker', {
+    fallbackMatch: { pageTitle: 'BKNG 10-Q', commentTexts: ['有息负债占多少', '库存股负数'] },
+  });
+  assert.equal(legacyTurn.found, true);
+  assert.equal(legacyTurn.turnId, 't-146');
+
   // Reasoning items between multi-part agentMessages must not drop earlier answer parts
   const reasoningTurn = extractFeedbackReplyFromThread({
     id: 'th-r',

@@ -15,7 +15,7 @@ export const MAX_FEEDBACK_REPLY_CHARS = 12_000;
  * Extracts the Agent's reply for a specific page-feedback `commandId` from a normalized thread snapshot.
  * Works uniformly across Codex, Claude Code, Antigravity (AGY), and QoderCLI.
  */
-export function extractFeedbackReplyFromThread(thread, commandId) {
+export function extractFeedbackReplyFromThread(thread, commandId, { fallbackMatch = null } = {}) {
   if (!thread || !commandId || thread.historyLoading || thread.historyError) {
     return { found: false };
   }
@@ -37,6 +37,23 @@ export function extractFeedbackReplyFromThread(thread, commandId) {
         && !String(item.id || '').startsWith('delivery:')
         && userMessageText(item).includes(commandId)
       ));
+      if (hit) {
+        matchedIdx = i;
+        break;
+      }
+    }
+  }
+  // Legacy fallback for annotations dispatched before commandId was embedded in the prompt:
+  // strictly requires the exact page title header AND every comment's `反馈：<text>` in the batch.
+  if (matchedIdx < 0 && fallbackMatch?.pageTitle && Array.isArray(fallbackMatch.commentTexts) && fallbackMatch.commentTexts.length) {
+    const titleMarker = `请处理页面“${fallbackMatch.pageTitle}”`;
+    for (let i = turns.length - 1; i >= 0; i -= 1) {
+      const items = turns[i]?.items || [];
+      const hit = items.some((item) => {
+        if (item?.type !== 'userMessage' || item.delivery || String(item.id || '').startsWith('delivery:')) return false;
+        const txt = userMessageText(item);
+        return txt.includes(titleMarker) && fallbackMatch.commentTexts.every((cText) => txt.includes(`反馈：${cText}`));
+      });
       if (hit) {
         matchedIdx = i;
         break;
@@ -97,8 +114,10 @@ export function extractFeedbackReplyFromThread(thread, commandId) {
 
 // Pass 1: explicit bracketed / labeled markers at column 0 (`[1]`, `批注 1：...`, `### [1]`, `**批注 1**：...`).
 const EXPLICIT_HEADER_RE = /^(?:(?:#{1,4}\s*)?(?:\*\*)?(?:(?:批注|反馈|问题)\s*\[?(\d+)\]?|\[(\d+)\])(?:\*\*)?\s*(?:([.)、:：])\s*(.*)|\s+(.*)|\s*))$/u;
-// Pass 2: plain column-0 numbered headers (`1. `, `1、...`, `1) `, `### 1. `) — zero leading spaces so sublists never match.
-const NUMBERED_HEADER_RE = /^(?:(?:#{1,4}\s*)?(?:\*\*)?(\d+)(?:\*\*)?\s*(?:([.)、:：])(?:\*\*)?\s*(.*)))$/u;
+// Pass 2: Markdown heading numbered sections (`### 1. ...`, `## 2、...`) — ignores plain body lists `1. 2. 3.` inside sections!
+const HEADING_NUMBERED_RE = /^(?:#{1,4}\s+(?:\*\*)?(\d+)(?:\*\*)?\s*(?:([.)、:：])(?:\*\*)?\s*(.*)))$/u;
+// Pass 3: plain column-0 numbered headers (`1. `, `1、...`, `1) `) — zero leading spaces so sublists never match.
+const NUMBERED_HEADER_RE = /^(?:(?:\*\*)?(\d+)(?:\*\*)?\s*(?:([.)、:：])(?:\*\*)?\s*(.*)))$/u;
 
 function matchSectionsWithPattern(lines, regex, count) {
   let fenceChar = '';
@@ -158,6 +177,7 @@ export function splitBatchReplyByIndex(replyText, count) {
 
   const lines = full.split(/\r?\n/u);
   const sections = matchSectionsWithPattern(lines, EXPLICIT_HEADER_RE, count)
+    || matchSectionsWithPattern(lines, HEADING_NUMBERED_RE, count)
     || matchSectionsWithPattern(lines, NUMBERED_HEADER_RE, count);
 
   if (!sections) {
@@ -319,7 +339,9 @@ export function createPageFeedbackTracker({
       const liveEntry = tracked.get(key) || entry;
       liveEntry.missedSessionPolls = 0;
 
-      const extracted = extractFeedbackReplyFromThread(thread, liveEntry.commandId);
+      const extracted = extractFeedbackReplyFromThread(thread, liveEntry.commandId, {
+        fallbackMatch: liveEntry.fallbackMatch || null,
+      });
       const busy = session ? Boolean(isSessionBusy(session)) : false;
       const nowMs = now();
       const timestamp = new Date(nowMs).toISOString();
@@ -566,6 +588,9 @@ export function createPageFeedbackTracker({
       const deliveryAtMs = Date.parse(c.delivery.at || '') || 0;
       if (deliveryAtMs && deliveryAtMs < cutoff) continue;
       if (!seen.has(c.delivery.commandId)) {
+        const batchComments = comments
+          .filter((item) => item?.delivery?.commandId === c.delivery.commandId && typeof item.text === 'string' && item.text.trim())
+          .map((item) => item.text.trim());
         seen.set(c.delivery.commandId, {
           pageId,
           commandId: c.delivery.commandId,
@@ -578,6 +603,9 @@ export function createPageFeedbackTracker({
           trackUntilMs: now() + maxTrackMs,
           emptyTerminalPolls: 0,
           missedSessionPolls: 0,
+          fallbackMatch: !c.delivery.batchSize && page.title && batchComments.length
+            ? { pageTitle: page.title, commentTexts: batchComments }
+            : null,
         });
       }
     }
